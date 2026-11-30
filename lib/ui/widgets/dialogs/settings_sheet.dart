@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show TajweedSharing;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../audio/quran_download_service.dart';
 import '../../../core/app_state.dart';
-import '../../../core/highlighting_controller.dart';
 import 'dialog_service.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -231,13 +231,11 @@ class QuranDownloadTile extends StatelessWidget {
 class TajweedRulesTile extends StatelessWidget {
   final ThemeColors c;
   final bool isAr;
-  final HighlightingController? controller;
 
   const TajweedRulesTile({
     super.key,
     required this.c,
     required this.isAr,
-    this.controller,
   });
 
   @override
@@ -248,7 +246,7 @@ class TajweedRulesTile extends StatelessWidget {
       c: c,
       onTap: () {
         Navigator.of(context).pop();
-        DialogService.showTajweedSettings(context, controller: controller);
+        DialogService.showTajweedSettings(context);
       },
       trailing: Icon(
         Icons.arrow_forward_ios_rounded,
@@ -265,9 +263,9 @@ class TajweedRulesTile extends StatelessWidget {
 
 /// Settings modal bottom sheet with modern styling and responsive reactivity.
 class SettingsSheet extends StatelessWidget {
-  final HighlightingController? controller;
+  final TajweedSharing? sharing;
 
-  const SettingsSheet({super.key, this.controller});
+  const SettingsSheet({super.key, this.sharing});
 
   @override
   Widget build(BuildContext context) {
@@ -383,14 +381,13 @@ class SettingsSheet extends StatelessWidget {
                       TajweedRulesTile(
                         c: c,
                         isAr: isAr,
-                        controller: controller,
                       ),
                       SettingDivider(c: c),
 
                       // 4. Offline Audio & Timing Download
                       QuranDownloadTile(c: c, isAr: isAr, isDark: isDark),
 
-                      if (controller?.engine.sharing case final sharing?) ...[
+                      if (sharing case final sharing?) ...[
                         SettingDivider(c: c),
                         SettingTile(
                           icon: Icons.volunteer_activism_rounded,

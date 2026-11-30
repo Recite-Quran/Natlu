@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../audio/quran_download_service.dart';
 import '../../../core/app_state.dart';
-import '../../../core/highlighting_controller.dart';
 import 'dialog_base.dart';
 
 /// Ultra-lightweight modal dialog for downloading Quran recitation.

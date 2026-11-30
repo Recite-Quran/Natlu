@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
-import '../../../core/highlighting_controller.dart';
 import '../../../maglis/maglis_controller.dart';
 import 'dialog_base.dart';
 
@@ -161,7 +160,6 @@ class SurahListTile extends StatelessWidget {
 class SurahPickerSheet extends StatefulWidget {
   final int current;
   final void Function(int surah, {int? ayah}) onPick;
-  final HighlightingController controller;
   final bool isRecording;
   final bool isVoiceSearching;
   final VoidCallback onToggleRecord;
@@ -171,7 +169,6 @@ class SurahPickerSheet extends StatefulWidget {
     super.key,
     required this.current,
     required this.onPick,
-    required this.controller,
     required this.isRecording,
     required this.isVoiceSearching,
     required this.onToggleRecord,

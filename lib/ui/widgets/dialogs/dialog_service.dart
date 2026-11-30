@@ -1,5 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show ReciterError, TajweedSharing, VoiceSearchResult;
+import '../../../audio/quran_audio_service.dart';
+import '../../../core/app_state.dart';
 import '../../../core/highlighting_controller.dart';
 import 'app_alert_dialogs.dart';
 import 'app_picker_dialogs.dart';
@@ -144,7 +148,7 @@ abstract final class DialogService {
   /// Opens the app settings modal bottom sheet.
   static Future<void> showSettings(
     BuildContext context, {
-    HighlightingController? controller,
+    TajweedSharing? sharing,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -152,16 +156,13 @@ abstract final class DialogService {
       backgroundColor: Colors.transparent,
       barrierColor: barrierColor,
       elevation: 0,
-      builder: (_) => SettingsSheet(controller: controller),
+      builder: (_) => SettingsSheet(sharing: sharing),
     );
   }
 
   /// Opens the Tajweed verification rules modal dialog.
-  static Future<void> showTajweedSettings(
-    BuildContext context, {
-    HighlightingController? controller,
-  }) {
-    return TajweedRulesDialog.show(context, controller: controller);
+  static Future<void> showTajweedSettings(BuildContext context) {
+    return TajweedRulesDialog.show(context);
   }
 
   /// Opens the Maglis Room entry/hosting bottom sheet.
@@ -186,7 +187,6 @@ abstract final class DialogService {
   static Future<void> showSurahPicker(
     BuildContext context, {
     required int current,
-    required HighlightingController controller,
     required bool isRecording,
     required bool isVoiceSearching,
     required VoidCallback onToggleRecord,
@@ -202,7 +202,6 @@ abstract final class DialogService {
       enableDrag: true,
       builder: (_) => SurahPickerSheet(
         current: current,
-        controller: controller,
         isRecording: isRecording,
         isVoiceSearching: isVoiceSearching,
         onToggleRecord: onToggleRecord,
@@ -210,5 +209,147 @@ abstract final class DialogService {
         onPick: onPick,
       ),
     );
+  }
+}
+
+/// Centralized Quran User Interaction Service.
+///
+/// Handles Ayah selection, word clicks (Tajweed error dialog vs word audio audition),
+/// and continuous Ayah audio playback across both Mushaf Vector and Verse List views.
+abstract final class QuranInteractionService {
+  /// Handles selecting/tapping an Ayah: manual selection, and persisting last position.
+  static Future<void> selectAyah({
+    required int surah,
+    required int ayah,
+    required HighlightingController controller,
+    VoidCallback? onTap,
+  }) async {
+    if (controller.isRemoteReciting) {
+      return;
+    }
+    if (controller.isAudioActive) {
+      QuranAudioService.instance.stop();
+      controller.clearAudio();
+    }
+    controller.setManualAyah(surah, ayah);
+    onTap?.call();
+  }
+
+  /// Handles tapping a Quranic word.
+  static void handleWordTap({
+    required BuildContext context,
+    required int surah,
+    required int ayah,
+    required int wordIndex,
+    required String wordText,
+    required HighlightingController controller,
+    bool isRecording = false,
+    VoidCallback? onWordErrorTap,
+    VoidCallback? onAyahTap,
+    List<ReciterError>? overrideErrors,
+  }) {
+    final bool isAlreadySelected =
+        controller.targetSurah == surah && controller.activeAyah.value == ayah;
+
+    final bool isYellow = controller.isWordYellow(
+      ayah,
+      wordIndex,
+      surah: surah,
+    );
+    final errors =
+        overrideErrors ??
+        (isYellow
+            ? controller.getWordErrors(ayah, wordIndex, surah: surah)
+            : null);
+    final bool hasYellowError = errors != null && errors.isNotEmpty;
+
+    if (hasYellowError) {
+      final bool isIdle = !isRecording && !controller.isRemoteReciting;
+      if (isIdle && !isAlreadySelected) {
+        selectAyah(
+          surah: surah,
+          ayah: ayah,
+          controller: controller,
+          onTap: onAyahTap,
+        );
+        return;
+      }
+
+      AppState.instance.markTajweedWordClicked();
+      DialogService.showTajweedError(
+        context,
+        word: wordText,
+        errors: errors,
+        surah: surah,
+        ayah: ayah,
+        wordIndex: wordIndex,
+      );
+      onWordErrorTap?.call();
+      return;
+    }
+
+    final bool isRemoteListener = controller.isRemoteReciting;
+    if (!isAlreadySelected && !isRemoteListener) {
+      selectAyah(
+        surah: surah,
+        ayah: ayah,
+        controller: controller,
+        onTap: onAyahTap,
+      );
+      return;
+    }
+
+    QuranAudioService.instance.playWord(
+      surah: surah,
+      ayah: ayah,
+      wordIndex: wordIndex,
+    );
+  }
+
+  /// Toggles Ayah audio playback.
+  static Future<void> toggleAyahAudio({
+    required int surah,
+    required int ayah,
+    required HighlightingController controller,
+    required bool isRecording,
+    VoidCallback? onTap,
+    VoidCallback? onExplicitToggle,
+  }) async {
+    if (onExplicitToggle != null) {
+      onTap?.call();
+      onExplicitToggle();
+    } else {
+      await QuranAudioService.instance.toggleAyah(
+        surah: surah,
+        ayah: ayah,
+        controller: controller,
+        continuous: !isRecording && !controller.isRemoteReciting,
+        onTap: onTap,
+      );
+    }
+  }
+
+  /// Resolves the word display color, handling zero-GPU blur hiding for unrecited words.
+  static Color resolveWordDisplayColor({
+    required int ayah,
+    required int wordIndex,
+    required HighlightingController controller,
+    required AppState app,
+    required ThemeColors colors,
+    int? surah,
+    bool isBlurEffective = false,
+  }) {
+    if (wordIndex < 0) return colors.text;
+    final int s =
+        surah ??
+        (controller.targetSurah != 0
+            ? controller.targetSurah
+            : AppState.instance.lastSurah);
+
+    if (isBlurEffective && !controller.isWordRead(ayah, wordIndex, surah: s)) {
+      return Colors.transparent;
+    }
+
+    return colors.text;
   }
 }

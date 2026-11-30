@@ -1,60 +1,142 @@
-import 'dart:async';
-import 'dart:typed_data';
-import 'package:flutter/material.dart';
-import 'package:quran_tarteel/quran_tarteel.dart' as rq;
-export 'package:quran_tarteel/quran_tarteel.dart';
+import 'package:flutter/foundation.dart';
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show QuranCoordinate, ReciterError;
 
-import 'app_state.dart';
-import 'recitation_engine.dart';
-import '../audio/quran_audio_service.dart';
-import '../ui/widgets/dialogs/dialog_service.dart';
+/// Producer driving active highlighting and cursor progress.
+enum HighlightSource { none, asr, audio, maglis }
 
-/// Recitation & Audio playback source.
-enum RecitationSource { none, localAsr, MaglisRemote, audioPlayback }
+/// Word-level highlight verdict.
+enum HighlightVerdict {
+  none(0),
+  green(1),
+  yellow(2),
+  red(3),
+  neutral(4);
 
-/// HighlightStore
-///
+  final int code;
+  const HighlightVerdict(this.code);
+
+  static HighlightVerdict fromCode(int code) {
+    return switch (code) {
+      1 => HighlightVerdict.green,
+      2 => HighlightVerdict.yellow,
+      3 => HighlightVerdict.red,
+      4 => HighlightVerdict.neutral,
+      _ => HighlightVerdict.none,
+    };
+  }
+}
+
+/// Single word verdict update inside a [HighlightPacket].
+class HighlightWordUpdate {
+  final int wordIndex;
+  final HighlightVerdict verdict;
+  final List<ReciterError>? errors;
+
+  const HighlightWordUpdate({
+    required this.wordIndex,
+    required this.verdict,
+    this.errors,
+  });
+}
+
+/// Unified highlight packet ingested identically from ASR, Audio Playback, and Maglis.
+class HighlightPacket {
+  final HighlightSource source;
+  final int? surah;
+  final int? ayah;
+  final int? cursorSurah;
+  final int? cursorAyah;
+  final int? leadWord;
+  final bool clearLeadWord;
+  final List<HighlightWordUpdate> words;
+  final Map<String, int>? cumulative;
+  final bool markAyahCompleted;
+  final bool? isActive;
+  final bool? isAudioPlaying;
+  final bool? isAudioBuffering;
+  final bool? isAudioPaused;
+  final bool updateCoordinate;
+
+  const HighlightPacket({
+    required this.source,
+    this.surah,
+    this.ayah,
+    this.cursorSurah,
+    this.cursorAyah,
+    this.leadWord,
+    this.clearLeadWord = false,
+    this.words = const [],
+    this.cumulative,
+    this.markAyahCompleted = false,
+    this.isActive,
+    this.isAudioPlaying,
+    this.isAudioBuffering,
+    this.isAudioPaused,
+    this.updateCoordinate = true,
+  });
+}
+
 /// High-performance flat O(1) bit-packed key store for Quran word highlight states
 /// (1: Green, 2: Yellow, 3: Red, 4: Neutral) and Tajweed recitation errors.
 /// Serves as the single source of truth for all producers (Local ASR, Remote Maglis, and Audio Playback).
 class HighlightStore {
-  // Key: rq.QuranCoordinate.packWordKey(surah, ayah, word0) -> status (1..4)
   final Map<int, int> _states = {};
-
-  // Key: rq.QuranCoordinate.packWordKey(surah, ayah, word0) -> errors
-  final Map<int, List<rq.ReciterError>> _errors = {};
-
-  // Completed ayahs per surah: surah -> Set of ayah numbers (1-based)
+  final Map<int, List<ReciterError>> _errors = {};
   final Map<int, Set<int>> _completedAyahs = {};
-
-  // Fast count of highlights per (surah, ayah)
   final Map<int, int> _ayahHighlightCounts = {};
 
   // ── Writes ──
 
-  void setWordStatus(
+  bool setWordStatus(
     int surah,
     int ayah,
     int wordIndex,
     int status, [
-    List<rq.ReciterError>? errors,
+    List<ReciterError>? errors,
   ]) {
-    final key = rq.QuranCoordinate.packWordKey(surah, ayah, wordIndex);
-    final ayahKey = rq.QuranCoordinate.packAyahKey(surah, ayah);
+    if (surah <= 0 || ayah <= 0 || wordIndex < 0) return false;
+    final key = QuranCoordinate.packWordKey(surah, ayah, wordIndex);
+    final ayahKey = QuranCoordinate.packAyahKey(surah, ayah);
     final prev = _states[key];
+    bool changed = prev != status;
+
     if (prev == null || prev == 0) {
-      _ayahHighlightCounts[ayahKey] = (_ayahHighlightCounts[ayahKey] ?? 0) + 1;
+      if (status > 0) {
+        _ayahHighlightCounts[ayahKey] = (_ayahHighlightCounts[ayahKey] ?? 0) + 1;
+      }
+    } else if (status == 0) {
+      final nextCount = (_ayahHighlightCounts[ayahKey] ?? 1) - 1;
+      if (nextCount <= 0) {
+        _ayahHighlightCounts.remove(ayahKey);
+      } else {
+        _ayahHighlightCounts[ayahKey] = nextCount;
+      }
     }
-    _states[key] = status;
+
+    if (status == 0) {
+      _states.remove(key);
+    } else {
+      _states[key] = status;
+    }
+
     if (errors != null && errors.isNotEmpty && status == 2) {
       _errors[key] = errors;
+      changed = true;
     } else if (status != 2 || prev != 2) {
-      _errors.remove(key);
+      if (_errors.remove(key) != null) changed = true;
     }
-    // Re-asserting yellow without new error detail (e.g. a cumulative
-    // snapshot merge) keeps the stored detail: absent evidence never erases
-    // existing evidence. Detail only clears when the verdict itself changes.
+    return changed;
   }
+
+  bool applyVerdict(
+    int surah,
+    int ayah,
+    int wordIndex,
+    HighlightVerdict verdict, [
+    List<ReciterError>? errors,
+  ]) =>
+      setWordStatus(surah, ayah, wordIndex, verdict.code, errors);
 
   void markGreen(int surah, int ayah, int wordIndex) =>
       setWordStatus(surah, ayah, wordIndex, 1);
@@ -63,8 +145,9 @@ class HighlightStore {
     int surah,
     int ayah,
     int wordIndex, [
-    List<rq.ReciterError>? errors,
-  ]) => setWordStatus(surah, ayah, wordIndex, 2, errors);
+    List<ReciterError>? errors,
+  ]) =>
+      setWordStatus(surah, ayah, wordIndex, 2, errors);
 
   void markRed(int surah, int ayah, int wordIndex) =>
       setWordStatus(surah, ayah, wordIndex, 3);
@@ -72,14 +155,13 @@ class HighlightStore {
   void markNeutral(int surah, int ayah, int wordIndex) =>
       setWordStatus(surah, ayah, wordIndex, 4);
 
-  void markAyahCompleted(int surah, int ayah) {
-    (_completedAyahs[surah] ??= {}).add(ayah);
-  }
+  bool markAyahCompleted(int surah, int ayah) =>
+      (_completedAyahs[surah] ??= {}).add(ayah);
 
   // ── Reads ──
 
   int getWordStatus(int surah, int ayah, int wordIndex) =>
-      _states[rq.QuranCoordinate.packWordKey(surah, ayah, wordIndex)] ?? 0;
+      _states[QuranCoordinate.packWordKey(surah, ayah, wordIndex)] ?? 0;
 
   bool isGreen(int surah, int ayah, int wordIndex) =>
       getWordStatus(surah, ayah, wordIndex) == 1;
@@ -96,18 +178,16 @@ class HighlightStore {
   bool isRead(int surah, int ayah, int wordIndex) =>
       getWordStatus(surah, ayah, wordIndex) > 0;
 
-  List<rq.ReciterError>? errorsFor(int surah, int ayah, int wordIndex) {
+  List<ReciterError>? errorsFor(int surah, int ayah, int wordIndex) {
     if (!isYellow(surah, ayah, wordIndex)) return null;
-    return _errors[rq.QuranCoordinate.packWordKey(surah, ayah, wordIndex)];
+    return _errors[QuranCoordinate.packWordKey(surah, ayah, wordIndex)];
   }
 
   Set<int> completedAyahsFor(int surah) =>
       _completedAyahs[surah] ?? const <int>{};
 
-  /// High-speed O(1) check if a specific ayah has any stored highlights.
   bool hasAyahHighlights(int surah, int ayah) =>
-      (_ayahHighlightCounts[rq.QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) >
-      0;
+      (_ayahHighlightCounts[QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) > 0;
 
   bool get hasHighlights => _states.isNotEmpty;
 
@@ -131,27 +211,27 @@ class HighlightStore {
 
   void clearSurah(int surah) {
     _states.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah,
+      (key, _) => QuranCoordinate.unpackWordKey(key).$1 == surah,
     );
     _errors.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah,
+      (key, _) => QuranCoordinate.unpackWordKey(key).$1 == surah,
     );
     _completedAyahs.remove(surah);
     _ayahHighlightCounts.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 == surah,
+      (key, _) => QuranCoordinate.unpackAyahKey(key).$1 == surah,
     );
   }
 
   void clearAllExceptSurah(int keepSurah) {
     _states.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
+      (key, _) => QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
     );
     _errors.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
+      (key, _) => QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
     );
     _completedAyahs.removeWhere((s, _) => s != keepSurah);
     _ayahHighlightCounts.removeWhere(
-      (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 != keepSurah,
+      (key, _) => QuranCoordinate.unpackAyahKey(key).$1 != keepSurah,
     );
   }
 
@@ -159,439 +239,475 @@ class HighlightStore {
     _completedAyahs[surah]?.removeWhere((ayah) => ayah >= startAyah);
     _completedAyahs.removeWhere((s, _) => s > surah);
     _states.removeWhere((key, _) {
-      final (s, a, _) = rq.QuranCoordinate.unpackWordKey(key);
+      final (s, a, _) = QuranCoordinate.unpackWordKey(key);
       return s > surah || (s == surah && a >= startAyah);
     });
     _errors.removeWhere((key, _) {
-      final (s, a, _) = rq.QuranCoordinate.unpackWordKey(key);
+      final (s, a, _) = QuranCoordinate.unpackWordKey(key);
       return s > surah || (s == surah && a >= startAyah);
     });
     _ayahHighlightCounts.removeWhere((key, _) {
-      final (s, a) = rq.QuranCoordinate.unpackAyahKey(key);
+      final (s, a) = QuranCoordinate.unpackAyahKey(key);
       return s > surah || (s == surah && a >= startAyah);
     });
   }
 }
 
-/// HighlightingController
-///
-/// Decoupled, single-source-of-truth recitation and playback controller.
-/// Extends [rq.HighlightingController] to serve local ASR dictation, collaborative
-/// Maglis WebRTC sessions, and audio playback tracking through a unified API.
-///
-/// Presentation layers (Mushaf, VerseList, dialogs, overlays) observe this single
-/// controller. They never need separate branches or conditional code per mode.
+/// Isolated, packet-driven highlighting controller shared by ASR, Audio Playback,
+/// and Maglis. Holds no engine, audio player, dialog, or app-state references.
 class HighlightingController extends ChangeNotifier {
-  final rq.QuranRepository repository;
-  final RecitationEngine _engine;
-  final VoidCallback? onAyahChanged;
-  bool isTajweed;
-  rq.TrackerConfig config;
-
   final HighlightStore _store = HighlightStore();
 
   final ValueNotifier<int?> activeAyah = ValueNotifier(null);
   final ValueNotifier<int> globalRevision = ValueNotifier(0);
-  final ValueNotifier<String> debugRecognizedText = ValueNotifier('');
 
-  HighlightingController get tracker => this;
-  RecitationEngine get engine => _engine;
+  /// Optional coordinator callback invoked when a user/UI selects a coordinate.
+  void Function(
+    int surah,
+    int? ayah, {
+    bool preserveOtherSurahStates,
+    bool clearTargetSurah,
+  })? onCoordinateSelected;
 
-  Stream<rq.WordMatchedEvent> get onWordEvaluated => _engine.onWordEvaluated;
-
-  // Remote Maglis state
-  int _remoteTargetSurah = 0;
-  int? _remoteActiveWord;
+  int _targetSurah = 0;
+  HighlightSource _activeSource = HighlightSource.none;
+  int? _leadWordIndex;
   bool _isRemoteReciting = false;
 
-  // Manual selection state
-  int _manualTargetSurah = 0;
-
-  // ── Retarget window ──
-  //
-  // A cross-surah merge (setTargetSurah / setManualAyah retargeting the
-  // engine) makes the package write transient coordinates through the shared
-  // activeAyah notifier: first a null wipe, then reset() hard-codes ayah 1
-  // and notifies mid-merge. Those writes are merge noise, not coordinate
-  // truth — a view that follows the coordinate would chase them (flip to the
-  // surah's first page, then flip back). [isCoordinateSettled] reports the
-  // window; the merge's final write re-broadcasts the settled coordinate,
-  // which is what the view follows.
-  bool _isRetargeting = false;
-  bool get isCoordinateSettled => !_isRetargeting;
-
-  void _beginRetarget() => _isRetargeting = true;
-
-  void _endRetarget() {
-    if (!_isRetargeting) return;
-    _isRetargeting = false;
-    // The coordinate may have been re-pointed during the window (rapid
-    // re-selection wins over the stale merge). Re-broadcast once so the view
-    // re-follows whatever coordinate is settled now.
-    notifyListeners();
-  }
-
-  // Audio Playback state
   int? _audioSurah;
   int? _audioAyah;
-  int? _audioWordIndex;
   bool _isAudioPlaying = false;
   bool _isAudioBuffering = false;
   bool _isAudioPaused = false;
 
-  StreamSubscription<({String text, bool isFinal})>? _transcriptSub;
-  StreamSubscription<rq.WordMatchedEvent>? _wordEvaluatedSub;
-  StreamSubscription<rq.AutoReanchorEvent>? _autoReanchorSub;
-
-  late final Future<void> initFuture;
-
-  HighlightingController({
-    required this.repository,
-    required RecitationEngine engine,
-    this.onAyahChanged,
-    this.isTajweed = true,
-    this.config = const rq.TrackerConfig(),
-  }) : _engine = engine {
-    initFuture = _initStreams();
-  }
-
-  Future<void> _initStreams() async {
-    _wordEvaluatedSub = _engine.onWordEvaluated.listen(_onEngineWordEvaluated);
-    _autoReanchorSub = _engine.onAutoReanchored.listen(_onEngineAutoReanchored);
-    _transcriptSub = _engine.onTranscript.listen((res) {
-      if (res.text.isNotEmpty) {
-        debugRecognizedText.value = res.text;
-      }
-    });
-  }
-
-  /// Ensures reference & active engine tracker are ready for [surah].
-  Future<void> syncWithReadyEngine({int? surah}) async {
-    await initFuture;
-    final int target = surah != null && QuranMetadata.isValidSurah(surah)
-        ? surah
-        : targetSurah;
-    await _engine.prepareTracker(
-      surah: target != 0 ? target : null,
-      ayah: activeAyah.value,
-      config: config,
-      isTajweed: isTajweed,
-    );
-    notifyListeners();
-  }
-
-  /// Feeds raw PCM-16 samples into the engine.
-  void feed(Int16List audioChunk, {bool isFinal = false}) {
-    _engine.transcribe(audioChunk, isFinal: isFinal);
-  }
-
-  void reset() {
-    _engine.resetTracker();
-    debugRecognizedText.value = '';
-    onAyahChanged?.call();
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void finalize({bool resetEngine = true}) {
-    if (resetEngine) {
-      _engine.finalize();
-    }
-    debugRecognizedText.value = '';
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void resumeTracking() {
-    final int targetAyah = activeAyah.value ?? 1;
-    clearHighlightsFromAyah(targetAyah);
-    final int s = targetSurah != 0 ? targetSurah : 1;
-    _engine.resumeTracking(s, targetAyah);
-    debugRecognizedText.value = '';
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void startRecordingSession() {
-    resumeTracking();
-  }
-
-  void updateConfig(rq.TrackerConfig newConfig) {
-    config = newConfig;
-    _engine.updateConfig(newConfig);
-  }
-
-  /// Current active Tajweed check toggles.
-  rq.TajweedConfig get tajweedConfig => _engine.tajweedConfig;
-
-  /// Dynamically updates Tajweed check toggles (Madd, Tashkeel, Ghunnah, Shaddah, Qalqalah, Letter swap).
-  void updateTajweedConfig(rq.TajweedConfig newTajweedConfig) {
-    _engine.updateTajweedConfig(newTajweedConfig);
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void setTajweedMode(bool active) {
-    if (isTajweed == active) return;
-    isTajweed = active;
-    _engine.setTajweedMode(active);
-    globalRevision.value++;
-    notifyListeners();
+  HighlightingController({int initialSurah = 1, int? initialAyah}) {
+    _targetSurah = initialSurah;
+    activeAyah.value = initialAyah;
   }
 
   @override
   void dispose() {
-    _wordEvaluatedSub?.cancel();
-    _wordEvaluatedSub = null;
-    _autoReanchorSub?.cancel();
-    _autoReanchorSub = null;
-    _transcriptSub?.cancel();
-    _transcriptSub = null;
+    activeAyah.dispose();
+    globalRevision.dispose();
     super.dispose();
   }
 
-  // ── Package → Controller Event Stream Handlers ──
+  // ── Unified Packet Ingestion (ASR + Audio + Maglis) ──
 
-  /// Reactive ingestion of automatic re-anchoring when the reciter skips ahead or jumps verses.
-  void _onEngineAutoReanchored(rq.AutoReanchorEvent event) {
-    if (isAudioActive || isRemoteReciting || _isRetargeting) return;
-    final int surah = event.surah > 0 ? event.surah : targetSurah;
-    final int ayah = event.ayah;
-    if (surah == 0 || ayah == 0) return;
+  void applyPacket(HighlightPacket packet) {
+    bool changed = false;
 
-    if (activeAyah.value != ayah || targetSurah != surah) {
-      if (targetSurah != surah) {
-        _manualTargetSurah = surah;
+    if (packet.source == HighlightSource.audio) {
+      if (packet.isAudioPlaying == false &&
+          packet.isAudioBuffering == false &&
+          packet.isAudioPaused != true &&
+          packet.surah == null &&
+          packet.ayah == null) {
+        clearAudio();
+        return;
       }
-      activeAyah.value = ayah;
-      onAyahChanged?.call();
-      onAutoSavePosition?.call(surah, ayah);
-      AppState.instance.saveLastPosition(surah, ayah);
-      globalRevision.value++;
-      notifyListeners();
+
+      if (_audioSurah != packet.surah) {
+        _audioSurah = packet.surah;
+        changed = true;
+      }
+      if (_audioAyah != packet.ayah) {
+        _audioAyah = packet.ayah;
+        changed = true;
+      }
+      if (packet.isAudioPlaying != null &&
+          _isAudioPlaying != packet.isAudioPlaying) {
+        _isAudioPlaying = packet.isAudioPlaying!;
+        changed = true;
+      }
+      if (packet.isAudioBuffering != null &&
+          _isAudioBuffering != packet.isAudioBuffering) {
+        _isAudioBuffering = packet.isAudioBuffering!;
+        changed = true;
+      }
+      if (packet.isAudioPaused != null &&
+          _isAudioPaused != packet.isAudioPaused) {
+        _isAudioPaused = packet.isAudioPaused!;
+        changed = true;
+      }
+
+      // Local audio playback must not hijack coordinate while a remote peer is reciting.
+      if (!_isRemoteReciting && (_isAudioPlaying || _isAudioBuffering)) {
+        changed = _applyCoordinate(
+              surah: packet.cursorSurah ?? packet.surah,
+              ayah: packet.cursorAyah ?? packet.ayah,
+              leadWord: packet.leadWord,
+              clearLeadWord: packet.clearLeadWord,
+              source: HighlightSource.audio,
+              updateCoordinate: packet.updateCoordinate,
+            ) ||
+            changed;
+      }
+
+      if (changed) _commit();
+      return;
     }
+
+    if (packet.source == HighlightSource.maglis && packet.isActive == false) {
+      if (_isRemoteReciting) {
+        _isRemoteReciting = false;
+        changed = true;
+      }
+      if (_activeSource == HighlightSource.maglis) {
+        _activeSource = HighlightSource.none;
+        _leadWordIndex = null;
+        changed = true;
+      }
+      if (changed) _commit();
+      return;
+    }
+
+    if (packet.source == HighlightSource.maglis && packet.isActive == true) {
+      if (!_isRemoteReciting) {
+        _isRemoteReciting = true;
+        changed = true;
+      }
+    }
+
+    if (_mergeVerdicts(
+      surah: packet.surah ?? _targetSurah,
+      ayah: packet.ayah ?? (activeAyah.value ?? 0),
+      words: packet.words,
+      cumulative: packet.cumulative,
+    )) {
+      changed = true;
+    }
+
+    if (packet.markAyahCompleted &&
+        packet.surah != null &&
+        packet.surah! > 0 &&
+        packet.ayah != null &&
+        packet.ayah! > 0) {
+      if (_store.markAyahCompleted(packet.surah!, packet.ayah!)) {
+        changed = true;
+      }
+    }
+
+    if (packet.updateCoordinate) {
+      // Ignore ASR updates if audio playback or remote Maglis owns the live session.
+      final bool blockedAsr = packet.source == HighlightSource.asr &&
+          (isAudioActive || _isRemoteReciting);
+      if (!blockedAsr) {
+        changed = _applyCoordinate(
+              surah: packet.cursorSurah ?? packet.surah,
+              ayah: packet.cursorAyah ?? packet.ayah,
+              leadWord: packet.leadWord,
+              clearLeadWord: packet.clearLeadWord,
+              source: packet.source,
+              updateCoordinate: true,
+            ) ||
+            changed;
+      }
+    }
+
+    if (changed) _commit();
   }
 
-  /// Pure reactive ingestion of word evaluations directly from the engine isolate.
-  void _onEngineWordEvaluated(rq.WordMatchedEvent event) {
-    if (isAudioActive || isRemoteReciting || _isRetargeting) return;
-    final int surah = event.surah > 0 ? event.surah : targetSurah;
-    final int ayah = event.ayah;
-    final int w0 = event.wordInAyah;
-    if (surah == 0 || ayah == 0) return;
+  bool _mergeVerdicts({
+    required int surah,
+    required int ayah,
+    required List<HighlightWordUpdate> words,
+    Map<String, int>? cumulative,
+  }) {
+    bool changed = false;
 
-    if (_manualTargetSurah != surah) {
-      _manualTargetSurah = surah;
-    }
-
-    switch (event.verdict) {
-      case rq.WordEvaluationVerdict.correct:
-        _store.markGreen(surah, ayah, w0);
-        break;
-      case rq.WordEvaluationVerdict.tajweedWarning:
-        _store.markYellow(surah, ayah, w0, event.tajweedErrors);
-        break;
-      case rq.WordEvaluationVerdict.skipped:
-        _store.markRed(surah, ayah, w0);
-        break;
-    }
-
-    // Pure UI / App level Ayah completion evaluation
-    final int totalWordsInAyah = repository.isLoaded
-        ? repository.getAyahWordCount(surah, ayah)
-        : 0;
-    final bool isLastWordOfAyah =
-        totalWordsInAyah > 0 && w0 == totalWordsInAyah - 1;
-
-    if (isLastWordOfAyah) {
-      _store.markAyahCompleted(surah, ayah);
-      final totalAyahs = QuranMetadata.getAyahCount(surah);
-      if (ayah < totalAyahs) {
-        final nextAyah = ayah + 1;
-        if (activeAyah.value != nextAyah) {
-          activeAyah.value = nextAyah;
-          onAyahChanged?.call();
-          onAutoSavePosition?.call(surah, nextAyah);
-          AppState.instance.saveLastPosition(surah, nextAyah);
+    if (cumulative != null && cumulative.isNotEmpty) {
+      cumulative.forEach((k, v) {
+        if (v < 1 || v > 4) return;
+        final verdict = HighlightVerdict.fromCode(v);
+        final parsed = int.tryParse(k, radix: 16);
+        if (parsed != null) {
+          final (s, a, w) = QuranCoordinate.unpackWordKey(parsed);
+          if (_store.applyVerdict(s, a, w, verdict)) changed = true;
+        } else if (k.contains('_')) {
+          final parts = k.split('_');
+          if (parts.length == 3) {
+            final s = int.tryParse(parts[0]);
+            final a = int.tryParse(parts[1]);
+            final w = int.tryParse(parts[2]);
+            if (s != null && a != null && w != null) {
+              if (_store.applyVerdict(s, a, w, verdict)) changed = true;
+            }
+          }
         }
-      } else if (ayah == totalAyahs) {
-        unawaited(advanceToNextSurah(isRecording: true));
-      }
-    } else {
-      if (activeAyah.value != ayah) {
-        activeAyah.value = ayah;
-        onAyahChanged?.call();
-        onAutoSavePosition?.call(surah, ayah);
-        AppState.instance.saveLastPosition(surah, ayah);
+      });
+    }
+
+    if (surah > 0 && ayah > 0) {
+      for (final u in words) {
+        if (_store.applyVerdict(surah, ayah, u.wordIndex, u.verdict, u.errors)) {
+          changed = true;
+        }
       }
     }
 
+    return changed;
+  }
+
+  bool _applyCoordinate({
+    required int? surah,
+    required int? ayah,
+    required int? leadWord,
+    required bool clearLeadWord,
+    required HighlightSource source,
+    required bool updateCoordinate,
+  }) {
+    if (!updateCoordinate) return false;
+    bool changed = false;
+
+    if (_activeSource != source) {
+      _activeSource = source;
+      changed = true;
+    }
+    if (surah != null && surah > 0 && _targetSurah != surah) {
+      _targetSurah = surah;
+      changed = true;
+    }
+    if (ayah != null && ayah > 0 && activeAyah.value != ayah) {
+      activeAyah.value = ayah;
+      changed = true;
+    }
+    if (clearLeadWord) {
+      if (_leadWordIndex != null) {
+        _leadWordIndex = null;
+        changed = true;
+      }
+    } else if (leadWord != null) {
+      if (_leadWordIndex != leadWord) {
+        _leadWordIndex = leadWord;
+        changed = true;
+      }
+    } else if (source == HighlightSource.asr && _leadWordIndex != null) {
+      _leadWordIndex = null;
+      changed = true;
+    }
+
+    return changed;
+  }
+
+  void _commit() {
+    globalRevision.value++;
     notifyListeners();
   }
 
-  /// The active source driving highlighting/progress.
-  RecitationSource get activeSource {
-    if (_isRemoteReciting) return RecitationSource.MaglisRemote;
-    if (isAudioActive) return RecitationSource.audioPlayback;
-    if (activeAyah.value != null && !isAudioActive && !_isRemoteReciting) {
-      return RecitationSource.localAsr;
-    }
-    return RecitationSource.none;
-  }
+  // ── Manual Coordinate Selection & Clearing ──
 
-  // ── Remote Maglis Recitation State ──
-
-  /// Whether a remote peer in a Maglis session is currently reciting.
-  bool get isRemoteReciting => _isRemoteReciting;
-
-  // ── Audio Playback State ──
-
-  /// Whether Quran verse/word audio playback or buffering is currently active.
-  bool get isAudioActive =>
-      (_isAudioPlaying || _isAudioBuffering) &&
-      _audioSurah != null &&
-      _audioAyah != null;
-
-  bool get isAudioPlaying => _isAudioPlaying;
-  bool get isAudioBuffering => _isAudioBuffering;
-  bool get isAudioPaused =>
-      _isAudioPaused && _audioSurah != null && _audioAyah != null;
-  int? get audioSurah => _audioSurah;
-  int? get audioAyah => _audioAyah;
-  int? get audioWordIndex => _audioWordIndex;
-
-  /// Checks if audio playback or buffering is currently active for [surah, ayah].
-  bool isAyahAudioActive(int surah, int ayah) =>
-      isAudioActive && _audioSurah == surah && _audioAyah == ayah;
-
-  /// Checks if audio playback is currently playing for [surah, ayah].
-  bool isAyahAudioPlaying(int surah, int ayah) =>
-      _isAudioPlaying && _audioSurah == surah && _audioAyah == ayah;
-
-  /// Checks if audio playback is currently buffering for [surah, ayah].
-  bool isAyahAudioBuffering(int surah, int ayah) =>
-      _isAudioBuffering && _audioSurah == surah && _audioAyah == ayah;
-
-  /// The active recitation or audio lead word index (0-based in active ayah).
-  int? get activeWordIndex {
-    if (_isRemoteReciting) return _remoteActiveWord;
-    if (isAudioActive) return _audioWordIndex;
-    return null;
-  }
-
-  /// The active coordinate (surah, ayah) driving playback or recitation.
-  ///
-  /// Pure controller truth: the mirrored coordinate, nothing else. Audio has
-  /// no separate branch — applyAudioProgress mirrors the playing verse into
-  /// targetSurah/activeAyah in the same event that makes isAudioActive true.
-  (int surah, int ayah)? get activeAyahCoordinate {
-    if (activeAyah.value != null && targetSurah != 0) {
-      return (targetSurah, activeAyah.value!);
-    }
-    return null;
-  }
-
-  /// Direct access to the highlight store.
-  HighlightStore get highlightStore => _store;
-
-  int get targetSurah {
-    // Single coordinate: every source (manual selection, ASR, audio playback,
-    // Maglis packets) mirrors into _manualTargetSurah at its merge point, so
-    // there is nothing to disambiguate here.
-    if (_manualTargetSurah != 0) {
-      return _manualTargetSurah;
-    }
-    return _engine.targetSurah != 0 ? _engine.targetSurah : 1;
-  }
-
-  /// Optional hook for reactive reading position persistence without circular state imports.
-  static void Function(int surah, int ayah)? onAutoSavePosition;
-
-  Future<void> setTargetSurah(
+  void setTargetSurah(
     int surah, {
     bool preserveOtherSurahStates = false,
     bool clearTargetSurah = true,
-  }) async {
-    await initFuture;
-    _manualTargetSurah = surah;
+    bool notifyCoordinator = true,
+  }) {
+    if (surah <= 0) return;
+    _targetSurah = surah;
     if (!preserveOtherSurahStates) {
       _store.clearAllExceptSurah(surah);
     }
     if (clearTargetSurah) {
       _store.clearSurah(surah);
     }
-    _beginRetarget();
-    try {
-      await _engine.setTargetSurah(
+    _leadWordIndex = null;
+    if (notifyCoordinator) {
+      onCoordinateSelected?.call(
         surah,
+        null,
         preserveOtherSurahStates: preserveOtherSurahStates,
         clearTargetSurah: clearTargetSurah,
       );
-    } finally {
-      _endRetarget();
     }
-    globalRevision.value++;
-    notifyListeners();
+    _commit();
   }
 
-  static final Map<int, ({int ayah, int lastWordIndex})> _surahLastWordCache =
-      {};
+  void setManualAyah(
+    int surah,
+    int ayah, {
+    bool notifyCoordinator = true,
+  }) {
+    if (surah <= 0 || ayah <= 0) return;
+    _targetSurah = surah;
+    activeAyah.value = ayah;
+    _leadWordIndex = null;
+    _audioSurah = null;
+    _audioAyah = null;
+    _isAudioPlaying = false;
+    _isAudioBuffering = false;
+    _isAudioPaused = false;
+    if (_activeSource == HighlightSource.audio) {
+      _activeSource = HighlightSource.none;
+    }
+    if (notifyCoordinator) {
+      onCoordinateSelected?.call(
+        surah,
+        ayah,
+        preserveOtherSurahStates: true,
+        clearTargetSurah: false,
+      );
+    }
+    _commit();
+  }
 
-  /// Checks whether all words in [surah] have been completed or read.
-  bool isSurahFinished(int surah) {
-    if (!QuranMetadata.isValidSurah(surah) || !repository.isLoaded)
-      return false;
-    final lastWord = _surahLastWordCache.putIfAbsent(surah, () {
-      final totalAyahs = QuranMetadata.getAyahCount(surah);
-      if (totalAyahs <= 0) return (ayah: -1, lastWordIndex: -1);
-      final lastVerse = repository.getVerse(surah, totalAyahs);
-      if (lastVerse.phonemeWords.isEmpty) {
-        return (ayah: totalAyahs, lastWordIndex: 0);
+  void setRemoteReciting(bool isReciting) {
+    if (_isRemoteReciting == isReciting) return;
+    _isRemoteReciting = isReciting;
+    if (!isReciting && _activeSource == HighlightSource.maglis) {
+      _activeSource = HighlightSource.none;
+      _leadWordIndex = null;
+    }
+    _commit();
+  }
+
+  void clearAudio() {
+    if (_audioSurah != null ||
+        _audioAyah != null ||
+        _isAudioPlaying ||
+        _isAudioBuffering ||
+        _isAudioPaused ||
+        _activeSource == HighlightSource.audio) {
+      _audioSurah = null;
+      _audioAyah = null;
+      _isAudioPlaying = false;
+      _isAudioBuffering = false;
+      _isAudioPaused = false;
+      if (_activeSource == HighlightSource.audio) {
+        _activeSource = HighlightSource.none;
+        _leadWordIndex = null;
       }
-      return (ayah: totalAyahs, lastWordIndex: lastVerse.wordCount - 1);
-    });
-    if (lastWord.ayah < 0) return false;
-    return completedAyahsFor(surah).contains(lastWord.ayah) ||
-        isWordRead(lastWord.ayah, lastWord.lastWordIndex, surah: surah);
+      _commit();
+    }
   }
 
-  /// Hook called when a continuous recitation boundary transitions to the next Surah.
-  void Function(int nextSurah, int nextAyah)? onSurahAutoAdvanced;
+  void clearHighlightsFromAyah(int startAyah, {int? surah}) {
+    final s = surah ?? targetSurah;
+    _store.clearSurahFromAyah(s, startAyah);
+    _commit();
+  }
 
-  /// Advances to next Surah in sequence, preserving previous Surah highlights for continuous reading.
-  Future<bool> advanceToNextSurah({
-    int? nextSurah,
-    bool isRecording = false,
-  }) async {
-    final int next = nextSurah ?? (targetSurah + 1);
-    if (!QuranMetadata.isValidSurah(next)) return false;
+  void clearHighlightsForSurah(int surah) {
+    _store.clearSurah(surah);
+    _commit();
+  }
 
-    await setTargetSurah(
-      next,
-      preserveOtherSurahStates: true,
-      clearTargetSurah: false,
-    );
-    setManualAyah(next, 1);
-    if (isRecording) {
-      startRecordingSession();
+  void clearHighlightsForwardFrom(int surah, int startAyah) {
+    _store.clearSurahFromAyah(surah, startAyah);
+    for (int s = surah + 1; s <= 114; s++) {
+      _store.clearSurah(s);
     }
-    onSurahAutoAdvanced?.call(next, 1);
-    return true;
+    _commit();
+  }
+
+  void clearHighlights() {
+    _store.clearAll();
+    _leadWordIndex = null;
+    _targetSurah = 0;
+    _activeSource = HighlightSource.none;
+    _commit();
+  }
+
+  // ── Queries ──
+
+  HighlightStore get highlightStore => _store;
+  int get targetSurah => _targetSurah != 0 ? _targetSurah : 1;
+  HighlightSource get activeSource {
+    if (_isRemoteReciting) return HighlightSource.maglis;
+    if (isAudioActive) return HighlightSource.audio;
+    if (activeAyah.value != null && _activeSource == HighlightSource.asr) {
+      return HighlightSource.asr;
+    }
+    return HighlightSource.none;
+  }
+
+  bool get isRemoteReciting => _isRemoteReciting;
+
+  bool get isAudioActive =>
+      (_isAudioPlaying || _isAudioBuffering) &&
+      _audioSurah != null &&
+      _audioAyah != null;
+  bool get isAudioPlaying => _isAudioPlaying;
+  bool get isAudioBuffering => _isAudioBuffering;
+  bool get isAudioPaused =>
+      _isAudioPaused && _audioSurah != null && _audioAyah != null;
+  int? get audioSurah => _audioSurah;
+  int? get audioAyah => _audioAyah;
+  int? get audioWordIndex => isAudioActive ? _leadWordIndex : null;
+
+  bool isAyahAudioActive(int surah, int ayah) =>
+      isAudioActive && _audioSurah == surah && _audioAyah == ayah;
+  bool isAyahAudioPlaying(int surah, int ayah) =>
+      _isAudioPlaying && _audioSurah == surah && _audioAyah == ayah;
+  bool isAyahAudioBuffering(int surah, int ayah) =>
+      _isAudioBuffering && _audioSurah == surah && _audioAyah == ayah;
+
+  (int surah, int? ayah) get recitationCoordinate =>
+      (targetSurah, activeAyah.value);
+
+  (int surah, int ayah)? get activeAyahCoordinate =>
+      (activeAyah.value != null && _targetSurah != 0)
+          ? (_targetSurah, activeAyah.value!)
+          : null;
+
+  bool isAyahActive(int surah, int ayah) =>
+      activeAyah.value == ayah && targetSurah == surah;
+
+  bool isWordGreen(int ayah, int wordIndex, {int? surah}) =>
+      _store.isGreen(surah ?? targetSurah, ayah, wordIndex);
+
+  bool isWordYellow(int ayah, int wordIndex, {int? surah}) =>
+      _store.isYellow(surah ?? targetSurah, ayah, wordIndex);
+
+  bool isWordRed(int ayah, int wordIndex, {int? surah}) =>
+      _store.isRed(surah ?? targetSurah, ayah, wordIndex);
+
+  bool isWordNeutral(int ayah, int wordIndex, {int? surah}) =>
+      _store.isNeutral(surah ?? targetSurah, ayah, wordIndex);
+
+  bool isWordRead(int ayah, int wordIndex, {int? surah}) =>
+      _store.isRead(surah ?? targetSurah, ayah, wordIndex);
+
+  int? getWordStatus(int ayah, int wordIndex, {int? surah}) {
+    final st = _store.getWordStatus(surah ?? targetSurah, ayah, wordIndex);
+    return st > 0 ? st : null;
+  }
+
+  List<ReciterError>? getWordErrors(int ayah, int wordIndex, {int? surah}) =>
+      _store.errorsFor(surah ?? targetSurah, ayah, wordIndex);
+
+  Set<int> completedAyahsFor(int surah) => _store.completedAyahsFor(surah);
+  Set<int> get completedAyahs => _store.completedAyahsFor(targetSurah);
+  bool hasAyahHighlights(int surah, int ayah) =>
+      _store.hasAyahHighlights(surah, ayah);
+
+  int? getLeadWordIndex({
+    required int surah,
+    required int ayah,
+    required int totalWords,
+    bool isRecording = false,
+  }) {
+    if (activeAyah.value != ayah || targetSurah != surah) return null;
+    if (_isRemoteReciting || isAudioActive) return _leadWordIndex;
+    if (isRecording) {
+      for (int i = 0; i < totalWords; i++) {
+        if (!isWordRead(ayah, i, surah: surah)) return i;
+      }
+    }
+    return null;
   }
 
   /// Extracts word classification lists (green, yellow, red, wordErrors) for an ayah.
-  /// Used for network sync (Maglis) and evaluation snapshots.
   ({
     List<int> greenWords,
     List<int> yellowWords,
     List<int> redWords,
-    Map<int, List<rq.ReciterError>>? wordErrors,
-  })
-  extractAyahWordClassification(int surah, int ayah, int wordCount) {
+    Map<int, List<ReciterError>>? wordErrors,
+  }) extractAyahWordClassification(int surah, int ayah, int wordCount) {
     final greenWords = <int>[];
     final yellowWords = <int>[];
     final redWords = <int>[];
-    Map<int, List<rq.ReciterError>>? wordErrors;
+    Map<int, List<ReciterError>>? wordErrors;
     for (int w0 = 0; w0 < wordCount; w0++) {
       final st = _store.getWordStatus(surah, ayah, w0);
       if (st == 1) {
@@ -613,1254 +729,5 @@ class HighlightingController extends ChangeNotifier {
       redWords: redWords,
       wordErrors: wordErrors,
     );
-  }
-
-  void setManualAyah(int surah, int ayah) {
-    // Local fields are the authoritative coordinate for every reader from
-    // this moment on; a manual selection also takes the coordinate away from
-    // any running audio playback.
-    _manualTargetSurah = surah;
-    activeAyah.value = ayah;
-    _audioSurah = null;
-    _audioAyah = null;
-    _audioWordIndex = null;
-    _isAudioPlaying = false;
-    _isAudioBuffering = false;
-    _isAudioPaused = false;
-    onAutoSavePosition?.call(surah, ayah);
-    AppState.instance.saveLastPosition(surah, ayah);
-
-    if (targetSurah == surah) {
-      _applyManualAyahToScorer(surah, ayah);
-    } else {
-      // The engine needs its target surah loaded before it can accept the
-      // ayah. Only apply if this selection is still the newest event — a
-      // rapid re-selection must never let a stale engine write land.
-      // Merge window open until the merge's final write lands (or a newer
-      // selection replaces it): the view must not follow the package's
-      // transient coordinate writes in between.
-      _beginRetarget();
-      setTargetSurah(
-            surah,
-            preserveOtherSurahStates: true,
-            clearTargetSurah: false,
-          )
-          .then((_) {
-            if (_manualTargetSurah == surah) {
-              _applyManualAyahToScorer(surah, ayah);
-            }
-          })
-          .catchError((_) {})
-          .whenComplete(_endRetarget);
-    }
-
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void _applyManualAyahToScorer(int surah, int ayah) {
-    _engine.setTargetAyah(surah, ayah);
-    debugRecognizedText.value = '';
-    onAyahChanged?.call();
-  }
-
-  // ── Word Status Queries (pure store reads) ──
-  //
-  // The package's verdicts arrive reactively through onWordEvaluated and live in the
-  // store from then on; audio playback and Maglis packets write the same
-  // store at their ingestion points. Every query below — the paint path
-  // included — is a single O(1) lookup. No source is ever consulted at read
-  // time: package → controller → view, one direction.
-
-  bool isWordGreen(int ayah, int wordIndex, {int? surah}) =>
-      _store.isGreen(surah ?? targetSurah, ayah, wordIndex);
-
-  bool isWordYellow(int ayah, int wordIndex, {int? surah}) =>
-      _store.isYellow(surah ?? targetSurah, ayah, wordIndex);
-
-  bool isWordRed(int ayah, int wordIndex, {int? surah}) =>
-      _store.isRed(surah ?? targetSurah, ayah, wordIndex);
-
-  bool isWordNeutral(int ayah, int wordIndex, {int? surah}) =>
-      _store.isNeutral(surah ?? targetSurah, ayah, wordIndex);
-
-  /// Whether the word carries any recitation state (green/yellow/red/neutral).
-  bool isWordRead(int ayah, int wordIndex, {int? surah}) =>
-      _store.isRead(surah ?? targetSurah, ayah, wordIndex);
-
-  /// Numeric status representation for high-speed rendering:
-  /// 1: Green (Correct)
-  /// 2: Yellow (Tajweed Rule / Warning)
-  /// 3: Red (Mispronounced)
-  /// 4: Neutral (Spoken/Passed)
-  /// null: Unread
-  int? getWordStatus(int ayah, int wordIndex, {int? surah}) {
-    final st = _store.getWordStatus(surah ?? targetSurah, ayah, wordIndex);
-    return st > 0 ? st : null;
-  }
-
-  List<rq.ReciterError>? getWordErrors(int ayah, int wordIndex, {int? surah}) {
-    final s = surah ?? targetSurah;
-    final list = _store.errorsFor(s, ayah, wordIndex);
-    if (list == null || list.isEmpty) return null;
-    return list.map((e) => hydrateRemoteError(s, ayah, wordIndex, e)).toList();
-  }
-
-  Set<int> completedAyahsFor(int surah) => _store.completedAyahsFor(surah);
-
-  /// Completed ayahs for the currently targeted surah.
-  Set<int> get completedAyahs => _store.completedAyahsFor(targetSurah);
-
-  /// O(1) check: the store's per-ayah highlight count. All verdicts are
-  /// saved at their ingestion point, so there is nothing to scan.
-  bool hasAyahHighlights(int surah, int ayah) =>
-      _store.hasAyahHighlights(surah, ayah);
-
-  // ── Remote Maglis Recitation Ingestion ──
-
-  /// Ingests remote recitation updates received over WebRTC/relay,
-  /// seamlessly updating the highlight store and notifying UI listeners.
-  void applyRemoteRecitation({
-    required int surah,
-    required int ayah,
-    int? activeWord,
-    List<int> greenWords = const [],
-    List<int> yellowWords = const [],
-    List<int> redWords = const [],
-    Map<int, List<rq.ReciterError>>? errors,
-    Map<String, int>? cumulative,
-    bool isReciting = true,
-  }) {
-    bool changed = false;
-
-    if (!isReciting) {
-      // Explicit stop (reciter ended, floor released, session left): the
-      // remote state goes away. A stop packet never claims the coordinate.
-      final bool recitingChanged = _isRemoteReciting;
-      _isRemoteReciting = false;
-      _remoteActiveWord = null;
-      changed = recitingChanged;
-    } else if (activeWord == null) {
-      // A reciting packet that carries no lead position: the sender's recap
-      // of a verse whose verdicts are final (the host always sends these with
-      // no active word, and a live packet always carries the lead while
-      // recording). Absent data is not an explicit clear — merge the word
-      // verdicts into the store and touch nothing else: the coordinate and
-      // the lead stay exactly where the last lead-carrying packet put them.
-      // Claiming this packet's position used to flicker the peer's highlight
-      // backward for a frame on every ayah advance.
-      if (_mergeRemoteVerdicts(
-        surah: surah,
-        ayah: ayah,
-        greenWords: greenWords,
-        yellowWords: yellowWords,
-        redWords: redWords,
-        errors: errors,
-        cumulative: cumulative,
-      )) {
-        changed = true;
-      }
-      if (!_isRemoteReciting) {
-        _isRemoteReciting = true;
-        changed = true;
-      }
-    } else {
-      final bool recitingChanged = !_isRemoteReciting;
-      final bool surahChanged = _remoteTargetSurah != surah;
-      final bool wordChanged = _remoteActiveWord != activeWord;
-
-      _isRemoteReciting = true;
-      _remoteTargetSurah = surah;
-      _remoteActiveWord = activeWord;
-      changed = recitingChanged || surahChanged || wordChanged;
-
-      // Mirror the remote verse into the base coordinate: every recitation
-      // source ends up in targetSurah + activeAyah, so all readers follow
-      // one unified coordinate.
-      if (_manualTargetSurah != surah) {
-        _manualTargetSurah = surah;
-        changed = true;
-      }
-      // Merge verdicts into store BEFORE advancing activeAyah so synchronous coordinate
-      // listeners (such as _onActiveAyahChanged -> _syncVisuals) read up-to-date verdicts
-      // and immediately unmask recited words in Hide Mode.
-      if (_mergeRemoteVerdicts(
-        surah: surah,
-        ayah: ayah,
-        greenWords: greenWords,
-        yellowWords: yellowWords,
-        redWords: redWords,
-        errors: errors,
-        cumulative: cumulative,
-      )) {
-        changed = true;
-      }
-      if (activeAyah.value != ayah) {
-        activeAyah.value = ayah;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      if (_isAudioPlaying && _audioSurah != null && _audioAyah != null) {
-        onAutoSavePosition?.call(_audioSurah!, _audioAyah!);
-      }
-      globalRevision.value++;
-      notifyListeners();
-    }
-  }
-
-  /// Merges remote word verdicts (cumulative history + live words of the
-  /// current verse) into the highlight store. Pure store work — no coordinate
-  /// or state writes — shared by flush and normal remote packets.
-  bool _mergeRemoteVerdicts({
-    required int surah,
-    required int ayah,
-    required List<int> greenWords,
-    required List<int> yellowWords,
-    required List<int> redWords,
-    required Map<int, List<rq.ReciterError>>? errors,
-    required Map<String, int>? cumulative,
-  }) {
-    bool changed = false;
-
-    if (cumulative != null && cumulative.isNotEmpty) {
-      cumulative.forEach((k, v) {
-        if (v < 1 || v > 3) return;
-        final parsed = int.tryParse(k, radix: 16);
-        if (parsed != null) {
-          final (s, a, w) = rq.QuranCoordinate.unpackWordKey(parsed);
-          if (v == 1) {
-            _store.markGreen(s, a, w);
-          } else if (v == 2) {
-            _store.markYellow(s, a, w);
-          } else if (v == 3) {
-            _store.markRed(s, a, w);
-          }
-          changed = true;
-        } else if (k.contains('_')) {
-          final parts = k.split('_');
-          if (parts.length == 3) {
-            final s = int.tryParse(parts[0]);
-            final a = int.tryParse(parts[1]);
-            final w = int.tryParse(parts[2]);
-            if (s != null && a != null && w != null) {
-              if (v == 1) {
-                _store.markGreen(s, a, w);
-              } else if (v == 2) {
-                _store.markYellow(s, a, w);
-              } else if (v == 3) {
-                _store.markRed(s, a, w);
-              }
-              changed = true;
-            }
-          }
-        }
-      });
-    }
-
-    for (final w in greenWords) {
-      _store.markGreen(surah, ayah, w);
-      changed = true;
-    }
-    for (final w in yellowWords) {
-      final errList = errors?[w];
-      final hydratedList = errList != null
-          ? errList.map((e) => hydrateRemoteError(surah, ayah, w, e)).toList()
-          : null;
-      _store.markYellow(surah, ayah, w, hydratedList);
-      changed = true;
-    }
-    for (final w in redWords) {
-      _store.markRed(surah, ayah, w);
-      changed = true;
-    }
-
-    return changed;
-  }
-
-  /// Hydrates a [rq.ReciterError] with duration status when exact acoustic
-  /// duration and canonical rule metadata are present (never guessing by string length).
-  rq.ReciterError hydrateRemoteError(
-    int surah,
-    int ayah,
-    int wordIndex,
-    rq.ReciterError e,
-  ) {
-    if (e.expectedRule != null && e.durationStatus != null) return e;
-
-    final rq.TajweedRule? rule = e.expectedRule;
-    rq.TajweedDurationStatus? durStatus = e.durationStatus;
-
-    if (e.errorType == rq.ErrorCategory.tajweed &&
-        durStatus == null &&
-        rule != null &&
-        e.actualDuration != null) {
-      durStatus = rule.checkDurationStatus(
-        e.actualDuration!,
-        config.recitationSpeed,
-      );
-    }
-
-    return rq.ReciterError(
-      errorType: e.errorType,
-      speechErrorType: e.speechErrorType,
-      durationStatus: durStatus,
-      expectedPh: e.expectedPh,
-      predictedPh: e.predictedPh,
-      expectedRule: rule,
-      expectedDuration: e.expectedDuration,
-      actualDuration: e.actualDuration,
-    );
-  }
-
-  /// Sets whether remote recitation is active (e.g. on floor release or peer leave).
-  void setRemoteReciting(bool isReciting) {
-    if (_isRemoteReciting != isReciting) {
-      _isRemoteReciting = isReciting;
-      if (!isReciting) {
-        _remoteActiveWord = null;
-      }
-      globalRevision.value++;
-      notifyListeners();
-    }
-  }
-
-  // ── Audio Playback Ingestion ──
-
-  /// Ingests audio playback state updates from the audio player.
-  void applyAudioProgress({
-    int? surah,
-    int? ayah,
-    int? wordIndex,
-    bool? isPlaying,
-    bool? isBuffering,
-    bool? isPaused,
-  }) {
-    // If playback completely stopped or was reset to idle:
-    if (isPlaying == false &&
-        isBuffering == false &&
-        isPaused != true &&
-        surah == null &&
-        ayah == null) {
-      clearAudio();
-      return;
-    }
-
-    bool changed = false;
-
-    if (_audioSurah != surah) {
-      _audioSurah = surah;
-      changed = true;
-    }
-    if (_audioAyah != ayah) {
-      _audioAyah = ayah;
-      changed = true;
-    }
-    if (_audioWordIndex != wordIndex) {
-      _audioWordIndex = wordIndex;
-      changed = true;
-    }
-    if (isPlaying != null && _isAudioPlaying != isPlaying) {
-      _isAudioPlaying = isPlaying;
-      changed = true;
-    }
-    if (isBuffering != null && _isAudioBuffering != isBuffering) {
-      _isAudioBuffering = isBuffering;
-      changed = true;
-    }
-    if (isPaused != null && _isAudioPaused != isPaused) {
-      _isAudioPaused = isPaused;
-      changed = true;
-    }
-
-    // Align base controller targetSurah and activeAyah with audio playback verse only when actively playing/buffering
-    // AND NOT when a remote peer is reciting (so local audio playback/auditioning never hijacks the remote reciter's coordinate).
-    if (!_isRemoteReciting &&
-        (_isAudioPlaying || _isAudioBuffering) &&
-        surah != null &&
-        surah != 0) {
-      if (_manualTargetSurah != surah) {
-        _manualTargetSurah = surah;
-        changed = true;
-      }
-      if (ayah != null && ayah != 0 && activeAyah.value != ayah) {
-        activeAyah.value = ayah;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      if (!_isRemoteReciting &&
-          (_isAudioPlaying || _isAudioBuffering) &&
-          _audioSurah != null &&
-          _audioAyah != null) {
-        onAutoSavePosition?.call(_audioSurah!, _audioAyah!);
-        AppState.instance.saveLastPosition(_audioSurah!, _audioAyah!);
-      }
-      globalRevision.value++;
-      notifyListeners();
-    }
-  }
-
-  /// Clears audio playback state when audio stops.
-  void clearAudio() {
-    if (_audioSurah != null ||
-        _audioAyah != null ||
-        _audioWordIndex != null ||
-        _isAudioPlaying ||
-        _isAudioBuffering ||
-        _isAudioPaused) {
-      _audioSurah = null;
-      _audioAyah = null;
-      _audioWordIndex = null;
-      _isAudioPlaying = false;
-      _isAudioBuffering = false;
-      _isAudioPaused = false;
-      globalRevision.value++;
-      notifyListeners();
-    }
-  }
-
-  // ── Clearing & Synchronization ──
-
-  void clearHighlightsFromAyah(int startAyah, {int? surah}) {
-    final s = surah ?? targetSurah;
-    _store.clearSurahFromAyah(s, startAyah);
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  void clearHighlightsForSurah(int surah) {
-    _store.clearSurah(surah);
-    globalRevision.value++;
-    notifyListeners();
-  }
-
-  /// Clears highlights from [startAyah] onwards in [surah], and clears all highlights
-  /// in subsequent Surahs ([surah] + 1 .. 114). Prior verses and Surahs are strictly preserved.
-  void clearHighlightsForwardFrom(int surah, int startAyah) {
-    clearHighlightsFromAyah(startAyah, surah: surah);
-    for (int s = surah + 1; s <= QuranMetadata.maxSurah; s++) {
-      clearHighlightsForSurah(s);
-    }
-  }
-
-  // ── Quran Presentation Queries ──
-
-  /// Returns the 0-based lead ("waited") word index — the one word the
-  /// reciter is about to say, rendered as the anticipatory cursor:
-  /// - audio playback: the player's word cursor
-  /// - remote Maglis session: the peer's active word (plain source priority,
-  ///   not special handling — packets merge through the same store)
-  /// - live local ASR while recording: the first not-yet-read word
-  ///
-  /// The lead word only exists inside the live coordinate; everything outside
-  /// it renders from the store's green/red/yellow states alone.
-  int? getLeadWordIndex({
-    required int surah,
-    required int ayah,
-    required int totalWords,
-    bool isRecording = false,
-  }) {
-    if (activeAyah.value != ayah ||
-        (targetSurah != 0 && targetSurah != surah)) {
-      return null;
-    }
-    if (isRemoteReciting) return activeWordIndex;
-    if (isAudioActive) return audioWordIndex;
-    if (isRecording) {
-      for (int i = 0; i < totalWords; i++) {
-        if (!isWordRead(ayah, i, surah: surah)) {
-          return i;
-        }
-      }
-    }
-    return null;
-  }
-
-  /// Determines if an Ayah is actively selected, reciting, or playing audio.
-  /// Pure coordinate check: every source mirrors into the coordinate, so
-  /// there is nothing else to consult.
-  bool isAyahActive(int surah, int ayah) =>
-      activeAyah.value == ayah && targetSurah == surah;
-
-  /// The single coordinate every recitation source currently drives.
-  ///
-  /// Audio progress and Maglis packets are mirrored into
-  /// [targetSurah]/[activeAyah] by their merge points — the same fields live
-  /// local ASR writes — so any host that renders pages follows this one pair
-  /// to stay in sync through ayahs, pages and surahs. Surah 0 means no
-  /// coordinate exists yet (fresh app, nothing selected or recited).
-  (int surah, int? ayah) get recitationCoordinate {
-    if (targetSurah != 0) return (targetSurah, activeAyah.value);
-    return (AppState.instance.lastSurah, activeAyah.value);
-  }
-
-  void clearHighlights() {
-    _store.clearAll();
-    _remoteActiveWord = null;
-    _manualTargetSurah = 0;
-    globalRevision.value++;
-    notifyListeners();
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Quran Highlight Palette & Styling
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Unified Quran Highlight Palette.
-/// Centralizes all recitation highlight and cursor shades, borders, and opacities
-/// ensuring identical visual fidelity across Mushaf Vector Canvas and Verse List Row viewports.
-class QuranHighlightPalette {
-  final Color greenBand;
-  final Color yellowBand;
-  final Color redBand;
-  final Color leadWordBand;
-  final Color activeAyahBorder;
-  final Color activeAyahBand;
-
-  const QuranHighlightPalette({
-    required this.greenBand,
-    required this.yellowBand,
-    required this.redBand,
-    required this.leadWordBand,
-    required this.activeAyahBorder,
-    required this.activeAyahBand,
-  });
-
-  /// Derives consistent, serene highlight shades from the active app theme.
-  ///
-  /// Memoized: this is called from the paint path, which can run at animation
-  /// frequency (e.g. the audio-buffering spinner ticks repaint the page). Colors
-  /// are immutable values, so a change in theme always produces a changed value
-  /// in the signature — only a real theme change allocates a new palette.
-  factory QuranHighlightPalette.fromTheme({
-    required ThemeColors colors,
-    required bool isDark,
-  }) {
-    final sig = Object.hash(
-      colors.green,
-      colors.warning,
-      colors.red,
-      colors.wordHighlight,
-      colors.gold,
-      isDark,
-    );
-    if (_memoSig == sig) return _memoPalette!;
-    final palette = QuranHighlightPalette(
-      greenBand: colors.green.withValues(alpha: isDark ? 0.18 : 0.14),
-      yellowBand: colors.warning.withValues(
-        alpha: isDark ? 0.18 : 0.20,
-      ), // 0.14→0.20: amber on warm linen at 14% was near-invisible
-      redBand: colors.red.withValues(alpha: isDark ? 0.18 : 0.14),
-      leadWordBand: colors.wordHighlight.withValues(
-        alpha: isDark ? 0.20 : 0.18,
-      ),
-      activeAyahBorder: colors.gold.withValues(alpha: isDark ? 0.45 : 0.35),
-      activeAyahBand: isDark
-          ? colors.gold.withValues(alpha: 0.14)
-          : colors.gold.withValues(alpha: 0.09),
-    );
-    _memoSig = sig;
-    return _memoPalette = palette;
-  }
-
-  /// Identity of the theme the memoized palette was built from.
-  static int? _memoSig;
-  static QuranHighlightPalette? _memoPalette;
-
-  /// Resolves the band color for a numeric word highlight state:
-  /// 1: Green (Correct)
-  /// 2: Yellow (Tajweed Warning)
-  /// 3: Red (Mispronounced/Skipped)
-  /// isLead: Active anticipatory cursor (Word N+1)
-  Color bandForState(int state, {bool isLead = false}) {
-    if (isLead) return leadWordBand;
-    if (state == 1) return greenBand;
-    if (state == 2) return yellowBand;
-    if (state == 3) return redBand;
-    return Colors.transparent;
-  }
-}
-
-/// Contiguous word highlight span model.
-/// Standardizes ribbon and pill grouping across both Mushaf Vector and Verse List views.
-class WordHighlightSpan {
-  final int state;
-  final int startWord;
-  final int endWord;
-  final bool isLead;
-
-  const WordHighlightSpan({
-    required this.state,
-    required this.startWord,
-    required this.endWord,
-    this.isLead = false,
-  });
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Quran Domain Metadata & Arithmetic (Consolidated from quran_metadata.dart)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Canonical Quran Metadata & Navigation arithmetic.
-abstract final class QuranMetadata {
-  static const int minSurah = 1;
-  static const int maxSurah = 114;
-  static const int minPage = 1;
-  static const int maxPage = 604;
-
-  /// Checks if [surah] is in the valid 1..114 range.
-  static bool isValidSurah(int surah) => surah >= minSurah && surah <= maxSurah;
-
-  /// Checks if [page] is in the valid 1..604 Mushaf page range.
-  static bool isValidPage(int page) => page >= minPage && page <= maxPage;
-
-  /// Clamps [surah] to the valid 1..114 range.
-  static int clampSurah(int surah) => surah.clamp(minSurah, maxSurah);
-
-  /// Clamps [page] to the valid 1..604 range.
-  static int clampPage(int page) => page.clamp(minPage, maxPage);
-
-  /// Formats the canonical 3-digit QVP page asset filename (e.g. '001.qvp').
-  static String formatPageKey(int page) =>
-      '${page.toString().padLeft(3, '0')}.qvp';
-
-  /// Canonical Ayah count for Surahs 1 to 114.
-  static const List<int> surahAyahCounts = [
-    7,
-    286,
-    200,
-    176,
-    120,
-    165,
-    206,
-    75,
-    129,
-    109,
-    123,
-    111,
-    43,
-    52,
-    99,
-    128,
-    111,
-    110,
-    98,
-    135,
-    112,
-    78,
-    118,
-    64,
-    77,
-    227,
-    93,
-    88,
-    69,
-    60,
-    34,
-    30,
-    73,
-    54,
-    45,
-    83,
-    182,
-    88,
-    75,
-    85,
-    54,
-    53,
-    89,
-    59,
-    37,
-    35,
-    38,
-    29,
-    18,
-    45,
-    60,
-    49,
-    62,
-    55,
-    78,
-    96,
-    29,
-    22,
-    24,
-    13,
-    14,
-    11,
-    11,
-    18,
-    12,
-    12,
-    30,
-    52,
-    52,
-    44,
-    28,
-    28,
-    20,
-    56,
-    40,
-    31,
-    50,
-    40,
-    46,
-    42,
-    29,
-    19,
-    36,
-    25,
-    22,
-    17,
-    19,
-    26,
-    30,
-    20,
-    15,
-    21,
-    11,
-    8,
-    8,
-    19,
-    5,
-    8,
-    8,
-    11,
-    11,
-    8,
-    3,
-    9,
-    5,
-    4,
-    7,
-    3,
-    6,
-    3,
-    5,
-    4,
-    5,
-    6,
-  ];
-
-  /// Returns total Ayahs for [surah], or 0 if out of range.
-  static int getAyahCount(int surah) {
-    if (surah >= 1 && surah <= 114) {
-      return surahAyahCounts[surah - 1];
-    }
-    return 0;
-  }
-
-  /// Checks if [surah] and [ayah] constitute a valid Quranic coordinate.
-  static bool isValidAyah(int surah, int ayah) {
-    if (!isValidSurah(surah)) return false;
-    final max = surahAyahCounts[surah - 1];
-    return ayah >= 1 && ayah <= max;
-  }
-
-  /// Checks if [ayah] is the final Ayah in [surah].
-  static bool isLastAyahInSurah(int surah, int ayah) {
-    if (!isValidSurah(surah)) return false;
-    return ayah == surahAyahCounts[surah - 1];
-  }
-
-  /// Computes the subsequent Ayah across Surah boundaries, or null if end of Quran.
-  static (int surah, int ayah)? getNextAyah(int surah, int ayah) {
-    if (!isValidSurah(surah)) return null;
-    final max = surahAyahCounts[surah - 1];
-    if (ayah < max) {
-      return (surah, ayah + 1);
-    } else if (surah < 114) {
-      return (surah + 1, 1);
-    }
-    return null;
-  }
-
-  /// Computes the previous Ayah across Surah boundaries, or null if beginning of Quran.
-  static (int surah, int ayah)? getPreviousAyah(int surah, int ayah) {
-    if (!isValidSurah(surah)) return null;
-    if (ayah > 1) {
-      return (surah, ayah - 1);
-    } else if (surah > 1) {
-      final prevSurah = surah - 1;
-      return (prevSurah, surahAyahCounts[prevSurah - 1]);
-    }
-    return null;
-  }
-
-  /// Canonical 114 Surah names in Arabic.
-  static const List<String> surahNamesAr = [
-    'الفاتحة',
-    'البقرة',
-    'آل عمران',
-    'النساء',
-    'المائدة',
-    'الأنعام',
-    'الأعراف',
-    'الأنفال',
-    'التوبة',
-    'يونس',
-    'هود',
-    'يوسف',
-    'الرعد',
-    'إبراهيم',
-    'الحجر',
-    'النحل',
-    'الإسراء',
-    'الكهف',
-    'مريم',
-    'طه',
-    'الأنبياء',
-    'الحج',
-    'المؤمنون',
-    'النور',
-    'الفرقان',
-    'الشعراء',
-    'النمل',
-    'القصص',
-    'العنكبوت',
-    'الروم',
-    'لقمان',
-    'السجدة',
-    'الأحزاب',
-    'سبأ',
-    'فاطر',
-    'يس',
-    'الصافات',
-    'ص',
-    'الزمر',
-    'غافر',
-    'فصلت',
-    'الشورى',
-    'الزخرف',
-    'الدخان',
-    'الجاثية',
-    'الأحقاف',
-    'محمد',
-    'الفتح',
-    'الحجرات',
-    'ق',
-    'الذاريات',
-    'الطور',
-    'النجم',
-    'القمر',
-    'الرحمن',
-    'الواقعة',
-    'الحديد',
-    'المجادلة',
-    'الحشر',
-    'الممتحنة',
-    'الصف',
-    'الجمعة',
-    'المنافقون',
-    'التغابن',
-    'الطلاق',
-    'التحريم',
-    'الملك',
-    'القلم',
-    'الحاقة',
-    'المعارج',
-    'نوح',
-    'الجن',
-    'المزمل',
-    'المدثر',
-    'القيامة',
-    'الإنسان',
-    'المرسلات',
-    'النبأ',
-    'النازعات',
-    'عبس',
-    'التكوير',
-    'الانفطار',
-    'المطففين',
-    'الانشقاق',
-    'البروج',
-    'الطارق',
-    'الأعلى',
-    'الغاشية',
-    'الفجر',
-    'البلد',
-    'الشمس',
-    'الليل',
-    'الضحى',
-    'الشرح',
-    'التين',
-    'العلق',
-    'القدر',
-    'البينة',
-    'الزلزلة',
-    'العاديات',
-    'القارعة',
-    'التكاثر',
-    'العصر',
-    'الهمزة',
-    'الفيل',
-    'قريش',
-    'الماعون',
-    'الكوثر',
-    'الكافرون',
-    'النصر',
-    'المسد',
-    'الإخلاص',
-    'الفلق',
-    'الناس',
-  ];
-
-  /// Canonical 114 Surah names in English transliteration.
-  static const List<String> surahNamesEn = [
-    'Al-Fatihah',
-    'Al-Baqarah',
-    'Ali \'Imran',
-    'An-Nisa',
-    'Al-Ma\'idah',
-    'Al-An\'am',
-    'Al-A\'raf',
-    'Al-Anfal',
-    'At-Tawbah',
-    'Yunus',
-    'Hud',
-    'Yusuf',
-    'Ar-Ra\'d',
-    'Ibrahim',
-    'Al-Hijr',
-    'An-Nahl',
-    'Al-Isra',
-    'Al-Kahf',
-    'Maryam',
-    'Ta-Ha',
-    'Al-Anbiya',
-    'Al-Hajj',
-    'Al-Mu\'minun',
-    'An-Nur',
-    'Al-Furqan',
-    'Ash-Shu\'ara',
-    'An-Naml',
-    'Al-Qasas',
-    'Al-\'Ankabut',
-    'Ar-Rum',
-    'Luqman',
-    'As-Sajdah',
-    'Al-Ahzab',
-    'Saba',
-    'Fatir',
-    'Ya-Sin',
-    'As-Saffat',
-    'Sad',
-    'Az-Zumar',
-    'Ghafir',
-    'Fussilat',
-    'Ash-Shura',
-    'Az-Zukhruf',
-    'Ad-Dukhan',
-    'Al-Jathiyah',
-    'Al-Ahqaf',
-    'Muhammad',
-    'Al-Fath',
-    'Al-Hujurat',
-    'Qaf',
-    'Adh-Dhariyat',
-    'At-Tur',
-    'An-Najm',
-    'Al-Qamar',
-    'Ar-Rahman',
-    'Al-Waqi\'ah',
-    'Al-Hadid',
-    'Al-Mujadila',
-    'Al-Hashr',
-    'Al-Mumtahanah',
-    'As-Saff',
-    'Al-Jumu\'ah',
-    'Al-Munafiqun',
-    'At-Taghabun',
-    'At-Talaq',
-    'At-Tahrim',
-    'Al-Mulk',
-    'Al-Qalam',
-    'Al-Haqqah',
-    'Al-Ma\'arij',
-    'Nuh',
-    'Al-Jinn',
-    'Al-Muzzammil',
-    'Al-Muddaththir',
-    'Al-Qiyamah',
-    'Al-Insan',
-    'Al-Mursalat',
-    'An-Naba',
-    'An-Nazi\'at',
-    '\'Abasa',
-    'At-Takwir',
-    'Al-Infitar',
-    'Al-Mutaffifin',
-    'Al-Inshiqaq',
-    'Al-Buruj',
-    'At-Tariq',
-    'Al-A\'la',
-    'Al-Ghashiyah',
-    'Al-Fajr',
-    'Al-Balad',
-    'Ash-Shams',
-    'Al-Layl',
-    'Ad-Duha',
-    'Ash-Sharh',
-    'At-Tin',
-    'Al-\'Alaq',
-    'Al-Qadr',
-    'Al-Bayyinah',
-    'Az-Zalzalah',
-    'Al-\'Adiyat',
-    'Al-Qari\'ah',
-    'At-Takathur',
-    'Al-\'Asr',
-    'Al-Humazah',
-    'Al-Fil',
-    'Quraysh',
-    'Al-Ma\'un',
-    'Al-Kawthar',
-    'Al-Kafirun',
-    'An-Nasr',
-    'Al-Masad',
-    'Al-Ikhlas',
-    'Al-Falaq',
-    'An-Nas',
-  ];
-
-  /// Returns canonical Arabic Surah name (e.g. 'الفاتحة').
-  static String getSurahNameArabic(int surah) {
-    if (surah >= 1 && surah <= 114) {
-      return surahNamesAr[surah - 1];
-    }
-    return '';
-  }
-
-  /// Returns canonical English Surah name (e.g. 'Al-Fatihah').
-  static String getSurahNameEnglish(int surah) {
-    if (surah >= 1 && surah <= 114) {
-      return surahNamesEn[surah - 1];
-    }
-    return '';
-  }
-}
-
-/// Dedicated high-performance typography formatter for Eastern Arabic numbers and Quran text.
-abstract final class QuranTypography {
-  /// Canonical Uthmani Hafs Smart Quranic font family for Quran words.
-  static const String quranWordsFont = 'HafsSmart';
-
-  /// Aliases for backward compatibility and naming flexibility.
-  static const String Quranwordsfont = quranWordsFont;
-  static const String quranFontFamily = quranWordsFont;
-
-  /// Standard app UI font family.
-  static const String uiFontFamily = 'cairo';
-
-  static final List<String> _arabicDigitsCache = List<String>.generate(650, (
-    i,
-  ) {
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return i.toString().split('').map((e) => digits[int.parse(e)]).join('');
-  });
-
-  /// Converts an integer, double, or numeric string to Eastern Arabic numeral glyphs (e.g. 1 -> '١', '1.5' -> '١.٥').
-  static String toArabicDigits(Object value) {
-    if (value is int && value >= 0 && value < _arabicDigitsCache.length) {
-      return _arabicDigitsCache[value];
-    }
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    final s = value.toString();
-    final buffer = StringBuffer();
-    for (int i = 0; i < s.length; i++) {
-      final code = s.codeUnitAt(i);
-      if (code >= 48 && code <= 57) {
-        buffer.write(digits[code - 48]);
-      } else {
-        buffer.writeCharCode(code);
-      }
-    }
-    return buffer.toString();
-  }
-
-  /// Converts any Eastern Arabic numeral glyphs (٠-٩) in [input] to standard ASCII digits (0-9).
-  static String toWesternDigits(String input) {
-    const eastern = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    String result = input;
-    for (int i = 0; i < 10; i++) {
-      result = result.replaceAll(eastern[i], i.toString());
-    }
-    return result;
-  }
-
-  /// Formats an input digit string according to locale:
-  /// converts to Eastern Arabic digits (٠-٩) if [isArabic] is true, otherwise standard ASCII.
-  static String formatDigits(String input, {required bool isArabic}) {
-    if (input.isEmpty) return input;
-    final normalized = toWesternDigits(input);
-    if (!isArabic) return normalized;
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return normalized
-        .split('')
-        .map((char) {
-          final n = int.tryParse(char);
-          return n != null ? digits[n] : char;
-        })
-        .join('');
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Quran Interaction Service (Consolidated from quran_interaction_service.dart)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Centralized Quran User Interaction Service.
-///
-/// Handles Ayah selection, word clicks (Tajweed error dialog vs word audio audition),
-/// and continuous Ayah audio playback across both Mushaf Vector and Verse List views.
-abstract final class QuranInteractionService {
-  /// Handles selecting/tapping an Ayah: manual selection, and persisting last position.
-  static Future<void> selectAyah({
-    required int surah,
-    required int ayah,
-    required HighlightingController controller,
-    VoidCallback? onTap,
-  }) async {
-    // When a remote peer is actively reciting in Maglis, the client
-    // cannot change or select the active ayah coordinate.
-    if (controller.isRemoteReciting) {
-      return;
-    }
-    if (controller.isAudioActive) {
-      QuranAudioService.instance.stop();
-      controller.clearAudio();
-    }
-    controller.setManualAyah(surah, ayah);
-    onTap?.call();
-  }
-
-  /// Handles tapping a Quranic word:
-  /// - Yellow word: always can be pressed directly and never selects the ayah,
-  ///   UNLESS the user is in idle mode (not recording), where it requires ayah selection first.
-  /// - Word play: always requires ayah selection first, UNLESS in a Maglis session
-  ///   as the listener while another user is recording.
-  static void handleWordTap({
-    required BuildContext context,
-    required int surah,
-    required int ayah,
-    required int wordIndex,
-    required String wordText,
-    required HighlightingController controller,
-    bool isRecording = false,
-    VoidCallback? onWordErrorTap,
-    VoidCallback? onAyahTap,
-    List<rq.ReciterError>? overrideErrors,
-  }) {
-    final bool isAlreadySelected =
-        controller.targetSurah == surah && controller.activeAyah.value == ayah;
-
-    final bool isYellow = controller.isWordYellow(
-      ayah,
-      wordIndex,
-      surah: surah,
-    );
-    final errors =
-        overrideErrors ??
-        (isYellow
-            ? controller.getWordErrors(ayah, wordIndex, surah: surah)
-            : null);
-    final bool hasYellowError = errors != null && errors.isNotEmpty;
-
-    // ── 1. Yellow Word ──
-    // Always can be pressed and never selects the ayah, UNLESS the user is in idle mode (not recording).
-    if (hasYellowError) {
-      final bool isIdle = !isRecording && !controller.isRemoteReciting;
-      if (isIdle && !isAlreadySelected) {
-        selectAyah(
-          surah: surah,
-          ayah: ayah,
-          controller: controller,
-          onTap: onAyahTap,
-        );
-        return;
-      }
-
-      AppState.instance.markTajweedWordClicked();
-      DialogService.showTajweedError(
-        context,
-        word: wordText,
-        errors: errors,
-        surah: surah,
-        ayah: ayah,
-        wordIndex: wordIndex,
-      );
-      onWordErrorTap?.call();
-      return;
-    }
-
-    // ── 2. Word Play ──
-    // Always needs ayah selection first, UNLESS in a Maglis session as the listener while another user is recording.
-    final bool isRemoteListener = controller.isRemoteReciting;
-    if (!isAlreadySelected && !isRemoteListener) {
-      selectAyah(
-        surah: surah,
-        ayah: ayah,
-        controller: controller,
-        onTap: onAyahTap,
-      );
-      return;
-    }
-
-    QuranAudioService.instance.playWord(
-      surah: surah,
-      ayah: ayah,
-      wordIndex: wordIndex,
-    );
-  }
-
-  /// Toggles Ayah audio playback.
-  static Future<void> toggleAyahAudio({
-    required int surah,
-    required int ayah,
-    required HighlightingController controller,
-    required bool isRecording,
-    VoidCallback? onTap,
-    VoidCallback? onExplicitToggle,
-  }) async {
-    if (onExplicitToggle != null) {
-      onTap?.call();
-      onExplicitToggle();
-    } else {
-      await QuranAudioService.instance.toggleAyah(
-        surah: surah,
-        ayah: ayah,
-        controller: controller,
-        continuous: !isRecording && !controller.isRemoteReciting,
-        onTap: onTap,
-      );
-    }
-  }
-
-  /// Resolves the word display color, handling zero-GPU blur hiding for unrecited words.
-  static Color resolveWordDisplayColor({
-    required int ayah,
-    required int wordIndex,
-    required HighlightingController controller,
-    required AppState app,
-    required ThemeColors colors,
-    int? surah,
-    bool isBlurEffective = false,
-  }) {
-    if (wordIndex < 0) return colors.text;
-    final int s =
-        surah ??
-        (controller.targetSurah != 0
-            ? controller.targetSurah
-            : AppState.instance.lastSurah);
-
-    if (isBlurEffective && !controller.isWordRead(ayah, wordIndex, surah: s)) {
-      return Colors.transparent;
-    }
-
-    return colors.text;
   }
 }

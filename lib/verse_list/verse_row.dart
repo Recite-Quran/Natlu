@@ -5,8 +5,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show QuranVerse;
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../ui/widgets/dialogs/dialog_service.dart';
 import 'verse_span_builder.dart';
 
 /// Displays a single Quranic verse (Ayah) with word-by-word highlighting.

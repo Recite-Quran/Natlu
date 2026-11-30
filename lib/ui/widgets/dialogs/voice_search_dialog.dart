@@ -1,8 +1,9 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show AyahSearchMatch, VoiceSearchResult;
 import '../../../core/app_state.dart';
-import '../../../core/highlighting_controller.dart';
 import '../../../mushaf/mushaf_provider.dart';
 import '../../../verse_list/verse_span_builder.dart';
 import 'dialog_base.dart';

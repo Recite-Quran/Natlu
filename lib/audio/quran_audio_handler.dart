@@ -6,7 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../core/highlighting_controller.dart' show QuranMetadata;
+import '../core/app_state.dart' show QuranMetadata;
 import 'quran_audio_service.dart';
 
 /// Central AudioHandler connecting `just_audio` to `audio_service` and Android MediaSession.

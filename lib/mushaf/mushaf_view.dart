@@ -5,11 +5,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show QuranCoordinate;
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/platform_utils.dart';
 import '../maglis/maglis_controller.dart';
+import '../ui/widgets/dialogs/dialog_service.dart';
 import 'mushaf_overlays.dart';
 import 'mushaf_provider.dart';
 
@@ -82,10 +84,6 @@ class _MushafViewState extends State<MushafView>
   final FocusNode _focusNode = FocusNode();
   (int surah, int ayah)? _navigationTargetAyah;
   Timer? _savePositionDebounce;
-
-  // Auto-advance state during live recitation
-  int? _lastAdvancedSurah;
-  bool _isAdvancingSurah = false;
   int? _lastProgressSurah;
   int? _lastProgressAyah;
   int? _lastProgressWord;
@@ -270,7 +268,6 @@ class _MushafViewState extends State<MushafView>
       }
       _notifyUnderlayIfRelevant();
     } else if (oldWidget.isRecording && !widget.isRecording) {
-      _lastAdvancedSurah = null;
       _syncVisuals();
       _notifyUnderlayIfRelevant();
     } else if (!oldWidget.isRecording && widget.isRecording) {
@@ -283,8 +280,7 @@ class _MushafViewState extends State<MushafView>
     if (!AppModalRouteObserver.instance.isModalOpen) {
       final ctrl = widget.controller;
       final (int activeSurah, int? activeAyah) = ctrl.recitationCoordinate;
-      if (ctrl.isCoordinateSettled &&
-          (activeSurah != _lastHandledSurah || activeAyah != _lastHandledAyah)) {
+      if (activeSurah != _lastHandledSurah || activeAyah != _lastHandledAyah) {
         _onActiveAyahChanged();
       }
       if (_needsSyncAfterModal) {
@@ -368,38 +364,10 @@ class _MushafViewState extends State<MushafView>
     }
   }
 
-  Future<void> _advanceToNextSurah(int currentSurah) async {
-    if (_isAdvancingSurah || !mounted || !widget.isRecording) return;
-    final int nextSurah = currentSurah + 1;
-    if (!QuranMetadata.isValidSurah(nextSurah)) return;
-
-    _isAdvancingSurah = true;
-    _lastAdvancedSurah = currentSurah;
-
-    try {
-      // Same base page-sync rule as every other coordinate move.
-      _syncPageFollow(nextSurah, 1);
-
-      await widget.controller.advanceToNextSurah(
-        nextSurah: nextSurah,
-        isRecording: widget.isRecording,
-      );
-      _requestSyncVisuals();
-    } catch (e) {
-      debugPrint('Error advancing to next surah: $e');
-    } finally {
-      await Future.delayed(const Duration(milliseconds: 300));
-      _isAdvancingSurah = false;
-    }
-  }
-
   void _onControllerProgress() {
     final provider = MushafProvider.instance;
     final isCoveredOrTransitioning = AppModalRouteObserver.instance.isModalOpen;
-    if (!mounted ||
-        isCoveredOrTransitioning ||
-        _isAdvancingSurah ||
-        !provider.isReady) {
+    if (!mounted || isCoveredOrTransitioning || !provider.isReady) {
       return;
     }
 
@@ -410,9 +378,8 @@ class _MushafViewState extends State<MushafView>
     final ctrl = widget.controller;
     final (int activeSurah, int? activeAyah) = ctrl.recitationCoordinate;
 
-    // Follow settled coordinate if it changed (e.g. after surah retarget or manual selection)
-    if (ctrl.isCoordinateSettled &&
-        (activeSurah != _lastHandledSurah || activeAyah != _lastHandledAyah)) {
+    // Follow coordinate if it changed (e.g. after surah retarget or manual selection)
+    if (activeSurah != _lastHandledSurah || activeAyah != _lastHandledAyah) {
       _onActiveAyahChanged();
       return;
     }
@@ -451,27 +418,6 @@ class _MushafViewState extends State<MushafView>
     // transitions that don't always move the coordinate (buffering -> playing on same ayah).
     _checkSpinnerAnimation();
     _syncAudioOverlayState();
-
-    if (!widget.isRecording) return;
-
-    // 1. Hands-free recitation flow across Surahs (only when reciting the final ayah of the surah)
-    final bool isOnLastAyahOfSurah = activeAyah != null &&
-        QuranMetadata.isLastAyahInSurah(activeSurah, activeAyah);
-    final bool isLastAyahOfSurahCompleted = isOnLastAyahOfSurah &&
-        (ctrl.completedAyahsFor(activeSurah).contains(activeAyah) ||
-            ctrl.isSurahFinished(activeSurah));
-
-    if (isOnLastAyahOfSurah && isLastAyahOfSurahCompleted) {
-      if (activeSurah < QuranMetadata.maxSurah &&
-          _lastAdvancedSurah != activeSurah) {
-        _advanceToNextSurah(activeSurah);
-        return;
-      }
-    } else {
-      if (_lastAdvancedSurah == activeSurah) {
-        _lastAdvancedSurah = null;
-      }
-    }
   }
 
   void _onExternalPageChanged() {
@@ -489,12 +435,6 @@ class _MushafViewState extends State<MushafView>
 
   void _onActiveAyahChanged() {
     if (!mounted) return;
-
-    // Do NOT process or record coordinate changes while the controller is retargeting.
-    // Transient writes (null wipe, engine reset to 1) are merge noise.
-    if (!widget.controller.isCoordinateSettled) {
-      return;
-    }
 
     final (int activeSurah, int? activeAyah) =
         widget.controller.recitationCoordinate;
@@ -524,12 +464,6 @@ class _MushafViewState extends State<MushafView>
 
   /// Follows the controller's current coordinate to its page.
   void _syncPageFollow(int surah, int? ayah) {
-    // One base rule for every source: never chase the coordinate while the
-    // controller is mid-merge — a surah retarget emits transient writes
-    // (null wipe, engine reset to ayah 1) through the shared coordinate.
-    // The merge's final write re-broadcasts the settled coordinate, which
-    // re-triggers this method with the truth.
-    if (!widget.controller.isCoordinateSettled) return;
     final provider = MushafProvider.instance;
     if (surah == 0 || ayah == null || !provider.isReady) return;
     if (provider.isAyahOnPage(

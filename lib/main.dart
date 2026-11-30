@@ -26,6 +26,7 @@ import 'package:flutter/services.dart';
 import 'package:in_app_update/in_app_update.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
+import 'package:quran_tarteel/quran_tarteel.dart';
 
 import 'core/recitation_engine.dart';
 import 'core/app_state.dart';
@@ -271,8 +272,11 @@ class _OrchestratorState extends State<_Orchestrator>
       ValueNotifier(null);
   StreamSubscription<bool>? _voiceSearchLoadingSub;
   StreamSubscription<VoiceSearchResult?>? _voiceSearchResultSub;
+  StreamSubscription<WordMatchedEvent>? _wordEvalSub;
+  StreamSubscription<AutoReanchorEvent>? _reanchorSub;
 
   HighlightingController? _ctrl;
+  int? _lastAdvancedSurah;
 
   bool _isInit = true;
   bool _isRecording = false;
@@ -338,6 +342,10 @@ class _OrchestratorState extends State<_Orchestrator>
     _voiceSearchResultSub = _engine.onSearchResult.listen((res) {
       _voiceSearchResultNotifier.value = res;
     });
+    _wordEvalSub = _engine.onWordEvaluated.listen(_onAsrWordEvaluated);
+    _reanchorSub = _engine.onAutoReanchored.listen(_onAsrAutoReanchored);
+    AppState.instance.tajweedConfigNotifier.addListener(_onTajweedConfigChanged);
+    AppState.instance.modeNotifier.addListener(_onAppModeChanged);
     initModelDownloadTracker();
     QuranAudioService.instance.onAudioProgress =
         ({
@@ -348,13 +356,17 @@ class _OrchestratorState extends State<_Orchestrator>
           required bool isBuffering,
           bool? isPaused,
         }) {
-          _ctrl?.applyAudioProgress(
-            surah: surah,
-            ayah: ayah,
-            wordIndex: wordIndex,
-            isPlaying: isPlaying,
-            isBuffering: isBuffering,
-            isPaused: isPaused,
+          _ctrl?.applyPacket(
+            HighlightPacket(
+              source: HighlightSource.audio,
+              surah: surah,
+              ayah: ayah,
+              leadWord: wordIndex,
+              isAudioPlaying: isPlaying,
+              isAudioBuffering: isBuffering,
+              isAudioPaused: isPaused,
+              updateCoordinate: isPlaying || isBuffering,
+            ),
           );
           AppState.instance.updateAudioState(
             surah: surah,
@@ -389,16 +401,23 @@ class _OrchestratorState extends State<_Orchestrator>
           bool isReciting = true,
         }) {
           if (mounted && _ctrl != null) {
-            _ctrl!.applyRemoteRecitation(
-              surah: surah,
-              ayah: ayah,
-              activeWord: activeWord,
-              greenWords: greenWords,
-              yellowWords: yellowWords,
-              redWords: redWords,
-              errors: errors,
-              cumulative: cumulative,
-              isReciting: isReciting,
+            _ctrl!.applyPacket(
+              HighlightPacket(
+                source: HighlightSource.maglis,
+                surah: surah,
+                ayah: ayah,
+                leadWord: activeWord,
+                clearLeadWord: activeWord == null,
+                words: _toMaglisWordUpdates(
+                  greenWords: greenWords,
+                  yellowWords: yellowWords,
+                  redWords: redWords,
+                  errors: errors,
+                ),
+                cumulative: cumulative,
+                isActive: isReciting,
+                updateCoordinate: true,
+              ),
             );
           }
         };
@@ -423,7 +442,6 @@ class _OrchestratorState extends State<_Orchestrator>
         _maglisBroadcastThrottle?.cancel();
         await _audio.stop();
         _engine.flushThenReset();
-        _ctrl?.finalize(resetEngine: false);
         if (mounted) {
           setState(() {});
         }
@@ -606,8 +624,173 @@ class _OrchestratorState extends State<_Orchestrator>
     }
   }
 
+  void _onTajweedConfigChanged() {
+    _engine.updateTajweedConfig(AppState.instance.tajweedConfig);
+    _engine.updateConfig(AppState.instance.trackerConfig);
+  }
+
+  void _onAppModeChanged() {
+    final bool isTajweed = AppState.instance.currentMode == AppMode.tajweed;
+    _engine.setTajweedMode(isTajweed);
+    _engine.updateConfig(AppState.instance.trackerConfig);
+  }
+
+  Future<void> _syncEngineWithController({int? surah}) {
+    final int targetSurah =
+        surah ?? (_ctrl?.targetSurah ?? AppState.instance.lastSurah);
+    final int targetAyah =
+        _ctrl?.activeAyah.value ?? AppState.instance.lastAyah;
+    return _engine.prepareTracker(
+      surah: targetSurah,
+      ayah: targetAyah,
+      config: AppState.instance.trackerConfig,
+      isTajweed: AppState.instance.currentMode == AppMode.tajweed,
+    );
+  }
+
+  void _onAsrWordEvaluated(WordMatchedEvent e) {
+    if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
+
+    final HighlightVerdict verdict = switch (e.verdict) {
+      WordEvaluationVerdict.skipped => HighlightVerdict.red,
+      WordEvaluationVerdict.tajweedWarning => HighlightVerdict.yellow,
+      WordEvaluationVerdict.correct => HighlightVerdict.green,
+    };
+
+    final int wordCount =
+        _repo.isLoaded ? _repo.getAyahWordCount(e.surah, e.ayah) : 0;
+    final bool ayahCompleted =
+        wordCount > 0 && e.wordInAyah >= wordCount - 1;
+
+    final int prevSurah = _ctrl!.targetSurah;
+    final int? prevAyah = _ctrl!.activeAyah.value;
+
+    _ctrl!.applyPacket(
+      HighlightPacket(
+        source: HighlightSource.asr,
+        surah: e.surah,
+        ayah: e.ayah,
+        words: [
+          HighlightWordUpdate(
+            wordIndex: e.wordInAyah,
+            verdict: verdict,
+            errors: e.tajweedErrors,
+          ),
+        ],
+        markAyahCompleted: ayahCompleted,
+        updateCoordinate: true,
+      ),
+    );
+
+    if ((e.surah != prevSurah || e.ayah != prevAyah) &&
+        !_ctrl!.isAudioActive &&
+        !_ctrl!.isRemoteReciting) {
+      AppState.instance.saveLastPosition(e.surah, e.ayah);
+    }
+
+    if (ayahCompleted &&
+        _isRecording &&
+        QuranMetadata.isLastAyahInSurah(e.surah, e.ayah) &&
+        e.surah < QuranMetadata.maxSurah &&
+        _lastAdvancedSurah != e.surah) {
+      _lastAdvancedSurah = e.surah;
+      unawaited(_advanceToNextSurah(e.surah + 1));
+    }
+  }
+
+  void _onAsrAutoReanchored(AutoReanchorEvent e) {
+    if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
+    _ctrl!.applyPacket(
+      HighlightPacket(
+        source: HighlightSource.asr,
+        cursorSurah: e.surah,
+        cursorAyah: e.ayah,
+        leadWord: e.wordInAyah,
+        updateCoordinate: true,
+      ),
+    );
+  }
+
+  Future<void> _advanceToNextSurah(int nextSurah) async {
+    if (!mounted || _ctrl == null || !_isRecording) return;
+    if (!QuranMetadata.isValidSurah(nextSurah)) return;
+
+    await _engine.setTargetSurah(
+      nextSurah,
+      preserveOtherSurahStates: true,
+      clearTargetSurah: false,
+    );
+    _engine.setTargetAyah(nextSurah, 1);
+
+    _ctrl!.setTargetSurah(
+      nextSurah,
+      preserveOtherSurahStates: true,
+      clearTargetSurah: false,
+      notifyCoordinator: false,
+    );
+    _ctrl!.setManualAyah(nextSurah, 1, notifyCoordinator: false);
+    AppState.instance.saveLastPosition(nextSurah, 1);
+    final mappedPage = MushafProvider.instance.getPageForAyah(nextSurah, 1);
+    if (mappedPage != null) {
+      AppState.instance.saveMushafPage(mappedPage);
+    }
+  }
+
+  List<ReciterError>? _hydrateMaglisErrors(List<ReciterError>? list) {
+    if (list == null || list.isEmpty) return null;
+    final speed = AppState.instance.trackerConfig.recitationSpeed;
+    return [
+      for (final e in list)
+        if (e.errorType == ErrorCategory.tajweed &&
+            e.durationStatus == null &&
+            e.actualDuration != null &&
+            e.expectedRule != null)
+          ReciterError(
+            errorType: e.errorType,
+            speechErrorType: e.speechErrorType,
+            durationStatus:
+                e.expectedRule!.checkDurationStatus(e.actualDuration!, speed),
+            expectedPh: e.expectedPh,
+            predictedPh: e.predictedPh,
+            expectedRule: e.expectedRule,
+            expectedDuration: e.expectedDuration,
+            actualDuration: e.actualDuration,
+          )
+        else
+          e,
+    ];
+  }
+
+  List<HighlightWordUpdate> _toMaglisWordUpdates({
+    required List<int> greenWords,
+    required List<int> yellowWords,
+    required List<int> redWords,
+    Map<int, List<ReciterError>>? errors,
+  }) {
+    final updates = <HighlightWordUpdate>[];
+    for (final w in greenWords) {
+      updates.add(HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.green));
+    }
+    for (final w in redWords) {
+      updates.add(HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.red));
+    }
+    for (final w in yellowWords) {
+      updates.add(
+        HighlightWordUpdate(
+          wordIndex: w,
+          verdict: HighlightVerdict.yellow,
+          errors: _hydrateMaglisErrors(errors?[w]),
+        ),
+      );
+    }
+    return updates;
+  }
+
   @override
   void dispose() {
+    AppState.instance.tajweedConfigNotifier
+        .removeListener(_onTajweedConfigChanged);
+    AppState.instance.modeNotifier.removeListener(_onAppModeChanged);
     MaglisLinkService.instance.dispose();
     MaglisController.instance.sessionListenable.removeListener(
       _onMaglisSessionChangedForIdleTimer,
@@ -642,6 +825,8 @@ class _OrchestratorState extends State<_Orchestrator>
     QuranAudioService.instance.stop();
     _voiceSearchLoadingSub?.cancel();
     _voiceSearchResultSub?.cancel();
+    _wordEvalSub?.cancel();
+    _reanchorSub?.cancel();
     _voiceSearchLoadingNotifier.dispose();
     _voiceSearchResultNotifier.dispose();
     _transcriptionSub?.cancel();
@@ -664,17 +849,32 @@ class _OrchestratorState extends State<_Orchestrator>
       final initialAyah = AppState.instance.lastAyah;
 
       _ctrl = HighlightingController(
-        engine: _engine,
-        repository: _repo,
-        isTajweed: AppState.instance.currentMode == AppMode.tajweed,
-        config: AppState.instance.trackerConfig,
-        onAyahChanged: () {
-          // Preserve continuous recitation frames across ayah transitions.
-        },
+        initialSurah: initialSurah,
+        initialAyah: initialAyah,
       );
+      _ctrl!.onCoordinateSelected = (
+        surah,
+        ayah, {
+        bool preserveOtherSurahStates = false,
+        bool clearTargetSurah = true,
+      }) {
+        unawaited(
+          _engine
+              .setTargetSurah(
+                surah,
+                preserveOtherSurahStates: preserveOtherSurahStates,
+                clearTargetSurah: clearTargetSurah,
+              )
+              .then((_) {
+                if (ayah != null) {
+                  _engine.setTargetAyah(surah, ayah);
+                }
+              }),
+        );
+        AppState.instance.saveLastPosition(surah, ayah ?? 1);
+      };
       _syncMaglisBroadcastListeners();
-      await _ctrl!.setTargetSurah(initialSurah);
-      _ctrl!.setManualAyah(initialSurah, initialAyah);
+      unawaited(_syncEngineWithController(surah: initialSurah));
 
       if (mounted) setState(() => _isInit = false);
       MaglisLinkService.instance.isAppReady = true;
@@ -773,7 +973,7 @@ class _OrchestratorState extends State<_Orchestrator>
         _engine
             .initialize()
             .then(
-              (_) => _ctrl?.syncWithReadyEngine(
+              (_) => _syncEngineWithController(
                 surah: AppState.instance.lastSurah,
               ),
             )
@@ -834,7 +1034,7 @@ class _OrchestratorState extends State<_Orchestrator>
     final int targetSurah = (_ctrl?.targetSurah ?? 0) > 0
         ? _ctrl!.targetSurah
         : AppState.instance.lastSurah;
-    await _ctrl?.syncWithReadyEngine(surah: targetSurah);
+    await _syncEngineWithController(surah: targetSurah);
     return _engine.isInitialized;
   }
 
@@ -865,7 +1065,7 @@ class _OrchestratorState extends State<_Orchestrator>
           // Software mute: drop mic frames while verse audio is playing or recording is inactive
           // so the AI model never hears the phone speaker or accepts input!
           if (QuranAudioService.instance.isPlaying || !_isRecording) return;
-          _ctrl?.feed(chunk, isFinal: isFinal);
+          _engine.transcribe(chunk, isFinal: isFinal);
         },
       );
     } catch (e) {
@@ -901,10 +1101,10 @@ class _OrchestratorState extends State<_Orchestrator>
 
     try {
       if (_isRecording) {
+        _lastAdvancedSurah = null;
         _maglisBroadcastThrottle?.cancel();
         await _audio.stop();
         _engine.flushThenReset();
-        _ctrl?.finalize(resetEngine: false);
         if (MaglisController.instance.inSession) {
           _broadcastMaglisProgress();
           unawaited(
@@ -997,7 +1197,7 @@ class _OrchestratorState extends State<_Orchestrator>
           }
 
           if (_ctrl!.targetSurah != selectedSurah) {
-            await _ctrl!.setTargetSurah(
+            _ctrl!.setTargetSurah(
               selectedSurah,
               preserveOtherSurahStates: true,
               clearTargetSurah: false,
@@ -1024,11 +1224,12 @@ class _OrchestratorState extends State<_Orchestrator>
 
           _lastProcessedAyah = null;
           _lastProcessedSurah = null;
+          _lastAdvancedSurah = null;
 
           _ctrl!.globalRevision.value++;
 
           _ctrl!.setRemoteReciting(false);
-          _ctrl!.startRecordingSession();
+          _engine.resumeTracking(selectedSurah, selectedAyah);
           if (MaglisController.instance.inSession) {
             unawaited(
               MaglisController.instance.claimFloor(
@@ -1062,7 +1263,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _maglisBroadcastThrottle?.cancel();
     _audio.stop();
     _engine.flushThenReset();
-    _ctrl?.finalize(resetEngine: false);
     // Screen remains awake continuously
     if (mounted) {
       setState(() {});
@@ -1118,10 +1318,10 @@ class _OrchestratorState extends State<_Orchestrator>
     if (_lastProcessedAyah != null &&
         (_lastProcessedAyah != activeAyah ||
             _lastProcessedSurah != targetSurah) &&
-        _ctrl!.repository.isLoaded) {
+        _repo.isLoaded) {
       final prevAyah = _lastProcessedAyah!;
       final prevSurah = _lastProcessedSurah!;
-      final prevVerse = _ctrl!.repository.getVerse(prevSurah, prevAyah);
+      final prevVerse = _repo.getVerse(prevSurah, prevAyah);
       final prevWordCount = prevVerse.wordCount;
       final prevClassification = _ctrl!.extractAyahWordClassification(
         prevSurah,
@@ -1150,8 +1350,8 @@ class _OrchestratorState extends State<_Orchestrator>
     _lastProcessedSurah = targetSurah;
 
     // Scan canonical verse words directly from loaded repository (never depends on GPU page cache)
-    final wordCount = _ctrl!.repository.isLoaded
-        ? _ctrl!.repository.getVerse(targetSurah, activeAyah).wordCount
+    final wordCount = _repo.isLoaded
+        ? _repo.getVerse(targetSurah, activeAyah).wordCount
         : 0;
 
     final classification = _ctrl!.extractAyahWordClassification(
@@ -1210,8 +1410,8 @@ class _OrchestratorState extends State<_Orchestrator>
         return;
       }
 
-      // Suspend highlighting controller so it doesn't consume/reset the engine buffer!
-      _ctrl?.finalize();
+      // Suspend highlighting tracking while voice search uses the engine buffer.
+      _engine.finalize();
 
       // SHOW UI IMMEDIATELY!
       if (mounted) {
@@ -1269,7 +1469,7 @@ class _OrchestratorState extends State<_Orchestrator>
       }
       _engine.clearSearch();
       if (target != null && _ctrl != null) {
-        await _ctrl!.setTargetSurah(
+        _ctrl!.setTargetSurah(
           target.surah,
           preserveOtherSurahStates: true,
           clearTargetSurah: false,
@@ -1285,7 +1485,10 @@ class _OrchestratorState extends State<_Orchestrator>
         }
       } else {
         // Fallback: resume previous state if no Ayah was found
-        _ctrl?.resumeTracking();
+        _engine.resumeTracking(
+          _ctrl?.targetSurah ?? AppState.instance.lastSurah,
+          _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
+        );
 
         AppState.instance.showAyahNotFoundBanner();
       }
@@ -1401,6 +1604,8 @@ class _OrchestratorState extends State<_Orchestrator>
     if (_isInit) return _loadingScreen();
     return TrackingScreen(
       controller: _ctrl!,
+      repository: _repo,
+      sharing: _engine.sharing,
       isRecording: _isRecording,
       isLoadingEngine: _isEngineLoading,
       isVoiceSearching: _isVoiceSearching,

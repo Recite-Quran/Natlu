@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
-import '../core/highlighting_controller.dart';
+import '../core/app_state.dart';
 
 enum MaglisPacketType {
   snapshot,
@@ -198,7 +198,7 @@ class MaglisPacket {
     final map = <String, List<Map<String, dynamic>>>{};
     for (final entry in errors.entries) {
       if (entry.value.isEmpty) continue;
-      final key = QuranCoordinate.packWordKey(surah, ayah, entry.key);
+      final key = rq.QuranCoordinate.packWordKey(surah, ayah, entry.key);
       map[key.toRadixString(16)] =
           entry.value.map((e) => compactErrorMap(e)).toList();
     }

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:quran_tarteel/quran_tarteel.dart';
 
 import '../core/highlighting_controller.dart';
 import '../audio/quran_timing_service.dart';
@@ -20,6 +21,8 @@ import '../maglis/maglis_controller.dart';
 /// Supports high-performance vector Mushaf and dedicated Verse List modes.
 class TrackingScreen extends StatefulWidget {
   final HighlightingController controller;
+  final QuranRepository repository;
+  final TajweedSharing? sharing;
   final bool isRecording;
   final bool isVoiceSearching;
   final String voiceSearchText;
@@ -36,6 +39,8 @@ class TrackingScreen extends StatefulWidget {
   const TrackingScreen({
     super.key,
     required this.controller,
+    required this.repository,
+    this.sharing,
     required this.isRecording,
     required this.isVoiceSearching,
     this.voiceSearchText = '',
@@ -309,7 +314,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     DialogService.showSurahPicker(
       context,
       current: _effectiveSurah,
-      controller: widget.controller,
       isRecording: widget.isRecording,
       isVoiceSearching: widget.isVoiceSearching,
       onToggleRecord: widget.onToggleRecord,
@@ -325,7 +329,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           if (!mounted) return;
 
           final targetAyah = ayah ?? 1;
-          await widget.controller.setTargetSurah(
+          widget.controller.setTargetSurah(
             n,
             preserveOtherSurahStates: true,
             clearTargetSurah: false,
@@ -348,7 +352,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   void _showSettingsDialog() {
-    DialogService.showSettings(context, controller: widget.controller);
+    DialogService.showSettings(context, sharing: widget.sharing);
   }
 
   void _showSpeedSelectionDialog() {
@@ -431,10 +435,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 },
                                 isTajweed: app.currentMode == AppMode.tajweed,
                                 onToggleTajweed: () {
-                                  DialogService.showTajweedSettings(
-                                    context,
-                                    controller: widget.controller,
-                                  );
+                                  DialogService.showTajweedSettings(context);
                                 },
                                 surahName: surahName,
                                 onSurahTap: _showSurahPicker,
@@ -739,8 +740,10 @@ class _TrackingScreenState extends State<TrackingScreen>
       child: VerseListView(
         key: _verseListKey,
         controller: widget.controller,
+        repository: widget.repository,
         isRecording: widget.isRecording,
         onToggleRecord: widget.onToggleRecord,
+        onFinalizeEngine: widget.onClearBuffer,
         onAutoScrollChanged: (scrolling) {
           _isAutoScrolling.value = scrolling;
         },

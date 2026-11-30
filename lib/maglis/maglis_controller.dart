@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import '../core/highlighting_controller.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show QuranCoordinate, ReciterError;
 import '../core/app_state.dart';
 import 'maglis_core.dart';
 import 'maglis_network.dart';

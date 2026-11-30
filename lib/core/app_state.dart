@@ -11,8 +11,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'dart:ui' as ui;
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show
+        RecitationSpeed,
+        TajweedConfig,
+        TajweedError,
+        TajweedErrorCause,
+        TajweedErrorCode,
+        TrackerConfig;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'highlighting_controller.dart';
 import '../audio/quran_audio_service.dart';
 
 // Supported UI languages.
@@ -79,9 +86,6 @@ class AppState extends ChangeNotifier {
     _lang = (deviceLang == 'ar') ? AppLanguage.ar : AppLanguage.en;
     languageNotifier = ValueNotifier<AppLanguage>(_lang);
     themeNotifier = ValueNotifier<AppTheme>(_theme);
-    HighlightingController.onAutoSavePosition = (surah, ayah) {
-      saveLastPosition(surah, ayah);
-    };
   }
 
   /// Singleton instance — accessed everywhere as `AppState.instance`.
@@ -503,11 +507,10 @@ class AppState extends ChangeNotifier {
   final ValueNotifier<TajweedConfig> tajweedConfigNotifier =
       ValueNotifier<TajweedConfig>(defaultTajweedConfig);
 
-  void setTajweedConfig(TajweedConfig config, [HighlightingController? controller]) async {
+  void setTajweedConfig(TajweedConfig config) async {
     if (_tajweedConfig == config) return;
     _tajweedConfig = config;
     tajweedConfigNotifier.value = config;
-    controller?.updateTajweedConfig(config);
     notifyListeners();
 
     try {
@@ -1088,4 +1091,260 @@ class ThemeColors {
   Color get wordCorrect => green;
   Color get wordSkipped => red;
   Color get wordWrong => warning;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Quran Highlight Palette & Styling
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Unified Quran Highlight Palette.
+/// Centralizes all recitation highlight and cursor shades, borders, and opacities
+/// ensuring identical visual fidelity across Mushaf Vector Canvas and Verse List Row viewports.
+class QuranHighlightPalette {
+  final Color greenBand;
+  final Color yellowBand;
+  final Color redBand;
+  final Color leadWordBand;
+  final Color activeAyahBorder;
+  final Color activeAyahBand;
+
+  const QuranHighlightPalette({
+    required this.greenBand,
+    required this.yellowBand,
+    required this.redBand,
+    required this.leadWordBand,
+    required this.activeAyahBorder,
+    required this.activeAyahBand,
+  });
+
+  /// Derives consistent, serene highlight shades from the active app theme.
+  factory QuranHighlightPalette.fromTheme({
+    required ThemeColors colors,
+    required bool isDark,
+  }) {
+    final sig = Object.hash(
+      colors.green,
+      colors.warning,
+      colors.red,
+      colors.wordHighlight,
+      colors.gold,
+      isDark,
+    );
+    if (_memoSig == sig) return _memoPalette!;
+    final palette = QuranHighlightPalette(
+      greenBand: colors.green.withValues(alpha: isDark ? 0.18 : 0.14),
+      yellowBand: colors.warning.withValues(alpha: isDark ? 0.18 : 0.20),
+      redBand: colors.red.withValues(alpha: isDark ? 0.18 : 0.14),
+      leadWordBand: colors.wordHighlight.withValues(alpha: isDark ? 0.20 : 0.18),
+      activeAyahBorder: colors.gold.withValues(alpha: isDark ? 0.45 : 0.35),
+      activeAyahBand: isDark
+          ? colors.gold.withValues(alpha: 0.14)
+          : colors.gold.withValues(alpha: 0.09),
+    );
+    _memoSig = sig;
+    return _memoPalette = palette;
+  }
+
+  static int? _memoSig;
+  static QuranHighlightPalette? _memoPalette;
+
+  /// Resolves the band color for a numeric word highlight state:
+  /// 1: Green, 2: Yellow, 3: Red, isLead: Active anticipatory cursor.
+  Color bandForState(int state, {bool isLead = false}) {
+    if (isLead) return leadWordBand;
+    if (state == 1) return greenBand;
+    if (state == 2) return yellowBand;
+    if (state == 3) return redBand;
+    return Colors.transparent;
+  }
+}
+
+/// Contiguous word highlight span model.
+class WordHighlightSpan {
+  final int state;
+  final int startWord;
+  final int endWord;
+  final bool isLead;
+
+  const WordHighlightSpan({
+    required this.state,
+    required this.startWord,
+    required this.endWord,
+    this.isLead = false,
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Quran Domain Metadata & Arithmetic
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Canonical Quran Metadata & Navigation arithmetic.
+abstract final class QuranMetadata {
+  static const int minSurah = 1;
+  static const int maxSurah = 114;
+  static const int minPage = 1;
+  static const int maxPage = 604;
+
+  static bool isValidSurah(int surah) => surah >= minSurah && surah <= maxSurah;
+  static bool isValidPage(int page) => page >= minPage && page <= maxPage;
+  static int clampSurah(int surah) => surah.clamp(minSurah, maxSurah);
+  static int clampPage(int page) => page.clamp(minPage, maxPage);
+
+  static String formatPageKey(int page) =>
+      '${page.toString().padLeft(3, '0')}.qvp';
+
+  static const List<int> surahAyahCounts = [
+    7, 286, 200, 176, 120, 165, 206, 75, 129, 109,
+    123, 111, 43, 52, 99, 128, 111, 110, 98, 135,
+    112, 78, 118, 64, 77, 227, 93, 88, 69, 60,
+    34, 30, 73, 54, 45, 83, 182, 88, 75, 85,
+    54, 53, 89, 59, 37, 35, 38, 29, 18, 45,
+    60, 49, 62, 55, 78, 96, 29, 22, 24, 13,
+    14, 11, 11, 18, 12, 12, 30, 52, 52, 44,
+    28, 28, 20, 56, 40, 31, 50, 40, 46, 42,
+    29, 19, 36, 25, 22, 17, 19, 26, 30, 20,
+    15, 21, 11, 8, 8, 19, 5, 8, 8, 11,
+    11, 8, 3, 9, 5, 4, 7, 3, 6, 3,
+    5, 4, 5, 6,
+  ];
+
+  static int getAyahCount(int surah) {
+    if (surah >= 1 && surah <= 114) return surahAyahCounts[surah - 1];
+    return 0;
+  }
+
+  static bool isValidAyah(int surah, int ayah) {
+    if (!isValidSurah(surah)) return false;
+    return ayah >= 1 && ayah <= surahAyahCounts[surah - 1];
+  }
+
+  static bool isLastAyahInSurah(int surah, int ayah) {
+    if (!isValidSurah(surah)) return false;
+    return ayah == surahAyahCounts[surah - 1];
+  }
+
+  static (int surah, int ayah)? getNextAyah(int surah, int ayah) {
+    if (!isValidSurah(surah)) return null;
+    final max = surahAyahCounts[surah - 1];
+    if (ayah < max) return (surah, ayah + 1);
+    if (surah < 114) return (surah + 1, 1);
+    return null;
+  }
+
+  static (int surah, int ayah)? getPreviousAyah(int surah, int ayah) {
+    if (!isValidSurah(surah)) return null;
+    if (ayah > 1) return (surah, ayah - 1);
+    if (surah > 1) {
+      final prevSurah = surah - 1;
+      return (prevSurah, surahAyahCounts[prevSurah - 1]);
+    }
+    return null;
+  }
+
+  static const List<String> surahNamesAr = [
+    'الفاتحة', 'البقرة', 'آل عمران', 'النساء', 'المائدة', 'الأنعام',
+    'الأعراف', 'الأنفال', 'التوبة', 'يونس', 'هود', 'يوسف', 'الرعد',
+    'إبراهيم', 'الحجر', 'النحل', 'الإسراء', 'الكهف', 'مريم', 'طه',
+    'الأنبياء', 'الحج', 'المؤمنون', 'النور', 'الفرقان', 'الشعراء',
+    'النمل', 'القصص', 'العنكبوت', 'الروم', 'لقمان', 'السجدة',
+    'الأحزاب', 'سبأ', 'فاطر', 'يس', 'الصافات', 'ص', 'الزمر', 'غافر',
+    'فصلت', 'الشورى', 'الزخرف', 'الدخان', 'الجاثية', 'الأحقاف',
+    'محمد', 'الفتح', 'الحجرات', 'ق', 'الذاريات', 'الطور', 'النجم',
+    'القمر', 'الرحمن', 'الواقعة', 'الحديد', 'المجادلة', 'الحشر',
+    'الممتحنة', 'الصف', 'الجمعة', 'المنافقون', 'التغابن', 'الطلاق',
+    'التحريم', 'الملك', 'القلم', 'الحاقة', 'المعارج', 'نوح', 'الجن',
+    'المزمل', 'المدثر', 'القيامة', 'الإنسان', 'المرسلات', 'النبأ',
+    'النازعات', 'عبس', 'التكوير', 'الانفطار', 'المطففين', 'الانشقاق',
+    'البروج', 'الطارق', 'الأعلى', 'الغاشية', 'الفجر', 'البلد',
+    'الشمس', 'الليل', 'الضحى', 'الشرح', 'التين', 'العلق', 'القدر',
+    'البينة', 'الزلزلة', 'العاديات', 'القارعة', 'التكاثر', 'العصر',
+    'الهمزة', 'الفيل', 'قريش', 'الماعون', 'الكوثر', 'الكافرون',
+    'النصر', 'المسد', 'الإخلاص', 'الفلق', 'الناس',
+  ];
+
+  static const List<String> surahNamesEn = [
+    'Al-Fatihah', 'Al-Baqarah', 'Ali \'Imran', 'An-Nisa', 'Al-Ma\'idah',
+    'Al-An\'am', 'Al-A\'raf', 'Al-Anfal', 'At-Tawbah', 'Yunus', 'Hud',
+    'Yusuf', 'Ar-Ra\'d', 'Ibrahim', 'Al-Hijr', 'An-Nahl', 'Al-Isra',
+    'Al-Kahf', 'Maryam', 'Ta-Ha', 'Al-Anbiya', 'Al-Hajj', 'Al-Mu\'minun',
+    'An-Nur', 'Al-Furqan', 'Ash-Shu\'ara', 'An-Naml', 'Al-Qasas',
+    'Al-\'Ankabut', 'Ar-Rum', 'Luqman', 'As-Sajdah', 'Al-Ahzab', 'Saba',
+    'Fatir', 'Ya-Sin', 'As-Saffat', 'Sad', 'Az-Zumar', 'Ghafir',
+    'Fussilat', 'Ash-Shura', 'Az-Zukhruf', 'Ad-Dukhan', 'Al-Jathiyah',
+    'Al-Ahqaf', 'Muhammad', 'Al-Fath', 'Al-Hujurat', 'Qaf',
+    'Adh-Dhariyat', 'At-Tur', 'An-Najm', 'Al-Qamar', 'Ar-Rahman',
+    'Al-Waqi\'ah', 'Al-Hadid', 'Al-Mujadila', 'Al-Hashr',
+    'Al-Mumtahanah', 'As-Saff', 'Al-Jumu\'ah', 'Al-Munafiqun',
+    'At-Taghabun', 'At-Talaq', 'At-Tahrim', 'Al-Mulk', 'Al-Qalam',
+    'Al-Haqqah', 'Al-Ma\'arij', 'Nuh', 'Al-Jinn', 'Al-Muzzammil',
+    'Al-Muddaththir', 'Al-Qiyamah', 'Al-Insan', 'Al-Mursalat', 'An-Naba',
+    'An-Nazi\'at', '\'Abasa', 'At-Takwir', 'Al-Infitar', 'Al-Mutaffifin',
+    'Al-Inshiqaq', 'Al-Buruj', 'At-Tariq', 'Al-A\'la', 'Al-Ghashiyah',
+    'Al-Fajr', 'Al-Balad', 'Ash-Shams', 'Al-Layl', 'Ad-Duha',
+    'Ash-Sharh', 'At-Tin', 'Al-\'Alaq', 'Al-Qadr', 'Al-Bayyinah',
+    'Az-Zalzalah', 'Al-\'Adiyat', 'Al-Qari\'ah', 'At-Takathur', 'Al-\'Asr',
+    'Al-Humazah', 'Al-Fil', 'Quraysh', 'Al-Ma\'un', 'Al-Kawthar',
+    'Al-Kafirun', 'An-Nasr', 'Al-Masad', 'Al-Ikhlas', 'Al-Falaq',
+    'An-Nas',
+  ];
+
+  static String getSurahNameArabic(int surah) =>
+      (surah >= 1 && surah <= 114) ? surahNamesAr[surah - 1] : '';
+
+  static String getSurahNameEnglish(int surah) =>
+      (surah >= 1 && surah <= 114) ? surahNamesEn[surah - 1] : '';
+}
+
+/// Dedicated high-performance typography formatter for Eastern Arabic numbers and Quran text.
+abstract final class QuranTypography {
+  static const String quranWordsFont = 'HafsSmart';
+  static const String Quranwordsfont = quranWordsFont;
+  static const String quranFontFamily = quranWordsFont;
+  static const String uiFontFamily = 'cairo';
+
+  static final List<String> _arabicDigitsCache = List<String>.generate(650, (i) {
+    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    return i.toString().split('').map((e) => digits[int.parse(e)]).join('');
+  });
+
+  static String toArabicDigits(Object value) {
+    if (value is int && value >= 0 && value < _arabicDigitsCache.length) {
+      return _arabicDigitsCache[value];
+    }
+    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    final s = value.toString();
+    final buffer = StringBuffer();
+    for (int i = 0; i < s.length; i++) {
+      final code = s.codeUnitAt(i);
+      if (code >= 48 && code <= 57) {
+        buffer.write(digits[code - 48]);
+      } else {
+        buffer.writeCharCode(code);
+      }
+    }
+    return buffer.toString();
+  }
+
+  static String toWesternDigits(String input) {
+    const eastern = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    String result = input;
+    for (int i = 0; i < 10; i++) {
+      result = result.replaceAll(eastern[i], i.toString());
+    }
+    return result;
+  }
+
+  static String formatDigits(String input, {required bool isArabic}) {
+    if (input.isEmpty) return input;
+    final normalized = toWesternDigits(input);
+    if (!isArabic) return normalized;
+    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    return normalized
+        .split('')
+        .map((char) {
+          final n = int.tryParse(char);
+          return n != null ? digits[n] : char;
+        })
+        .join('');
+  }
 }
