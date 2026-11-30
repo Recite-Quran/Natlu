@@ -127,10 +127,12 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     if (!_config.isAnyCheckEnabled) {
       app.setMode(AppMode.wordChecker);
       widget.controller?.setTajweedMode(false);
+      widget.controller?.updateConfig(app.trackerConfig);
       app.dismissTajweedBanner();
     } else {
       app.setMode(AppMode.tajweed);
       widget.controller?.setTajweedMode(true);
+      widget.controller?.updateConfig(app.trackerConfig);
       app.showTajweedBanner();
     }
     Navigator.of(context).pop();
@@ -140,6 +142,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     final app = AppState.instance;
     app.setMode(AppMode.wordChecker);
     widget.controller?.setTajweedMode(false);
+    widget.controller?.updateConfig(app.trackerConfig);
     app.dismissTajweedBanner();
     Navigator.of(context).pop();
   }

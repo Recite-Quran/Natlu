@@ -525,12 +525,15 @@ class AppState extends ChangeNotifier {
   }
 
   // ── Tracker Configuration ──────────────────────────────────────────────────
-  // Tajweed and Dictation modes use standard normal calibration with responsive auto-reanchor.
-  TrackerConfig _trackerConfig = TrackerConfig.normal(
-    enableAutoReanchor: true,
-  );
-  TrackerConfig get trackerConfig =>
-      _trackerConfig.copyWith(tajweed: _tajweedConfig);
+  // Easy matching is the default for both Tajweed and Dictation modes
+  // (normal strictness is reserved for professional slow reciting).
+  TrackerConfig get trackerConfig => TrackerConfig.easy(
+        speed: currentMode == AppMode.tajweed
+            ? RecitationSpeed.normal
+            : RecitationSpeed.fast,
+        enableAutoReanchor: true,
+        tajweed: _tajweedConfig,
+      );
 
   // ── Verse Audio Playback (Backward-compatible reactive bridge to QuranAudioService) ──
   final ValueNotifier<int?> activeAudioAyah = ValueNotifier<int?>(null);
