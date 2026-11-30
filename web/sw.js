@@ -38,6 +38,7 @@ const STATIC_PRECACHE = [
   'assets/fonts/HafsSmart_08.ttf',
   'assets/fonts/MaterialIcons-Regular.otf',
   'assets/assets/icon/app_icon.png',
+  'assets/packages/recite_quran/assets/model/tokens.txt',
   'assets/packages/qvp_flutter/assets/wasm/qvp_ffi.wasm',
   'assets/packages/record_web/assets/js/record.worklet.js',
   'assets/packages/wakelock_plus/assets/no_sleep.js',
@@ -127,6 +128,9 @@ self.addEventListener('fetch', (event) => {
 
   // Never intercept cross-origin requests (CDN, audio streams, external SDK loaders/APIs)
   if (url.origin !== self.location.origin) return;
+
+  // Model download endpoint is saved directly to IndexedDB
+  if (url.pathname.includes('/download-model')) return;
 
   // On-demand Mushaf QVP pages from same-origin proxy are cached directly in IndexedDB
   if (url.pathname.startsWith('/api/qvp')) return;

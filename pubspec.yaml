@@ -37,10 +37,13 @@ dependencies:
   connectivity_plus: ^7.3.2
   app_links: ^7.2.2
   share_plus: ^13.3.1
+  recite_quran: ^1.0.5
 
 dependency_overrides:
   quran_tarteel:
     path: ../quran_tarteel
+  sherpa_onnx: 1.13.5
+  sherpa_onnx_ios: 1.13.5
 
 dev_dependencies:
   flutter_test:
@@ -56,6 +59,7 @@ flutter:
     - assets/icon/app_icon.png
     - assets/pages.tar.xz
     - assets/audio_timings/husary/
+    - assets/model/zipformer_p_arabic_v3.int8.onnx
 
 
   fonts:

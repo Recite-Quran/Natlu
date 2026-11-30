@@ -75,8 +75,14 @@ android {
 
     packaging {
         jniLibs {
+            pickFirsts.add("**/libonnxruntime.so")
             pickFirsts.add("**/libc++_shared.so")
+            useLegacyPackaging = true
         }
+    }
+
+    androidResources {
+        noCompress += listOf("onnx", "txt", "json", "npy")
     }
 }
 

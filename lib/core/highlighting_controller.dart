@@ -4,18 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 export 'package:quran_tarteel/quran_tarteel.dart';
 
-import 'app_sdk_runner.dart';
 import 'app_state.dart';
+import 'recitation_engine.dart';
 import '../audio/quran_audio_service.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 
 /// Recitation & Audio playback source.
-enum RecitationSource {
-  none,
-  localAsr,
-  maglisRemote,
-  audioPlayback,
-}
+enum RecitationSource { none, localAsr, MaglisRemote, audioPlayback }
 
 /// HighlightStore
 ///
@@ -69,8 +64,7 @@ class HighlightStore {
     int ayah,
     int wordIndex, [
     List<rq.ReciterError>? errors,
-  ]) =>
-      setWordStatus(surah, ayah, wordIndex, 2, errors);
+  ]) => setWordStatus(surah, ayah, wordIndex, 2, errors);
 
   void markRed(int surah, int ayah, int wordIndex) =>
       setWordStatus(surah, ayah, wordIndex, 3);
@@ -112,8 +106,7 @@ class HighlightStore {
 
   /// High-speed O(1) check if a specific ayah has any stored highlights.
   bool hasAyahHighlights(int surah, int ayah) =>
-      (_ayahHighlightCounts[rq.QuranCoordinate.packAyahKey(surah, ayah)] ??
-          0) >
+      (_ayahHighlightCounts[rq.QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) >
       0;
 
   bool get hasHighlights => _states.isNotEmpty;
@@ -138,22 +131,28 @@ class HighlightStore {
 
   void clearSurah(int surah) {
     _states.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah);
+      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah,
+    );
     _errors.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah);
+      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 == surah,
+    );
     _completedAyahs.remove(surah);
     _ayahHighlightCounts.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 == surah);
+      (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 == surah,
+    );
   }
 
   void clearAllExceptSurah(int keepSurah) {
     _states.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah);
+      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
+    );
     _errors.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah);
+      (key, _) => rq.QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
+    );
     _completedAyahs.removeWhere((s, _) => s != keepSurah);
     _ayahHighlightCounts.removeWhere(
-        (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 != keepSurah);
+      (key, _) => rq.QuranCoordinate.unpackAyahKey(key).$1 != keepSurah,
+    );
   }
 
   void clearSurahFromAyah(int surah, int startAyah) {
@@ -184,8 +183,7 @@ class HighlightStore {
 /// controller. They never need separate branches or conditional code per mode.
 class HighlightingController extends ChangeNotifier {
   final rq.QuranRepository repository;
-  final AppSdkRunner _engine;
-  final rq.QuranScorer _scorer;
+  final RecitationEngine _engine;
   final VoidCallback? onAyahChanged;
   bool isTajweed;
   rq.TrackerConfig config;
@@ -197,10 +195,9 @@ class HighlightingController extends ChangeNotifier {
   final ValueNotifier<String> debugRecognizedText = ValueNotifier('');
 
   HighlightingController get tracker => this;
-  AppSdkRunner get engine => _engine;
-  rq.QuranScorer get scorer => _scorer;
+  RecitationEngine get engine => _engine;
 
-  Stream<rq.WordMatchedEvent> get onWordEvaluated => _scorer.onWordEvaluated;
+  Stream<rq.WordMatchedEvent> get onWordEvaluated => _engine.onWordEvaluated;
 
   // Remote Maglis state
   int _remoteTargetSurah = 0;
@@ -242,7 +239,7 @@ class HighlightingController extends ChangeNotifier {
   bool _isAudioBuffering = false;
   bool _isAudioPaused = false;
 
-  StreamSubscription? _engineTranscriptionSub;
+  StreamSubscription<({String text, bool isFinal})>? _transcriptSub;
   StreamSubscription<rq.WordMatchedEvent>? _wordEvaluatedSub;
   StreamSubscription<rq.AutoReanchorEvent>? _autoReanchorSub;
 
@@ -250,61 +247,36 @@ class HighlightingController extends ChangeNotifier {
 
   HighlightingController({
     required this.repository,
-    required AppSdkRunner engine,
+    required RecitationEngine engine,
     this.onAyahChanged,
     this.isTajweed = true,
     this.config = const rq.TrackerConfig(),
-  })  : _engine = engine,
-        _scorer = rq.QuranScorer(
-          repository: repository,
-          config: config,
-          isTajweed: isTajweed,
-        ) {
-    initFuture = _initScorerAndStreams();
+  }) : _engine = engine {
+    initFuture = _initStreams();
   }
 
-  Future<void> _initScorerAndStreams() async {
-    _wordEvaluatedSub = _scorer.onWordEvaluated.listen(_onEngineWordEvaluated);
-    _autoReanchorSub = _scorer.onAutoReanchored.listen(_onEngineAutoReanchored);
-    _engineTranscriptionSub = _engine.transcriptionStream.listen((result) {
-      // A final result is the flushed tail of the take that was just reset;
-      // its epoch is necessarily the one before the reset, so accept it.
-      if (!result.isFinal && result.streamEpoch != _engine.currentStreamEpoch) {
-        return;
-      }
-      if (result.text.isNotEmpty) {
-        debugRecognizedText.value = result.text;
-      }
-      if (_scorer.isInitialized) {
-        _scorer.feedTranscript(result);
+  Future<void> _initStreams() async {
+    _wordEvaluatedSub = _engine.onWordEvaluated.listen(_onEngineWordEvaluated);
+    _autoReanchorSub = _engine.onAutoReanchored.listen(_onEngineAutoReanchored);
+    _transcriptSub = _engine.onTranscript.listen((res) {
+      if (res.text.isNotEmpty) {
+        debugRecognizedText.value = res.text;
       }
     });
-
-    if (repository.isLoaded) {
-      await _scorer.initialize();
-    }
   }
 
-  /// Loads bundled `words_phonemes.json` and initializes the alignment isolate.
+  /// Ensures reference & active engine tracker are ready for [surah].
   Future<void> syncWithReadyEngine({int? surah}) async {
     await initFuture;
-    if (!repository.isLoaded) {
-      await repository.loadAsset();
-    }
-    if (!_scorer.isInitialized && repository.isLoaded) {
-      await _scorer.initialize();
-    }
-    final int target =
-        surah != null && QuranMetadata.isValidSurah(surah) ? surah : targetSurah;
-    if (repository.isLoaded && _scorer.isInitialized && target != 0) {
-      _scorer.setTajweedMode(isTajweed);
-      final int? ayah = activeAyah.value;
-      if (ayah != null && ayah > 0) {
-        _scorer.setTargetAyah(target, ayah);
-      } else {
-        _scorer.setTargetSurah(target);
-      }
-    }
+    final int target = surah != null && QuranMetadata.isValidSurah(surah)
+        ? surah
+        : targetSurah;
+    await _engine.prepareTracker(
+      surah: target != 0 ? target : null,
+      ayah: activeAyah.value,
+      config: config,
+      isTajweed: isTajweed,
+    );
     notifyListeners();
   }
 
@@ -314,8 +286,7 @@ class HighlightingController extends ChangeNotifier {
   }
 
   void reset() {
-    _engine.resetBuffer();
-    _scorer.resetBuffer();
+    _engine.resetTracker();
     debugRecognizedText.value = '';
     onAyahChanged?.call();
     globalRevision.value++;
@@ -324,9 +295,8 @@ class HighlightingController extends ChangeNotifier {
 
   void finalize({bool resetEngine = true}) {
     if (resetEngine) {
-      _engine.resetBuffer();
+      _engine.finalize();
     }
-    _scorer.resetBuffer();
     debugRecognizedText.value = '';
     globalRevision.value++;
     notifyListeners();
@@ -336,13 +306,7 @@ class HighlightingController extends ChangeNotifier {
     final int targetAyah = activeAyah.value ?? 1;
     clearHighlightsFromAyah(targetAyah);
     final int s = targetSurah != 0 ? targetSurah : 1;
-    if (repository.isLoaded && _scorer.isInitialized) {
-      final int startGlobalWord =
-          repository.getAyahStartGlobalIndex(s, targetAyah);
-      _scorer.jumpToWord(startGlobalWord);
-    }
-    _engine.resetBuffer();
-    _scorer.resetBuffer();
+    _engine.resumeTracking(s, targetAyah);
     debugRecognizedText.value = '';
     globalRevision.value++;
     notifyListeners();
@@ -354,15 +318,15 @@ class HighlightingController extends ChangeNotifier {
 
   void updateConfig(rq.TrackerConfig newConfig) {
     config = newConfig;
-    _scorer.updateConfig(newConfig);
+    _engine.updateConfig(newConfig);
   }
 
   /// Current active Tajweed check toggles.
-  rq.TajweedConfig get tajweedConfig => _scorer.tajweedConfig;
+  rq.TajweedConfig get tajweedConfig => _engine.tajweedConfig;
 
   /// Dynamically updates Tajweed check toggles (Madd, Tashkeel, Ghunnah, Shaddah, Qalqalah, Letter swap).
   void updateTajweedConfig(rq.TajweedConfig newTajweedConfig) {
-    _scorer.updateTajweedConfig(newTajweedConfig);
+    _engine.updateTajweedConfig(newTajweedConfig);
     globalRevision.value++;
     notifyListeners();
   }
@@ -370,7 +334,7 @@ class HighlightingController extends ChangeNotifier {
   void setTajweedMode(bool active) {
     if (isTajweed == active) return;
     isTajweed = active;
-    _scorer.setTajweedMode(active);
+    _engine.setTajweedMode(active);
     globalRevision.value++;
     notifyListeners();
   }
@@ -381,9 +345,8 @@ class HighlightingController extends ChangeNotifier {
     _wordEvaluatedSub = null;
     _autoReanchorSub?.cancel();
     _autoReanchorSub = null;
-    _engineTranscriptionSub?.cancel();
-    _engineTranscriptionSub = null;
-    _scorer.dispose();
+    _transcriptSub?.cancel();
+    _transcriptSub = null;
     super.dispose();
   }
 
@@ -468,7 +431,7 @@ class HighlightingController extends ChangeNotifier {
 
   /// The active source driving highlighting/progress.
   RecitationSource get activeSource {
-    if (_isRemoteReciting) return RecitationSource.maglisRemote;
+    if (_isRemoteReciting) return RecitationSource.MaglisRemote;
     if (isAudioActive) return RecitationSource.audioPlayback;
     if (activeAyah.value != null && !isAudioActive && !_isRemoteReciting) {
       return RecitationSource.localAsr;
@@ -538,7 +501,7 @@ class HighlightingController extends ChangeNotifier {
     if (_manualTargetSurah != 0) {
       return _manualTargetSurah;
     }
-    return _scorer.targetSurah != 0 ? _scorer.targetSurah : 1;
+    return _engine.targetSurah != 0 ? _engine.targetSurah : 1;
   }
 
   /// Optional hook for reactive reading position persistence without circular state imports.
@@ -557,24 +520,27 @@ class HighlightingController extends ChangeNotifier {
     if (clearTargetSurah) {
       _store.clearSurah(surah);
     }
-    if (_scorer.isInitialized) {
-      _beginRetarget();
-      try {
-        _scorer.setTargetSurah(surah);
-      } finally {
-        _endRetarget();
-      }
+    _beginRetarget();
+    try {
+      await _engine.setTargetSurah(
+        surah,
+        preserveOtherSurahStates: preserveOtherSurahStates,
+        clearTargetSurah: clearTargetSurah,
+      );
+    } finally {
+      _endRetarget();
     }
     globalRevision.value++;
     notifyListeners();
   }
 
-  static final Map<int, ({int ayah, int lastWordIndex})>
-      _surahLastWordCache = {};
+  static final Map<int, ({int ayah, int lastWordIndex})> _surahLastWordCache =
+      {};
 
   /// Checks whether all words in [surah] have been completed or read.
   bool isSurahFinished(int surah) {
-    if (!QuranMetadata.isValidSurah(surah) || !repository.isLoaded) return false;
+    if (!QuranMetadata.isValidSurah(surah) || !repository.isLoaded)
+      return false;
     final lastWord = _surahLastWordCache.putIfAbsent(surah, () {
       final totalAyahs = QuranMetadata.getAyahCount(surah);
       if (totalAyahs <= 0) return (ayah: -1, lastWordIndex: -1);
@@ -582,10 +548,7 @@ class HighlightingController extends ChangeNotifier {
       if (lastVerse.phonemeWords.isEmpty) {
         return (ayah: totalAyahs, lastWordIndex: 0);
       }
-      return (
-        ayah: totalAyahs,
-        lastWordIndex: lastVerse.wordCount - 1,
-      );
+      return (ayah: totalAyahs, lastWordIndex: lastVerse.wordCount - 1);
     });
     if (lastWord.ayah < 0) return false;
     return completedAyahsFor(surah).contains(lastWord.ayah) ||
@@ -596,8 +559,10 @@ class HighlightingController extends ChangeNotifier {
   void Function(int nextSurah, int nextAyah)? onSurahAutoAdvanced;
 
   /// Advances to next Surah in sequence, preserving previous Surah highlights for continuous reading.
-  Future<bool> advanceToNextSurah(
-      {int? nextSurah, bool isRecording = false}) async {
+  Future<bool> advanceToNextSurah({
+    int? nextSurah,
+    bool isRecording = false,
+  }) async {
     final int next = nextSurah ?? (targetSurah + 1);
     if (!QuranMetadata.isValidSurah(next)) return false;
 
@@ -621,7 +586,8 @@ class HighlightingController extends ChangeNotifier {
     List<int> yellowWords,
     List<int> redWords,
     Map<int, List<rq.ReciterError>>? wordErrors,
-  }) extractAyahWordClassification(int surah, int ayah, int wordCount) {
+  })
+  extractAyahWordClassification(int surah, int ayah, int wordCount) {
     final greenWords = <int>[];
     final yellowWords = <int>[];
     final redWords = <int>[];
@@ -675,14 +641,17 @@ class HighlightingController extends ChangeNotifier {
       // transient coordinate writes in between.
       _beginRetarget();
       setTargetSurah(
-        surah,
-        preserveOtherSurahStates: true,
-        clearTargetSurah: false,
-      ).then((_) {
-        if (_manualTargetSurah == surah) {
-          _applyManualAyahToScorer(surah, ayah);
-        }
-      }).catchError((_) {}).whenComplete(_endRetarget);
+            surah,
+            preserveOtherSurahStates: true,
+            clearTargetSurah: false,
+          )
+          .then((_) {
+            if (_manualTargetSurah == surah) {
+              _applyManualAyahToScorer(surah, ayah);
+            }
+          })
+          .catchError((_) {})
+          .whenComplete(_endRetarget);
     }
 
     globalRevision.value++;
@@ -690,11 +659,7 @@ class HighlightingController extends ChangeNotifier {
   }
 
   void _applyManualAyahToScorer(int surah, int ayah) {
-    if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.setTargetAyah(surah, ayah);
-    }
-    _engine.resetBuffer();
-    _scorer.resetBuffer();
+    _engine.setTargetAyah(surah, ayah);
     debugRecognizedText.value = '';
     onAyahChanged?.call();
   }
@@ -931,8 +896,10 @@ class HighlightingController extends ChangeNotifier {
         durStatus == null &&
         rule != null &&
         e.actualDuration != null) {
-      durStatus =
-          rule.checkDurationStatus(e.actualDuration!, config.recitationSpeed);
+      durStatus = rule.checkDurationStatus(
+        e.actualDuration!,
+        config.recitationSpeed,
+      );
     }
 
     return rq.ReciterError(
@@ -1173,18 +1140,24 @@ class QuranHighlightPalette {
     required ThemeColors colors,
     required bool isDark,
   }) {
-    final sig = Object.hash(colors.green, colors.warning, colors.red,
-        colors.wordHighlight, colors.gold, isDark);
+    final sig = Object.hash(
+      colors.green,
+      colors.warning,
+      colors.red,
+      colors.wordHighlight,
+      colors.gold,
+      isDark,
+    );
     if (_memoSig == sig) return _memoPalette!;
     final palette = QuranHighlightPalette(
       greenBand: colors.green.withValues(alpha: isDark ? 0.18 : 0.14),
       yellowBand: colors.warning.withValues(
-          alpha: isDark
-              ? 0.18
-              : 0.20), // 0.14→0.20: amber on warm linen at 14% was near-invisible
+        alpha: isDark ? 0.18 : 0.20,
+      ), // 0.14→0.20: amber on warm linen at 14% was near-invisible
       redBand: colors.red.withValues(alpha: isDark ? 0.18 : 0.14),
-      leadWordBand:
-          colors.wordHighlight.withValues(alpha: isDark ? 0.20 : 0.18),
+      leadWordBand: colors.wordHighlight.withValues(
+        alpha: isDark ? 0.20 : 0.18,
+      ),
       activeAyahBorder: colors.gold.withValues(alpha: isDark ? 0.45 : 0.35),
       activeAyahBand: isDark
           ? colors.gold.withValues(alpha: 0.14)
@@ -1370,7 +1343,7 @@ abstract final class QuranMetadata {
     5,
     4,
     5,
-    6
+    6,
   ];
 
   /// Returns total Ayahs for [surah], or 0 if out of range.
@@ -1533,7 +1506,7 @@ abstract final class QuranMetadata {
     'المسد',
     'الإخلاص',
     'الفلق',
-    'الناس'
+    'الناس',
   ];
 
   /// Canonical 114 Surah names in English transliteration.
@@ -1651,7 +1624,7 @@ abstract final class QuranMetadata {
     'Al-Masad',
     'Al-Ikhlas',
     'Al-Falaq',
-    'An-Nas'
+    'An-Nas',
   ];
 
   /// Returns canonical Arabic Surah name (e.g. 'الفاتحة').
@@ -1683,8 +1656,9 @@ abstract final class QuranTypography {
   /// Standard app UI font family.
   static const String uiFontFamily = 'cairo';
 
-  static final List<String> _arabicDigitsCache =
-      List<String>.generate(650, (i) {
+  static final List<String> _arabicDigitsCache = List<String>.generate(650, (
+    i,
+  ) {
     const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
     return i.toString().split('').map((e) => digits[int.parse(e)]).join('');
   });
@@ -1725,10 +1699,13 @@ abstract final class QuranTypography {
     final normalized = toWesternDigits(input);
     if (!isArabic) return normalized;
     const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return normalized.split('').map((char) {
-      final n = int.tryParse(char);
-      return n != null ? digits[n] : char;
-    }).join('');
+    return normalized
+        .split('')
+        .map((char) {
+          final n = int.tryParse(char);
+          return n != null ? digits[n] : char;
+        })
+        .join('');
   }
 }
 
@@ -1781,9 +1758,13 @@ abstract final class QuranInteractionService {
     final bool isAlreadySelected =
         controller.targetSurah == surah && controller.activeAyah.value == ayah;
 
-    final bool isYellow =
-        controller.isWordYellow(ayah, wordIndex, surah: surah);
-    final errors = overrideErrors ??
+    final bool isYellow = controller.isWordYellow(
+      ayah,
+      wordIndex,
+      surah: surah,
+    );
+    final errors =
+        overrideErrors ??
         (isYellow
             ? controller.getWordErrors(ayah, wordIndex, surah: surah)
             : null);
@@ -1870,7 +1851,8 @@ abstract final class QuranInteractionService {
     bool isBlurEffective = false,
   }) {
     if (wordIndex < 0) return colors.text;
-    final int s = surah ??
+    final int s =
+        surah ??
         (controller.targetSurah != 0
             ? controller.targetSurah
             : AppState.instance.lastSurah);
