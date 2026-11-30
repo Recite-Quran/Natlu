@@ -9,7 +9,7 @@
 /// The _Orchestrator initializes:
 ///   1. Microphone permissions
 ///   2. Quran Lab SDK ASR engine (`QuranLabSdkEngine`)
-///   3. Quran reference metadata (`expected_tj3.zfx` + SDK `model.tokens`)
+///   3. Quran reference metadata (`words_phonemes.json`)
 ///   4. HighlightingController (bridges ASR → UI)
 ///
 /// Recording flow:
@@ -238,10 +238,15 @@ class _OrchestratorState extends State<_Orchestrator>
     }
   }
 
+  static bool get _supportsBackgroundPrewarm =>
+      PlatformCapabilities.isMobile || PlatformCapabilities.isWindows;
+
+  static const String _quranLabKey = String.fromEnvironment('QURANLAB_KEY');
+
   final AppSdkRunner _engine = AppSdkRunner(
-    apiKey: const String.fromEnvironment(
-      'QURANLAB_KEY',
-      defaultValue: 'qlk_v1_khdnzqtxbr26_GclhUdKPUqPbFKDDz_cype',
+    apiKey: _quranLabKey,
+    clientOptions: TajweedClientOptions(
+      appId: PlatformCapabilities.isWindows ? 'com.recitequran.app' : null,
     ),
   );
   final AppAudioProcessor _audio = AppAudioProcessor();
@@ -508,7 +513,7 @@ class _OrchestratorState extends State<_Orchestrator>
         }
         _maglisSoloSince = null;
       }
-      if (!_engine.isInitialized) {
+      if (_supportsBackgroundPrewarm && !_engine.isInitialized) {
         _scheduleEnginePrewarm();
       }
       if (!leftSoloTimeout && MaglisController.instance.inSession) {
@@ -656,7 +661,7 @@ class _OrchestratorState extends State<_Orchestrator>
       MaglisLinkService.instance.isAppReady = true;
 
       // Silently pre-warm the SDK model only if it is already cached on device.
-      if (PlatformCapabilities.isMobile) {
+      if (_supportsBackgroundPrewarm) {
         _scheduleEnginePrewarm();
       }
 
@@ -702,9 +707,9 @@ class _OrchestratorState extends State<_Orchestrator>
   }
 
   /// Silently pre-warms the encrypted Quran Lab SDK model in the background on
-  /// Android/iOS only when already cached on disk so the first recitation tap is instant.
+  /// Android/iOS/Windows only when already cached on disk so the first recitation tap is instant.
   void _scheduleEnginePrewarm() {
-    if (!PlatformCapabilities.isMobile || _engine.isInitialized) return;
+    if (!_supportsBackgroundPrewarm || _engine.isInitialized) return;
     final int epoch = ++_prewarmEpoch;
     _enginePrewarmTimer?.cancel();
     _enginePrewarmTimer = null;
@@ -813,7 +818,11 @@ class _OrchestratorState extends State<_Orchestrator>
 
   Future<bool> _ensureMicPermission(PermissionReason reason) async {
     if (!PlatformCapabilities.isMobile) {
-      return true;
+      final granted = await _audio.hasPermission();
+      if (!granted && mounted) {
+        DialogService.showPermission(context, reason: reason);
+      }
+      return granted;
     }
     final status = await Permission.microphone.status;
     if (status.isGranted) return true;

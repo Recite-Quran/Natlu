@@ -125,13 +125,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // On-demand Mushaf QVP pages from same-origin proxy or CDN are cached directly in IndexedDB
-  if (url.pathname.startsWith('/api/qvp') || url.hostname.includes('cdn.quran.ws')) return;
+  // Never intercept cross-origin requests (CDN, audio streams, external SDK loaders/APIs)
+  if (url.origin !== self.location.origin) return;
+
+  // On-demand Mushaf QVP pages from same-origin proxy are cached directly in IndexedDB
+  if (url.pathname.startsWith('/api/qvp')) return;
 
   // Stream Quran audio directly through browser native HTTP range request pipeline
-  if (url.hostname.includes('everyayah.com') ||
-    url.hostname.includes('mp3quran.net') ||
-    url.pathname.endsWith('.mp3')) return;
+  if (url.pathname.endsWith('.mp3')) return;
 
   // Hard reload (Ctrl+F5 / Cmd+Shift+R): bypass cache, fetch latest from network, and update cache
   if (event.request.cache === 'reload' || event.request.headers.get('cache-control')?.includes('no-cache')) {

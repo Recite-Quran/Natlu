@@ -164,8 +164,8 @@ class AppState extends ChangeNotifier {
         break;
       case TajweedErrorCode.runtimeUnsupported:
         icon = Icons.devices_other_rounded;
-        arMsg = 'محرك التلاوة الذكي غير مدعوم على هذا النظام (أندرويد و iOS فقط)';
-        enMsg = 'Speech engine is supported on Android and iOS only';
+        arMsg = 'محرك التلاوة الذكي غير مدعوم في هذه البيئة أو المتصفح';
+        enMsg = 'Speech engine is not supported in this environment or browser';
         break;
       default:
         icon = Icons.error_outline_rounded;

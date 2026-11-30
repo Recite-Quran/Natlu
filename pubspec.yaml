@@ -53,7 +53,6 @@ flutter:
 
   assets:
     - assets/quran_words.json
-    - assets/model/expected_tj3.zfx
     - assets/icon/app_icon.png
     - assets/pages.tar.xz
     - assets/audio_timings/husary/

@@ -1,17 +1,14 @@
 import 'dart:async';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
-/// Direct owner of [TajweedClient], [TajweedModel], and [TajweedSession] from
-/// `quranlab_tajweedformer`, decoding live chunks with [TajweedTakeDecoder].
+/// Direct app-level push bridge connecting [AppAudioProcessor] PCM chunks to
+/// `quranlab_tajweedformer`'s `TajweedClient` -> `TajweedModel` -> `TajweedSession`
+/// and decoding via [TajweedTakeDecoder].
 class AppSdkRunner {
   final String apiKey;
-  final String? contextProfile;
-  final int sampleRate;
-  final int topK;
-  final double minKeepProb;
-  bool _includeTajweedHeads;
+  final TajweedClientOptions? clientOptions;
 
   TajweedClient? _client;
   TajweedModel? _model;
@@ -20,315 +17,223 @@ class AppSdkRunner {
   StreamSubscription<TajweedChunk>? _chunkSub;
   StreamSubscription<TajweedEvent>? _eventSub;
 
-  Future<TajweedClient>? _clientFuture;
-  Future<void>? _initFuture;
+  Future<TajweedModel>? _initFuture;
   Future<void> _sessionOp = Future<void>.value();
 
-  bool _isInitialized = false;
-  bool _isDisposed = false;
-  int _currentStreamEpoch = 0;
-  int _lastFinalEpoch = -1;
+  int _streamEpoch = 0;
+  bool _sawFinalChunk = false;
+  bool _disposed = false;
 
-  final StreamController<TranscriptionResult> _outputController =
+  final StreamController<TranscriptionResult> _transcriptController =
       StreamController<TranscriptionResult>.broadcast();
 
   AppSdkRunner({
     required this.apiKey,
-    this.contextProfile,
-    this.sampleRate = 16000,
-    this.topK = TajweedTakeDecoder.defaultTopK,
-    this.minKeepProb = TajweedTakeDecoder.defaultMinKeepProb,
-    bool includeTajweedHeads = true,
-  }) : _includeTajweedHeads = includeTajweedHeads;
+    this.clientOptions,
+  });
 
-  bool get isInitialized => _isInitialized;
-  int get currentStreamEpoch => _currentStreamEpoch;
+  bool get isInitialized => _model != null;
+  int get currentStreamEpoch => _streamEpoch;
   TajweedClient? get client => _client;
-  TajweedModel? get model => _model;
-  TajweedTokens? get tokens => _model?.tokens;
   TajweedSharing? get sharing => _client?.sharing;
+
   Stream<TranscriptionResult> get transcriptionStream =>
-      _outputController.stream;
-
-  double? get validatedQalqalahTau {
-    final m = _model;
-    if (m == null) return null;
-    return TajweedTakeDecoder.resolveValidatedQalqalahTau(
-      m,
-      context: contextProfile,
-    );
-  }
-
-  void setIncludeTajweedHeads(bool enabled) {
-    if (_includeTajweedHeads == enabled) return;
-    _includeTajweedHeads = enabled;
-    if (_isInitialized) {
-      resetBuffer();
-    }
-  }
+      _transcriptController.stream;
 
   Future<TajweedClient> _ensureClient() async {
-    if (_client != null) return _client!;
-    return _clientFuture ??= TajweedClient.create(apiKey).then((c) {
-      _client = c;
-      return c;
-    }).whenComplete(() {
-      _clientFuture = null;
-    });
+    final existing = _client;
+    if (existing != null) return existing;
+    final client = await TajweedClient.create(
+      apiKey,
+      options: clientOptions ?? const TajweedClientOptions(),
+    );
+    _client = client;
+    return client;
   }
 
   Future<bool> isModelCached() async {
-    if (_isInitialized && _model != null) return true;
+    if (_disposed) return false;
     final client = await _ensureClient();
     final storage = await client.storage();
     return storage.models.isNotEmpty;
   }
 
-  Future<void> initialize({
+  Future<TajweedModel> initialize({
     void Function(int done, int total)? onDownloadProgress,
   }) {
-    if (_isDisposed) {
-      return Future.error(StateError('AppSdkRunner is disposed.'));
-    }
-    if (_isInitialized) return Future.value();
-    if (_initFuture != null) return _initFuture!;
-    _initFuture = _doInitialize(onDownloadProgress: onDownloadProgress);
-    return _initFuture!;
-  }
-
-  Future<void> _doInitialize({
-    void Function(int done, int total)? onDownloadProgress,
-  }) async {
-    try {
-      final client = await _ensureClient();
-      final model = await client.model(onProgress: onDownloadProgress);
-      _model = model;
-      _decoder = TajweedTakeDecoder(
-        vocab: model.tokens,
-        requireQalqalahHead: _includeTajweedHeads,
-        minKeepProb: minKeepProb,
+    if (_disposed) {
+      return Future<TajweedModel>.error(
+        const QuranTarteelException(QuranTarteelErrorCode.disposed),
       );
-      _isInitialized = true;
+    }
+    final ready = _model;
+    if (ready != null) return Future<TajweedModel>.value(ready);
+
+    return _initFuture ??= _doInitialize(onDownloadProgress).whenComplete(() {
       _initFuture = null;
-    } catch (_) {
-      _initFuture = null;
-      rethrow;
+    });
+  }
+
+  Future<TajweedModel> _doInitialize(
+    void Function(int done, int total)? onDownloadProgress,
+  ) async {
+    final client = await _ensureClient();
+    final model = await client.model(onProgress: onDownloadProgress);
+    if (_disposed) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+    }
+    _model = model;
+    _decoder = TajweedTakeDecoder(vocab: model.tokens);
+    return model;
+  }
+
+  void _emitError(Object error, StackTrace stackTrace) {
+    if (!_transcriptController.isClosed) {
+      _transcriptController.addError(error, stackTrace);
     }
   }
 
-  Future<void> _enqueueSessionOp(Future<void> Function() op) {
-    final next = _sessionOp.then((_) => op(), onError: (_) => op());
-    _sessionOp = next.then<void>(
-      (_) {},
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_outputController.isClosed) {
-          _outputController.addError(error, stackTrace);
+  Future<T> _enqueueOp<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _sessionOp = _sessionOp.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        _emitError(e, st);
+        if (!completer.isCompleted) {
+          completer.completeError(e, st);
         }
-        if (kDebugMode) {
-          debugPrint('AppSdkRunner session op error: $error');
-        }
-      },
-    );
-    return next;
+      }
+    });
+    return completer.future;
   }
 
-  Future<void> _openNewSessionLocked() async {
-    await _chunkSub?.cancel();
-    _chunkSub = null;
-    await _eventSub?.cancel();
-    _eventSub = null;
-    _decoder?.resetTake();
+  Future<void> _openPushSessionLocked(int epoch) async {
+    final model = _model;
+    if (model == null || _disposed || epoch != _streamEpoch) return;
 
-    if (_isDisposed || _model == null) return;
+    final decoder = TajweedTakeDecoder(vocab: model.tokens);
+    _decoder = decoder;
+    _sawFinalChunk = false;
 
-    final int sessionEpoch = _currentStreamEpoch;
-    final heads = _includeTajweedHeads
-        ? TajweedTakeDecoder.activeHeads
-        : TajweedTakeDecoder.wordOnlyHeads;
-    _decoder = TajweedTakeDecoder(
-      vocab: _model!.tokens,
-      requireQalqalahHead: _includeTajweedHeads,
-      minKeepProb: minKeepProb,
-    );
-
-    final session = await _model!.session(
-      options: TajweedSessionOptions(
-        heads: heads,
-        sampleRate: sampleRate,
-        context: contextProfile,
-        topK: topK,
+    final session = await model.session(
+      options: const TajweedSessionOptions(
+        heads: TajweedTakeDecoder.activeHeads,
+        topK: TajweedTakeDecoder.defaultTopK,
       ),
     );
-    if (_isDisposed) {
-      unawaited(session.cancel().catchError((_) {}));
+    if (_disposed || epoch != _streamEpoch) {
+      await session.cancel();
       return;
     }
-    _session = session;
 
+    _session = session;
     _chunkSub = session.chunks.listen(
       (chunk) {
-        if (_isDisposed || _outputController.isClosed) return;
-        final result = _decoder!.decodeChunk(chunk, streamEpoch: sessionEpoch);
-        if (result.isFinal) {
-          _lastFinalEpoch = sessionEpoch;
-        }
-        _outputController.add(result);
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_outputController.isClosed) {
-          _outputController.addError(error, stackTrace);
+        try {
+          final result = decoder.decodeChunk(chunk, streamEpoch: epoch);
+          if (result.isFinal) _sawFinalChunk = true;
+          if (!_transcriptController.isClosed) {
+            _transcriptController.add(result);
+          }
+        } catch (e, st) {
+          _emitError(e, st);
         }
       },
+      onError: _emitError,
     );
-
     _eventSub = session.events.listen(
       (event) {
-        if (_isDisposed) return;
         if (event is TajweedBackendChanged && event.fromChunk == 0) {
-          _decoder?.resetTake();
-        } else if (event is TajweedEnded && identical(_session, session)) {
-          _session = null;
+          decoder.resetTake();
         }
       },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_outputController.isClosed) {
-          _outputController.addError(error, stackTrace);
-        }
-      },
+      onError: _emitError,
     );
   }
 
-  Future<void> _closeCurrentSessionLocked({
-    required bool flush,
-    int? flushEpoch,
-  }) async {
+  Future<void> _closeCurrentSessionLocked({required bool flush}) async {
     final session = _session;
-    if (session == null) {
-      await _chunkSub?.cancel();
-      _chunkSub = null;
-      await _eventSub?.cancel();
-      _eventSub = null;
-      return;
-    }
+    final decoder = _decoder;
+    final epoch = _streamEpoch;
+    _session = null;
 
-    if (flush) {
-      try {
-        final heads = await session.finish();
-        if (!_isDisposed &&
-            flushEpoch != null &&
-            _lastFinalEpoch != flushEpoch &&
-            _decoder != null &&
-            !_outputController.isClosed) {
-          final result = _decoder!.decodeFinishedHeads(
-            heads,
-            streamEpoch: flushEpoch,
-          );
-          _lastFinalEpoch = flushEpoch;
-          _outputController.add(result);
-        }
-      } finally {
-        if (identical(_session, session)) {
-          _session = null;
-        }
-        await _chunkSub?.cancel();
-        _chunkSub = null;
-        await _eventSub?.cancel();
-        _eventSub = null;
-      }
-      return;
-    }
-
-    if (identical(_session, session)) {
-      _session = null;
-    }
     await _chunkSub?.cancel();
     _chunkSub = null;
     await _eventSub?.cancel();
     _eventSub = null;
-    try {
-      await session.cancel();
-    } on TajweedError catch (e) {
-      if (e.code != TajweedErrorCode.sessionClosed &&
-          e.code != TajweedErrorCode.cancelled) {
-        rethrow;
+
+    if (session == null) return;
+    if (flush) {
+      final heads = await session.finish();
+      if (!_sawFinalChunk &&
+          decoder != null &&
+          !_transcriptController.isClosed) {
+        final finalResult =
+            decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
+        _transcriptController.add(finalResult);
       }
+    } else {
+      await session.cancel();
     }
   }
 
-  bool transcribe(Float32List audioChunk, {bool isFinal = false}) {
-    if (!_isInitialized || _isDisposed) return false;
-    final copy = Float32List.fromList(audioChunk);
-    final int pushEpoch = _currentStreamEpoch;
+  void transcribe(Int16List audioChunk, {bool isFinal = false}) {
+    if (_disposed || _model == null) return;
+    final copy = Int16List.fromList(audioChunk);
+    final int pushEpoch = _streamEpoch;
 
-    _enqueueSessionOp(() async {
-      if (_isDisposed ||
-          !_isInitialized ||
-          pushEpoch != _currentStreamEpoch) {
-        return;
-      }
-      if (_session == null) {
-        await _openNewSessionLocked();
-      }
-      final s = _session;
-      if (s == null) return;
-      await s.push(copy);
-    });
+    if (copy.isNotEmpty) {
+      unawaited(_enqueueOp<void>(() async {
+        if (_disposed || _model == null || pushEpoch != _streamEpoch) return;
+        if (_session == null) {
+          await _openPushSessionLocked(pushEpoch);
+        }
+        final session = _session;
+        if (session == null || pushEpoch != _streamEpoch) return;
+        await session.pushInt16(copy);
+      }).catchError((_) {}));
+    }
 
     if (isFinal) {
       flushThenReset();
     }
-    return true;
   }
 
   void resetBuffer() {
-    if (_isDisposed) return;
-    _currentStreamEpoch++;
+    if (_disposed) return;
+    _streamEpoch++;
     _decoder?.resetTake();
-    if (!_isInitialized) return;
-    _enqueueSessionOp(() async {
+    if (_model == null) return;
+    unawaited(_enqueueOp<void>(() async {
       await _closeCurrentSessionLocked(flush: false);
-    });
+    }).catchError((_) {}));
   }
 
   void flushThenReset() {
-    if (_isDisposed) return;
-    final int flushEpoch = _currentStreamEpoch;
-    _currentStreamEpoch++;
-    if (!_isInitialized) return;
-    _enqueueSessionOp(() async {
-      await _closeCurrentSessionLocked(flush: true, flushEpoch: flushEpoch);
-    });
+    if (_disposed || _model == null) return;
+    unawaited(_enqueueOp<void>(() async {
+      await _closeCurrentSessionLocked(flush: true);
+    }).catchError((_) {}));
+    _streamEpoch++;
+    _decoder?.resetTake();
   }
 
   void destroy() {
-    if (_isDisposed) return;
-    _isDisposed = true;
-    _isInitialized = false;
-
-    final chunkSub = _chunkSub;
+    if (_disposed) return;
+    _disposed = true;
+    _streamEpoch++;
+    unawaited(_chunkSub?.cancel());
     _chunkSub = null;
-    if (chunkSub != null) unawaited(chunkSub.cancel());
-
-    final eventSub = _eventSub;
+    unawaited(_eventSub?.cancel());
     _eventSub = null;
-    if (eventSub != null) unawaited(eventSub.cancel());
-
     final session = _session;
     _session = null;
     if (session != null) {
       unawaited(session.cancel().catchError((_) {}));
     }
-
-    final client = _client;
-    _client = null;
     _model = null;
     _decoder = null;
-    if (client != null) {
-      unawaited(client.close().catchError((_) {}));
-    }
-
-    if (!_outputController.isClosed) {
-      _outputController.close();
-    }
+    unawaited(_transcriptController.close());
   }
 }

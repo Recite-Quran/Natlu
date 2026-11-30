@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../../core/app_state.dart';
+import '../../../core/platform_utils.dart';
 import 'dialog_base.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -38,17 +39,24 @@ class PermissionDialog extends StatelessWidget {
       ),
       title: title,
       subtitle: message,
-      primaryAction: AppDialogActionItem(
-        label: isAr ? 'الإعدادات' : 'Settings',
-        onPressed: () {
-          Navigator.pop(context);
-          openAppSettings();
-        },
-      ),
-      secondaryAction: AppDialogActionItem(
-        label: isAr ? 'إلغاء' : 'Cancel',
-        onPressed: () => Navigator.pop(context),
-      ),
+      primaryAction: PlatformCapabilities.isMobile
+          ? AppDialogActionItem(
+              label: isAr ? 'الإعدادات' : 'Settings',
+              onPressed: () {
+                Navigator.pop(context);
+                openAppSettings();
+              },
+            )
+          : AppDialogActionItem(
+              label: isAr ? 'حسناً' : 'OK',
+              onPressed: () => Navigator.pop(context),
+            ),
+      secondaryAction: PlatformCapabilities.isMobile
+          ? AppDialogActionItem(
+              label: isAr ? 'إلغاء' : 'Cancel',
+              onPressed: () => Navigator.pop(context),
+            )
+          : null,
     );
   }
 }

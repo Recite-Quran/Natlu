@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 export 'package:quran_tarteel/quran_tarteel.dart';
 
@@ -264,26 +263,10 @@ class HighlightingController extends ChangeNotifier {
     initFuture = _initScorerAndStreams();
   }
 
-  bool _engineTauSynced = false;
-
-  void _syncCalibratedThresholds() {
-    if (_engineTauSynced) return;
-    final double? tau = _engine.validatedQalqalahTau;
-    if (tau != null) {
-      _engineTauSynced = true;
-      if (_scorer.tajweedConfig.qalqalahTau == null) {
-        _scorer.updateTajweedConfig(
-          _scorer.tajweedConfig.copyWith(qalqalahTau: tau),
-        );
-      }
-    }
-  }
-
   Future<void> _initScorerAndStreams() async {
     _wordEvaluatedSub = _scorer.onWordEvaluated.listen(_onEngineWordEvaluated);
     _autoReanchorSub = _scorer.onAutoReanchored.listen(_onEngineAutoReanchored);
     _engineTranscriptionSub = _engine.transcriptionStream.listen((result) {
-      _syncCalibratedThresholds();
       // A final result is the flushed tail of the take that was just reset;
       // its epoch is necessarily the one before the reset, so accept it.
       if (!result.isFinal && result.streamEpoch != _engine.currentStreamEpoch) {
@@ -299,19 +282,14 @@ class HighlightingController extends ChangeNotifier {
 
     if (repository.isLoaded) {
       await _scorer.initialize();
-      _syncCalibratedThresholds();
     }
   }
 
-  /// Synchronizes SDK model vocabulary, loads `expected_tj3.zfx`, initializes
-  /// the alignment isolate, and updates calibrated thresholds once the SDK model is open.
+  /// Loads bundled `words_phonemes.json` and initializes the alignment isolate.
   Future<void> syncWithReadyEngine({int? surah}) async {
     await initFuture;
-    final sdkTokens = _engine.tokens;
-    if (!repository.isLoaded && sdkTokens != null) {
-      final data = await rootBundle.load('assets/model/expected_tj3.zfx');
-      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-      repository.loadSdkBytes(bytes, tokens: sdkTokens);
+    if (!repository.isLoaded) {
+      await repository.loadAsset();
     }
     if (!_scorer.isInitialized && repository.isLoaded) {
       await _scorer.initialize();
@@ -320,14 +298,18 @@ class HighlightingController extends ChangeNotifier {
         surah != null && QuranMetadata.isValidSurah(surah) ? surah : targetSurah;
     if (repository.isLoaded && _scorer.isInitialized && target != 0) {
       _scorer.setTajweedMode(isTajweed);
-      _scorer.setTargetSurah(target);
+      final int? ayah = activeAyah.value;
+      if (ayah != null && ayah > 0) {
+        _scorer.setTargetAyah(target, ayah);
+      } else {
+        _scorer.setTargetSurah(target);
+      }
     }
-    _syncCalibratedThresholds();
     notifyListeners();
   }
 
-  /// Feeds raw PCM audio chunk into the engine.
-  void feed(Float32List audioChunk, {bool isFinal = false}) {
+  /// Feeds raw PCM-16 samples into the engine.
+  void feed(Int16List audioChunk, {bool isFinal = false}) {
     _engine.transcribe(audioChunk, isFinal: isFinal);
   }
 
@@ -391,18 +373,6 @@ class HighlightingController extends ChangeNotifier {
     _scorer.setTajweedMode(active);
     globalRevision.value++;
     notifyListeners();
-  }
-
-  void unloadEngine() {
-    _engine.destroy();
-    _scorer.dispose();
-    notifyListeners();
-  }
-
-  Future<void> reloadEngine() async {
-    _engineTauSynced = false;
-    await _engine.initialize();
-    await syncWithReadyEngine();
   }
 
   @override
@@ -720,7 +690,9 @@ class HighlightingController extends ChangeNotifier {
   }
 
   void _applyManualAyahToScorer(int surah, int ayah) {
-    _scorer.setTargetAyah(surah, ayah);
+    if (repository.isLoaded && _scorer.isInitialized) {
+      _scorer.setTargetAyah(surah, ayah);
+    }
     _engine.resetBuffer();
     _scorer.resetBuffer();
     debugRecognizedText.value = '';
@@ -974,14 +946,6 @@ class HighlightingController extends ChangeNotifier {
       actualDuration: e.actualDuration,
     );
   }
-
-  /// Instantiates a canonical [rq.TajweedRule] from a dataset [rq.WordTajweedRule]
-  /// matching the exact rule mapping used inside the `quran_tajweedformer` engine.
-  static rq.TajweedRule instantiateTajweedRule(
-    rq.WordTajweedRule wRule, [
-    rq.TrackerConfig config = const rq.TrackerConfig(),
-  ]) =>
-      rq.TajweedRuleFactory.instantiate(wRule, config.recitationSpeed);
 
   /// Sets whether remote recitation is active (e.g. on floor release or peer leave).
   void setRemoteReciting(bool isReciting) {
