@@ -5,7 +5,11 @@ cd /d "%~dp0\..\.."
 echo === [1/4] Building Flutter Web App ===
 call flutter pub get
 set "KEY_ARG="
-if not "%QURANLAB_KEY%"=="" set "KEY_ARG=--dart-define=QURANLAB_KEY=%QURANLAB_KEY%"
+if not "%QURANLAB_KEY%"=="" (
+    set "KEY_ARG=--dart-define=QURANLAB_KEY=%QURANLAB_KEY%"
+) else if exist quranlab.json (
+    set "KEY_ARG=--dart-define-from-file=quranlab.json"
+)
 call flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --no-tree-shake-icons %KEY_ARG%
 
 echo === [2/4] Configuring Custom Service Worker and Local CanvasKit ===

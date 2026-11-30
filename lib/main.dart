@@ -241,7 +241,20 @@ class _OrchestratorState extends State<_Orchestrator>
   static bool get _supportsBackgroundPrewarm =>
       PlatformCapabilities.isMobile || PlatformCapabilities.isWindows;
 
-  static const String _quranLabKey = String.fromEnvironment('QURANLAB_KEY');
+  static const String _quranLabKeyMobile = String.fromEnvironment('QURANLAB_KEY');
+  static const String _quranLabKeyDesktop =
+      String.fromEnvironment('QURANLAB_KEY_DESKTOP');
+  static const String _quranLabKeyWeb = String.fromEnvironment('QURANLAB_KEY_WEB');
+
+  static String get _quranLabKey {
+    if (PlatformCapabilities.isWindows && _quranLabKeyDesktop.isNotEmpty) {
+      return _quranLabKeyDesktop;
+    }
+    if (PlatformCapabilities.isWeb && _quranLabKeyWeb.isNotEmpty) {
+      return _quranLabKeyWeb;
+    }
+    return _quranLabKeyMobile;
+  }
 
   final AppSdkRunner _engine = AppSdkRunner(
     apiKey: _quranLabKey,

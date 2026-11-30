@@ -18,6 +18,8 @@ flutter pub get
 KEY_ARGS=()
 if [ -n "${QURANLAB_KEY:-}" ]; then
   KEY_ARGS+=(--dart-define="QURANLAB_KEY=${QURANLAB_KEY}")
+elif [ -f quranlab.json ]; then
+  KEY_ARGS+=(--dart-define-from-file=quranlab.json)
 fi
 flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --no-tree-shake-icons "${KEY_ARGS[@]}"
 
