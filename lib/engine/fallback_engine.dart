@@ -59,6 +59,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   Future<void>? _initFuture;
   Future<void> _switchOp = Future<void>.value();
   Future<bool>? _probeFuture;
+  Future<bool>? _activePrepareFuture;
+  int _prepareDepth = 0;
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
@@ -125,6 +127,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       !_isCaptureCurrentlyActive &&
       !_userDeferredDownloadThisSession &&
       !healthStore.isDownloadDeferred &&
+      !healthStore.needsModelPurge &&
       _knownPrimaryCached != false &&
       healthStore.canAttemptPrimary;
 
@@ -150,17 +153,20 @@ class FallbackRecitationEngine extends RecitationEngine {
     await healthStore.recordFailure(error);
   }
 
-  Future<bool> _refreshNetworkCooldownIfOnline() async {
+  Future<bool> _refreshNetworkCooldownIfOnline({bool? knownOnline}) async {
     if (healthStore.lastFailureCategory !=
             SdkFailureCategory.needsConnectivity ||
         !healthStore.isInCooldown ||
         !healthStore.canProbeOnConnectivityRestored) {
       return false;
     }
-    if (!await isOnlineCheck() || _disposed) return false;
+    if (!(knownOnline ?? await isOnlineCheck()) || _disposed) return false;
     await healthStore.clearCooldownForProbe();
     return true;
   }
+
+  bool get _isPreparingOrCapturing =>
+      _prepareDepth > 0 || _isCaptureCurrentlyActive;
 
   void _syncLastCoordinate() {
     final coord = currentCoordinate?.call();
@@ -349,10 +355,23 @@ class FallbackRecitationEngine extends RecitationEngine {
     void Function(int done, int total)? onDownloadProgress,
   }) async {
     if (_disposed || _downloadCancelRequested) return false;
+    bool? online;
+    Future<bool> checkOnline() async => online ??= await isOnlineCheck();
+
     await _purgeModelsIfNeeded(primary);
+
+    // Offline users who already have Primary uncached skip TajweedClient.create
+    // and client.storage() completely so fallback starts immediately.
+    if (confirmModelDownload != null &&
+        healthStore.primaryCachedHint == false &&
+        !await checkOnline()) {
+      _knownPrimaryCached = false;
+      return false;
+    }
 
     final cached = await primary.isModelCached();
     _knownPrimaryCached = cached;
+    await healthStore.setPrimaryCachedHint(cached);
     if (_disposed || _downloadCancelRequested) return false;
 
     if (!cached) {
@@ -360,7 +379,7 @@ class FallbackRecitationEngine extends RecitationEngine {
           (hasBundledFallback && healthStore.isDownloadDeferred)) {
         return false;
       }
-      if (!await isOnlineCheck()) return false;
+      if (!await checkOnline()) return false;
       if (_disposed || _downloadCancelRequested) return false;
 
       final accepted = await confirmModelDownload();
@@ -391,6 +410,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       isTajweed: _lastTajweed,
     );
     _knownPrimaryCached = true;
+    await healthStore.setPrimaryCachedHint(true);
     await healthStore.markPrimaryHealthy();
     return true;
   }
@@ -424,9 +444,15 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
   }
 
-  /// Checks whether the Primary SDK model already exists in local storage.
+  /// Checks whether the Primary SDK model already exists cleanly on local disk.
+  /// Returns `false` if [healthStore.needsModelPurge] is set so corrupt files
+  /// awaiting purge are treated as absent and trigger a clean redownload.
   Future<bool> isPrimaryModelCached() async {
     if (_disposed || !isPrimaryConfigured || _sessionPrimaryUnusable) {
+      return false;
+    }
+    if (healthStore.needsModelPurge) {
+      _knownPrimaryCached = false;
       return false;
     }
     if (!_usingFallback) {
@@ -462,21 +488,23 @@ class FallbackRecitationEngine extends RecitationEngine {
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||
         !_usingFallback ||
-        _isCaptureCurrentlyActive ||
+        _isPreparingOrCapturing ||
+        _probeFuture != null ||
         _knownPrimaryCached == true ||
         _offeredUncachedUpgradeThisSession ||
         _userDeferredDownloadThisSession) {
       return false;
     }
     await healthStore.load(currentAppVersion: currentAppVersion);
-    await _refreshNetworkCooldownIfOnline();
-    if (_disposed ||
-        !_usingFallback ||
-        healthStore.isDownloadDeferred ||
-        !healthStore.canAttemptPrimary) {
+    if (_disposed || !_usingFallback || healthStore.isDownloadDeferred) {
       return false;
     }
-    if (!await isOnlineCheck() || _disposed || !_usingFallback) {
+    final online = await isOnlineCheck();
+    if (!online || _disposed || !_usingFallback) {
+      return false;
+    }
+    await _refreshNetworkCooldownIfOnline(knownOnline: true);
+    if (_disposed || !_usingFallback || !healthStore.canAttemptPrimary) {
       return false;
     }
     // Only prompt synchronously when Primary model is absent on disk; cached
@@ -532,6 +560,32 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// any model-download prompt so it NEVER appears when Primary is in cooldown,
   /// offline, or known rejected. Returns `true` when an engine is ready.
   Future<bool> prepareForCapture({
+    required Future<bool> Function() confirmModelDownload,
+    void Function(int done, int total)? onDownloadProgress,
+    String? currentAppVersion,
+  }) {
+    if (_disposed) return Future<bool>.value(false);
+    final inFlight = _activePrepareFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    _prepareDepth++;
+    late final Future<bool> tracked;
+    tracked = _doPrepareForCapture(
+      confirmModelDownload: confirmModelDownload,
+      onDownloadProgress: onDownloadProgress,
+      currentAppVersion: currentAppVersion,
+    ).whenComplete(() {
+      _prepareDepth--;
+      if (identical(_activePrepareFuture, tracked)) {
+        _activePrepareFuture = null;
+      }
+    });
+    _activePrepareFuture = tracked;
+    return tracked;
+  }
+
+  Future<bool> _doPrepareForCapture({
     required Future<bool> Function() confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
     String? currentAppVersion,
@@ -822,7 +876,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         !_usingFallback ||
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||
-        _isCaptureCurrentlyActive ||
+        _isPreparingOrCapturing ||
         _userDeferredDownloadThisSession ||
         healthStore.isDownloadDeferred) {
       return Future<bool>.value(false);
@@ -855,7 +909,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         !_usingFallback ||
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||
-        _isCaptureCurrentlyActive) {
+        _isPreparingOrCapturing) {
       return Future<bool>.value(false);
     }
     final existing = _probeFuture;
@@ -867,13 +921,13 @@ class FallbackRecitationEngine extends RecitationEngine {
     () async {
       try {
         await healthStore.load(currentAppVersion: currentAppVersion);
-        if (_disposed || !_usingFallback) {
+        if (_disposed || !_usingFallback || _isPreparingOrCapturing) {
           completer.complete(false);
           return;
         }
 
         final online = await isOnlineCheck();
-        if (!online || _disposed || !_usingFallback) {
+        if (!online || _disposed || !_usingFallback || _isPreparingOrCapturing) {
           completer.complete(false);
           return;
         }
@@ -902,7 +956,8 @@ class FallbackRecitationEngine extends RecitationEngine {
           await _purgeModelsIfNeeded(probe);
           final cached = await probe.isModelCached();
           _knownPrimaryCached = cached;
-          if (_disposed) {
+          await healthStore.setPrimaryCachedHint(cached);
+          if (_disposed || _isPreparingOrCapturing) {
             unawaited(_destroyEngineCleanly(probe));
             completer.complete(false);
             return;
@@ -922,7 +977,7 @@ class FallbackRecitationEngine extends RecitationEngine {
           }
 
           await probe.initialize();
-          if (_disposed) {
+          if (_disposed || _isPreparingOrCapturing) {
             unawaited(_destroyEngineCleanly(probe));
             completer.complete(false);
             return;
@@ -935,9 +990,10 @@ class FallbackRecitationEngine extends RecitationEngine {
             isTajweed: _lastTajweed,
           );
           _knownPrimaryCached = true;
+          await healthStore.setPrimaryCachedHint(true);
           await healthStore.markPrimaryHealthy();
 
-          if (_isCaptureCurrentlyActive) {
+          if (_isPreparingOrCapturing) {
             unawaited(_destroyEngineCleanly(probe));
             completer.complete(false);
             return;
@@ -964,7 +1020,7 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   Future<void> _promoteEngine(RecitationEngine primary) async {
     await _enqueueSwitch(() async {
-      if (_disposed || _isCaptureCurrentlyActive) {
+      if (_disposed || _isPreparingOrCapturing) {
         unawaited(_destroyEngineCleanly(primary));
         return;
       }
@@ -977,7 +1033,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         config: _lastConfig,
         isTajweed: _lastTajweed,
       );
-      if (_disposed || _isCaptureCurrentlyActive) {
+      if (_disposed || _isPreparingOrCapturing) {
         unawaited(_destroyEngineCleanly(primary));
         return;
       }
@@ -1081,6 +1137,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         isTajweed: _lastTajweed,
       );
       _knownPrimaryCached = true;
+      await healthStore.setPrimaryCachedHint(true);
       await healthStore.markPrimaryHealthy();
     } catch (e, stack) {
       if (_disposed) rethrow;
@@ -1243,6 +1300,14 @@ class FallbackRecitationEngine extends RecitationEngine {
     _subs.clear();
     final active = _active;
     _active = null;
+    final downloading = _downloadingPrimary;
+    _downloadingPrimary = null;
+    if (downloading != null) {
+      unawaited(downloading.cancelPendingDownload().catchError((_) {}));
+      if (!identical(downloading, active)) {
+        unawaited(_destroyEngineCleanly(downloading, closeClient: true));
+      }
+    }
     unawaited(_destroyEngineCleanly(active, closeClient: true));
     unawaited(_transcriptCtrl.close());
     unawaited(_wordCtrl.close());

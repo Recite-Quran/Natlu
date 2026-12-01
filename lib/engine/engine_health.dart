@@ -117,6 +117,7 @@ class EngineHealthStore extends ChangeNotifier {
   static const String _kPurgeModel = '${_kPrefix}purge_model';
   static const String _kDeferCount = '${_kPrefix}defer_count';
   static const String _kDeferUntilMs = '${_kPrefix}defer_until_ms';
+  static const String _kPrimaryCachedHint = '${_kPrefix}primary_cached';
 
   final DateTime Function() _clock;
   HealthKeyValueStore? _store;
@@ -133,6 +134,7 @@ class EngineHealthStore extends ChangeNotifier {
   int _deferCount = 0;
   DateTime? _deferUntil;
   String? _appVersion;
+  bool? _primaryCachedHint;
 
   EngineHealthStore({
     HealthKeyValueStore? store,
@@ -150,6 +152,7 @@ class EngineHealthStore extends ChangeNotifier {
   DateTime? get retryAt => _retryAt;
   bool get needsModelPurge => _needsModelPurge;
   int get deferCount => _deferCount;
+  bool? get primaryCachedHint => _primaryCachedHint;
 
   /// Whether the last connectivity failure occurred specifically while
   /// trying to download an uncached model (`cause.needs == 'model'`).
@@ -195,11 +198,16 @@ class EngineHealthStore extends ChangeNotifier {
   }
 
   Future<void> load({String? currentAppVersion}) async {
+    if (_loaded &&
+        (currentAppVersion == null || currentAppVersion == _appVersion)) {
+      return;
+    }
     _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
     final store = _store!;
 
     final savedVersion = store.getString(_kAppVersion);
     _appVersion = currentAppVersion ?? savedVersion;
+    _primaryCachedHint = store.getBool(_kPrimaryCachedHint);
 
     // If the app was updated, clear previous SDK failure state immediately so
     // fixes, updated SDK cores, or refreshed keys get a clean retry.
@@ -345,6 +353,7 @@ class EngineHealthStore extends ChangeNotifier {
     _lastNeeds = error is TajweedError ? error.cause?.needs : null;
     if (category == SdkFailureCategory.corruptLocalModel) {
       _needsModelPurge = true;
+      _primaryCachedHint = false;
     }
 
     final causeReason = error is TajweedError ? error.cause?.reason : null;
@@ -368,7 +377,18 @@ class EngineHealthStore extends ChangeNotifier {
   /// Marks that corrupted local SDK files were purged before retrying.
   Future<void> markModelPurged() async {
     _needsModelPurge = false;
+    _primaryCachedHint = false;
     await _store?.setBool(_kPurgeModel, false);
+    await _store?.setBool(_kPrimaryCachedHint, false);
+  }
+
+  /// Persists whether the Primary SDK model was observed cached on disk so
+  /// offline launches without a cached model can skip native client startup.
+  Future<void> setPrimaryCachedHint(bool cached) async {
+    if (_primaryCachedHint == cached) return;
+    _primaryCachedHint = cached;
+    _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
+    await _store?.setBool(_kPrimaryCachedHint, cached);
   }
 
   /// Records that the user tapped "Later" on the Primary model download.
@@ -537,6 +557,9 @@ class EngineHealthStore extends ChangeNotifier {
       await store.setInt(_kRetryAtMs, _retryAt!.millisecondsSinceEpoch);
     }
     await store.setBool(_kPurgeModel, _needsModelPurge);
+    if (_primaryCachedHint != null) {
+      await store.setBool(_kPrimaryCachedHint, _primaryCachedHint!);
+    }
     if (_appVersion != null) {
       await store.setString(_kAppVersion, _appVersion!);
     }

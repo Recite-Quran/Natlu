@@ -352,7 +352,8 @@ class _OrchestratorState extends State<_Orchestrator>
       ignoreSearchPrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم'],
       healthStore: _healthStore,
       isOnlineCheck: _checkHasInternet,
-      isCaptureActive: () => _isRecording || _isVoiceSearching,
+      isCaptureActive: () =>
+          _isRecording || _isVoiceSearching || _isToggling || _isEngineLoading,
       currentCoordinate: () => (
         surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
         ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
@@ -390,7 +391,9 @@ class _OrchestratorState extends State<_Orchestrator>
     });
     _wordEvalSub = _engine.onWordEvaluated.listen(_onAsrWordEvaluated);
     _reanchorSub = _engine.onAutoReanchored.listen(_onAsrAutoReanchored);
-    AppState.instance.tajweedConfigNotifier.addListener(_onTajweedConfigChanged);
+    AppState.instance.tajweedConfigNotifier.addListener(
+      _onTajweedConfigChanged,
+    );
     AppState.instance.modeNotifier.addListener(_onAppModeChanged);
     initModelDownloadTracker();
     QuranAudioService.instance.onAudioProgress =
@@ -661,10 +664,10 @@ class _OrchestratorState extends State<_Orchestrator>
       WordEvaluationVerdict.correct => HighlightVerdict.green,
     };
 
-    final int wordCount =
-        _repo.isLoaded ? _repo.getAyahWordCount(e.surah, e.ayah) : 0;
-    final bool ayahCompleted =
-        wordCount > 0 && e.wordInAyah >= wordCount - 1;
+    final int wordCount = _repo.isLoaded
+        ? _repo.getAyahWordCount(e.surah, e.ayah)
+        : 0;
+    final bool ayahCompleted = wordCount > 0 && e.wordInAyah >= wordCount - 1;
 
     final int prevSurah = _ctrl!.targetSurah;
     final int? prevAyah = _ctrl!.activeAyah.value;
@@ -738,8 +741,9 @@ class _OrchestratorState extends State<_Orchestrator>
 
   @override
   void dispose() {
-    AppState.instance.tajweedConfigNotifier
-        .removeListener(_onTajweedConfigChanged);
+    AppState.instance.tajweedConfigNotifier.removeListener(
+      _onTajweedConfigChanged,
+    );
     AppState.instance.modeNotifier.removeListener(_onAppModeChanged);
     MaglisLinkService.instance.dispose();
     MaglisController.instance.sessionListenable.removeListener(
@@ -802,27 +806,28 @@ class _OrchestratorState extends State<_Orchestrator>
         initialSurah: initialSurah,
         initialAyah: initialAyah,
       );
-      _ctrl!.onCoordinateSelected = (
-        surah,
-        ayah, {
-        bool preserveOtherSurahStates = false,
-        bool clearTargetSurah = true,
-      }) {
-        unawaited(
-          _engine
-              .setTargetSurah(
-                surah,
-                preserveOtherSurahStates: preserveOtherSurahStates,
-                clearTargetSurah: clearTargetSurah,
-              )
-              .then((_) {
-                if (ayah != null) {
-                  _engine.setTargetAyah(surah, ayah);
-                }
-              }),
-        );
-        AppState.instance.saveLastPosition(surah, ayah ?? 1);
-      };
+      _ctrl!.onCoordinateSelected =
+          (
+            surah,
+            ayah, {
+            bool preserveOtherSurahStates = false,
+            bool clearTargetSurah = true,
+          }) {
+            unawaited(
+              _engine
+                  .setTargetSurah(
+                    surah,
+                    preserveOtherSurahStates: preserveOtherSurahStates,
+                    clearTargetSurah: clearTargetSurah,
+                  )
+                  .then((_) {
+                    if (ayah != null) {
+                      _engine.setTargetAyah(surah, ayah);
+                    }
+                  }),
+            );
+            AppState.instance.saveLastPosition(surah, ayah ?? 1);
+          };
       _syncMaglisBroadcastListeners();
       if (!_repo.isLoaded) {
         unawaited(_repo.loadAsset());
@@ -944,6 +949,8 @@ class _OrchestratorState extends State<_Orchestrator>
           confirmModelDownload: _confirmPrimaryModelDownload,
           onDownloadProgress: handleDownloadProgress,
         );
+      } catch (e, stack) {
+        _log('SDK', '⚠️ Primary upgrade check safely fell back: $e\n$stack');
       } finally {
         AppState.instance.resetModelDownload();
         if (_isEngineLoading && mounted) {
@@ -1089,9 +1096,7 @@ class _OrchestratorState extends State<_Orchestrator>
           });
         }
         unawaited(
-          _engine.tryRecoverPrimaryAfterCapture(
-            currentAppVersion: _appVersion,
-          ),
+          _engine.tryRecoverPrimaryAfterCapture(currentAppVersion: _appVersion),
         );
       } else {
         if (!await _ensureMicPermission(PermissionReason.tracking)) {
@@ -1454,9 +1459,7 @@ class _OrchestratorState extends State<_Orchestrator>
         AppState.instance.showAyahNotFoundBanner();
       }
       unawaited(
-        _engine.tryRecoverPrimaryAfterCapture(
-          currentAppVersion: _appVersion,
-        ),
+        _engine.tryRecoverPrimaryAfterCapture(currentAppVersion: _appVersion),
       );
     } catch (e) {
       _log('VOICE_SEARCH', '❌ STOP ERROR: $e');

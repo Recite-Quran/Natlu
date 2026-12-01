@@ -10,6 +10,7 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 class AppSdkRunner {
   static const Duration _clientCreateTimeout = Duration(seconds: 25);
   static const Duration _storageTimeout = Duration(seconds: 12);
+  static const Duration _modelConnectTimeout = Duration(seconds: 12);
   static const Duration _modelStallTimeout = Duration(seconds: 40);
   static const Duration _sessionOpenTimeout = Duration(seconds: 15);
   static const Duration _pushTimeout = Duration(seconds: 8);
@@ -94,6 +95,7 @@ class AppSdkRunner {
     TajweedClientOptions options,
   )? _clientFactory;
   final Duration _effectiveCloseTimeout;
+  final Duration _effectiveModelConnectTimeout;
   final Duration _effectiveModelStallTimeout;
   final Duration _effectivePushTimeout;
 
@@ -106,10 +108,16 @@ class AppSdkRunner {
       TajweedClientOptions options,
     )? clientFactory,
     @visibleForTesting Duration? closeTimeout,
+    @visibleForTesting Duration? modelConnectTimeout,
     @visibleForTesting Duration? modelStallTimeout,
     @visibleForTesting Duration? pushTimeout,
   })  : _clientFactory = clientFactory,
         _effectiveCloseTimeout = closeTimeout ?? _closeTimeout,
+        _effectiveModelConnectTimeout = modelConnectTimeout ??
+            (modelStallTimeout != null &&
+                    modelStallTimeout < _modelConnectTimeout
+                ? modelStallTimeout
+                : _modelConnectTimeout),
         _effectiveModelStallTimeout = modelStallTimeout ?? _modelStallTimeout,
         _effectivePushTimeout = pushTimeout ?? _pushTimeout;
 
@@ -263,13 +271,16 @@ class AppSdkRunner {
 
     void resetStallTimer() {
       stallTimer?.cancel();
-      stallTimer = Timer(_effectiveModelStallTimeout, () {
+      final timeout = lastProgressBytes > 0
+          ? _effectiveModelStallTimeout
+          : _effectiveModelConnectTimeout;
+      stallTimer = Timer(timeout, () {
         if (modelCompleter.isCompleted) return;
         timedOut = true;
         modelCompleter.completeError(
           TimeoutException(
             'TajweedFormer model open/download stalled.',
-            _effectiveModelStallTimeout,
+            timeout,
           ),
         );
         if (identical(_client, client)) {
