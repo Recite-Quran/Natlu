@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
 /// Direct app-level push bridge connecting [AppAudioProcessor] PCM chunks to
@@ -9,7 +10,9 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 class AppSdkRunner {
   static const Duration _clientCreateTimeout = Duration(seconds: 25);
   static const Duration _storageTimeout = Duration(seconds: 12);
+  static const Duration _modelStallTimeout = Duration(seconds: 40);
   static const Duration _sessionOpenTimeout = Duration(seconds: 15);
+  static const Duration _pushTimeout = Duration(seconds: 8);
   static const Duration _finishTimeout = Duration(seconds: 4);
   static const Duration _closeTimeout = Duration(seconds: 5);
 
@@ -22,24 +25,34 @@ class AppSdkRunner {
   static Future<void> _nativeLifecycleLock = Future<void>.value();
   static Future<void>? _pendingClientClose;
 
-  static Future<void> _closeClientSafely(TajweedClient client) async {
+  static Future<void> _closeClientSafely(
+    TajweedClient client, {
+    Duration closeTimeout = _closeTimeout,
+  }) {
     final prev = _pendingClientClose;
     final completer = Completer<void>();
     _pendingClientClose = completer.future;
-    try {
-      if (prev != null) {
-        await prev.catchError((_) {});
+
+    () async {
+      try {
+        if (prev != null) {
+          await prev.catchError((_) {});
+        }
+        await client.close();
+      } catch (_) {
+      } finally {
+        if (identical(_pendingClientClose, completer.future)) {
+          _pendingClientClose = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
       }
-      await client.close().timeout(_closeTimeout);
-    } catch (_) {
-    } finally {
-      if (identical(_pendingClientClose, completer.future)) {
-        _pendingClientClose = null;
-      }
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-    }
+    }();
+
+    // Unblock teardown callers promptly while keeping _pendingClientClose live
+    // until client.close() clears TajweedClient.current.
+    return completer.future.timeout(closeTimeout, onTimeout: () {});
   }
 
   static Future<T> _withNativeLock<T>(Future<T> Function() action) {
@@ -64,6 +77,7 @@ class AppSdkRunner {
   StreamSubscription<TajweedEvent>? _eventSub;
 
   Future<TajweedModel>? _initFuture;
+  Completer<TajweedModel>? _activeModelCompleter;
   Future<void> _sessionOp = Future<void>.value();
 
   int _streamEpoch = 0;
@@ -75,10 +89,29 @@ class AppSdkRunner {
   final StreamController<TranscriptionResult> _transcriptController =
       StreamController<TranscriptionResult>.broadcast();
 
+  final Future<TajweedClient> Function(
+    String apiKey,
+    TajweedClientOptions options,
+  )? _clientFactory;
+  final Duration _effectiveCloseTimeout;
+  final Duration _effectiveModelStallTimeout;
+  final Duration _effectivePushTimeout;
+
   AppSdkRunner({
     required this.apiKey,
     this.clientOptions,
-  });
+    @visibleForTesting
+    Future<TajweedClient> Function(
+      String apiKey,
+      TajweedClientOptions options,
+    )? clientFactory,
+    @visibleForTesting Duration? closeTimeout,
+    @visibleForTesting Duration? modelStallTimeout,
+    @visibleForTesting Duration? pushTimeout,
+  })  : _clientFactory = clientFactory,
+        _effectiveCloseTimeout = closeTimeout ?? _closeTimeout,
+        _effectiveModelStallTimeout = modelStallTimeout ?? _modelStallTimeout,
+        _effectivePushTimeout = pushTimeout ?? _pushTimeout;
 
   bool get isInitialized => _model != null && !_disposed;
   int get currentStreamEpoch => _streamEpoch;
@@ -91,19 +124,25 @@ class AppSdkRunner {
   Future<TajweedClient> _ensureClientLocked() async {
     final pendingClose = _pendingClientClose;
     if (pendingClose != null) {
-      await pendingClose.catchError((_) {});
+      await pendingClose.timeout(
+        _clientCreateTimeout,
+        onTimeout: () => throw TimeoutException(
+          'Previous TajweedClient close did not finish in time.',
+        ),
+      );
     }
     if (_disposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
     final existing = _client;
     if (existing != null) return existing;
-    final client = await TajweedClient.create(
-      apiKey,
-      options: clientOptions ?? const TajweedClientOptions(),
-    ).timeout(_clientCreateTimeout);
+    final options = clientOptions ?? const TajweedClientOptions();
+    final client = await (_clientFactory != null
+            ? _clientFactory(apiKey, options)
+            : TajweedClient.create(apiKey, options: options))
+        .timeout(_clientCreateTimeout);
     if (_disposed) {
-      await _closeClientSafely(client);
+      await _closeClientSafely(client, closeTimeout: _effectiveCloseTimeout);
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
     _client = client;
@@ -140,10 +179,19 @@ class AppSdkRunner {
   Future<void> cancelPendingDownload() async {
     if (_disposed || _model != null) return;
     _downloadCancelled = true;
+    final pendingModel = _activeModelCompleter;
+    if (pendingModel != null && !pendingModel.isCompleted) {
+      pendingModel.completeError(
+        const TajweedError(
+          TajweedErrorCode.cancelled,
+          'TajweedFormer model download cancelled by user.',
+        ),
+      );
+    }
     final client = _client ?? TajweedClient.current;
     _client = null;
     if (client != null) {
-      await _closeClientSafely(client);
+      await _closeClientSafely(client, closeTimeout: _effectiveCloseTimeout);
     }
   }
 
@@ -181,13 +229,9 @@ class AppSdkRunner {
       if (ready != null) return ready;
 
       final client = await _ensureClientLocked();
-      final model = await client.model(
-        onProgress: onDownloadProgress == null
-            ? null
-            : (done, total) {
-                if (_disposed || _downloadCancelled) return;
-                onDownloadProgress(done, total);
-              },
+      final model = await _awaitModelWithStallGuard(
+        client,
+        onDownloadProgress: onDownloadProgress,
       );
       if (_disposed || _downloadCancelled) {
         try {
@@ -207,18 +251,99 @@ class AppSdkRunner {
     });
   }
 
+  Future<TajweedModel> _awaitModelWithStallGuard(
+    TajweedClient client, {
+    void Function(int done, int total)? onDownloadProgress,
+  }) async {
+    final modelCompleter = Completer<TajweedModel>();
+    _activeModelCompleter = modelCompleter;
+    var timedOut = false;
+    var lastProgressBytes = -1;
+    Timer? stallTimer;
+
+    void resetStallTimer() {
+      stallTimer?.cancel();
+      stallTimer = Timer(_effectiveModelStallTimeout, () {
+        if (modelCompleter.isCompleted) return;
+        timedOut = true;
+        modelCompleter.completeError(
+          TimeoutException(
+            'TajweedFormer model open/download stalled.',
+            _effectiveModelStallTimeout,
+          ),
+        );
+        if (identical(_client, client)) {
+          _client = null;
+        }
+        unawaited(
+          _closeClientSafely(client, closeTimeout: _effectiveCloseTimeout),
+        );
+      });
+    }
+
+    resetStallTimer();
+    unawaited(
+      client
+          .model(
+            onProgress: onDownloadProgress == null
+                ? null
+                : (done, total) {
+                    if (_disposed || _downloadCancelled || timedOut) return;
+                    if (done > lastProgressBytes) {
+                      lastProgressBytes = done;
+                      resetStallTimer();
+                    }
+                    onDownloadProgress(done, total);
+                  },
+          )
+          .then(
+            (m) {
+              if (!timedOut &&
+                  !_disposed &&
+                  !_downloadCancelled &&
+                  !modelCompleter.isCompleted) {
+                modelCompleter.complete(m);
+              } else {
+                unawaited(
+                  m.close().timeout(_effectiveCloseTimeout).catchError((_) {}),
+                );
+              }
+            },
+            onError: (Object e, StackTrace st) {
+              if (!timedOut && !modelCompleter.isCompleted) {
+                modelCompleter.completeError(e, st);
+              }
+            },
+          ),
+    );
+
+    try {
+      return await modelCompleter.future;
+    } finally {
+      stallTimer?.cancel();
+      if (identical(_activeModelCompleter, modelCompleter)) {
+        _activeModelCompleter = null;
+      }
+    }
+  }
+
   void _emitError(Object error, StackTrace stackTrace) {
     if (_disposed || _transcriptController.isClosed) return;
     _transcriptController.addError(error, stackTrace);
   }
 
-  Future<T> _enqueueOp<T>(Future<T> Function() action) {
+  Future<T> _enqueueOp<T>(
+    Future<T> Function() action, {
+    int? activeEpoch,
+  }) {
     final completer = Completer<T>();
     _sessionOp = _sessionOp.then((_) async {
       try {
         completer.complete(await action());
       } catch (e, st) {
-        _emitError(e, st);
+        if (activeEpoch == null || activeEpoch == _streamEpoch) {
+          _emitError(e, st);
+        }
         if (!completer.isCompleted) {
           completer.completeError(e, st);
         }
@@ -226,6 +351,11 @@ class AppSdkRunner {
     });
     return completer.future;
   }
+
+  static bool _isSessionLifecycleCode(String code) =>
+      code == TajweedErrorCode.sessionClosed ||
+      code == TajweedErrorCode.sessionOpen ||
+      code == TajweedErrorCode.cancelled;
 
   Future<void> _openPushSessionLocked(int epoch) async {
     final model = _model;
@@ -259,6 +389,7 @@ class AppSdkRunner {
     _session = session;
     _chunkSub = session.chunks.listen(
       (chunk) {
+        if (_disposed || epoch != _streamEpoch) return;
         try {
           final result = decoder.decodeChunk(chunk, streamEpoch: epoch);
           if (result.isFinal) _sawFinalChunk = true;
@@ -269,7 +400,9 @@ class AppSdkRunner {
           _emitError(e, st);
         }
       },
-      onError: _emitError,
+      onError: (Object e, StackTrace st) {
+        if (epoch == _streamEpoch) _emitError(e, st);
+      },
     );
     _eventSub = session.events.listen(
       (event) {
@@ -280,17 +413,25 @@ class AppSdkRunner {
             _session = null;
             decoder.resetTake();
           }
-          if (event.reason == TajweedEndReason.error) {
-            if (epoch == _streamEpoch) {
-              _endedWithError = true;
+          if (event.reason == TajweedEndReason.error && epoch == _streamEpoch) {
+            final rawErr = event.error;
+            // If the SDK ended the active session with a transient lifecycle code
+            // (cancelled/session_closed/session_open), leave _endedWithError false
+            // so the next chunk can reopen a fresh session cleanly rather than
+            // silently dropping audio while recording appears active.
+            if (rawErr is TajweedError && _isSessionLifecycleCode(rawErr.code)) {
+              return;
             }
-            final Object err = event.error ??
+            _endedWithError = true;
+            final Object err = rawErr ??
                 StateError('TajweedFormer session ended with an error.');
             _emitError(err, StackTrace.current);
           }
         }
       },
-      onError: _emitError,
+      onError: (Object e, StackTrace st) {
+        if (epoch == _streamEpoch) _emitError(e, st);
+      },
     );
   }
 
@@ -349,35 +490,67 @@ class AppSdkRunner {
             _endedWithError) {
           return;
         }
-        if (_session == null) {
-          await _openPushSessionLocked(pushEpoch);
-        }
-        final session = _session;
-        if (session == null || pushEpoch != _streamEpoch || _endedWithError) {
-          return;
-        }
         try {
-          await session.pushInt16(copy);
-        } on TajweedError catch (e) {
-          if (e.code == TajweedErrorCode.sessionClosed &&
-              identical(_session, session) &&
-              pushEpoch == _streamEpoch &&
-              !_endedWithError &&
-              !_disposed) {
-            _session = null;
+          if (_session == null) {
             await _openPushSessionLocked(pushEpoch);
-            final reopened = _session;
-            if (reopened != null &&
+          }
+          final session = _session;
+          if (session == null || pushEpoch != _streamEpoch || _endedWithError) {
+            return;
+          }
+          try {
+            await session.pushInt16(copy).timeout(_effectivePushTimeout);
+          } on TajweedError catch (e) {
+            if (e.code == TajweedErrorCode.sessionClosed &&
+                identical(_session, session) &&
                 pushEpoch == _streamEpoch &&
                 !_endedWithError &&
                 !_disposed) {
-              await reopened.pushInt16(copy);
+              _session = null;
+              await _openPushSessionLocked(pushEpoch);
+              final reopened = _session;
+              if (reopened != null &&
+                  pushEpoch == _streamEpoch &&
+                  !_endedWithError &&
+                  !_disposed) {
+                await reopened.pushInt16(copy).timeout(_effectivePushTimeout);
+              }
+            } else {
+              rethrow;
             }
-          } else {
-            rethrow;
           }
+        } on TimeoutException {
+          if (pushEpoch == _streamEpoch && !_endedWithError && !_disposed) {
+            _endedWithError = true;
+          }
+          final stalled = _session;
+          _session = null;
+          if (stalled != null) {
+            unawaited(
+              stalled.cancel().timeout(_effectiveCloseTimeout).catchError((_) {}),
+            );
+          }
+          rethrow;
+        } on TajweedError catch (e) {
+          // If an active-epoch session could not open or failed even after
+          // reopening, promote to engineFailed so FallbackRecitationEngine
+          // demotes cleanly instead of silently dropping chunks.
+          if (pushEpoch == _streamEpoch &&
+              !_endedWithError &&
+              !_disposed &&
+              _isSessionLifecycleCode(e.code)) {
+            _endedWithError = true;
+            throw TajweedError(
+              TajweedErrorCode.engineFailed,
+              'TajweedFormer session remained unavailable (${e.code}): ${e.message}',
+              fix: e.fix,
+              docs: e.docs,
+              cause: e.cause,
+            );
+          }
+          rethrow;
         }
-      }).catchError((_) {}));
+      }, activeEpoch: pushEpoch).catchError((_) {}));
     }
 
     if (isFinal) {
@@ -412,6 +585,13 @@ class AppSdkRunner {
     _disposed = true;
     _streamEpoch++;
 
+    final pendingModel = _activeModelCompleter;
+    if (pendingModel != null && !pendingModel.isCompleted) {
+      pendingModel.completeError(
+        const QuranTarteelException(QuranTarteelErrorCode.disposed),
+      );
+    }
+
     final chunkSub = _chunkSub;
     _chunkSub = null;
     final eventSub = _eventSub;
@@ -441,7 +621,7 @@ class AppSdkRunner {
         } catch (_) {}
       }
       if (closeClient && client != null) {
-        await _closeClientSafely(client);
+        await _closeClientSafely(client, closeTimeout: _effectiveCloseTimeout);
       }
     });
 

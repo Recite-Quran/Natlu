@@ -442,13 +442,11 @@ class EngineHealthStore extends ChangeNotifier {
           step: step,
         ),
       SdkFailureCategory.environmentOrVersionBlocked =>
-        errorCode == TajweedErrorCode.runtimeUnsupported
-            ? const Duration(days: 7)
-            : const Duration(hours: 24),
+        const Duration(days: 30),
       SdkFailureCategory.corruptLocalModel => switch (step) {
-          0 => const Duration(minutes: 10),
-          1 => const Duration(hours: 6),
-          _ => const Duration(hours: 24),
+          0 => const Duration(hours: 1),
+          1 => const Duration(hours: 24),
+          _ => const Duration(days: 7),
         },
       SdkFailureCategory.storageFailure => switch (step) {
           0 => const Duration(hours: 1),
@@ -482,7 +480,10 @@ class EngineHealthStore extends ChangeNotifier {
     if (causeReason == _SdkCauseContract.reasonIntegrityFailed ||
         causeErrorCode == _SdkCauseContract.errorLeaseIntegrityFailed ||
         causeErrorCode == _SdkCauseContract.errorModelAttestationRequired) {
-      return step == 0 ? const Duration(hours: 24) : const Duration(days: 7);
+      // Bootloader unlock, root, or custom ROM rejections do not resolve on
+      // their own and typically require relocking/unrooting + OS/app reinstall.
+      // Keep dormant until app update/reinstall clears failure state.
+      return const Duration(days: 30);
     }
     // Portal key revocation, app pause/block, or transient lease attestation
     // gap (`lease_attestation_required` in 4.1.0 / iOS 4.0.5) can recover once

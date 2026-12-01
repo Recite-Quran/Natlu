@@ -62,11 +62,16 @@ class PermissionDialog extends StatelessWidget {
 
 /// Dialog asking the user before downloading the on-device speech model.
 class ModelDownloadDialog extends StatelessWidget {
-  const ModelDownloadDialog({super.key});
+  /// Whether to show the "Later" button (defaults to `!PlatformCapabilities.isWeb`,
+  /// omitted on Web where there is no bundled offline fallback model).
+  final bool? allowLater;
+
+  const ModelDownloadDialog({super.key, this.allowLater});
 
   @override
   Widget build(BuildContext context) {
     final bool isAr = AppState.instance.isArabic;
+    final bool showLater = allowLater ?? !PlatformCapabilities.isWeb;
 
     return AppDialog(
       heroIcon: const AppDialogHeroIcon(icon: Icons.download_rounded),
@@ -78,10 +83,12 @@ class ModelDownloadDialog extends StatelessWidget {
         label: isAr ? 'تحميل' : 'Download',
         onPressed: () => Navigator.pop(context, true),
       ),
-      secondaryAction: AppDialogActionItem(
-        label: isAr ? 'لاحقاً' : 'Later',
-        onPressed: () => Navigator.pop(context, false),
-      ),
+      secondaryAction: showLater
+          ? AppDialogActionItem(
+              label: isAr ? 'لاحقاً' : 'Later',
+              onPressed: () => Navigator.pop(context, false),
+            )
+          : null,
     );
   }
 }

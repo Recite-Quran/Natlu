@@ -242,9 +242,6 @@ class _OrchestratorState extends State<_Orchestrator>
     }
   }
 
-  static bool get _supportsBackgroundPrewarm =>
-      PlatformCapabilities.isMobile || PlatformCapabilities.isWindows;
-
   static const String _quranLabKeyMobile = String.fromEnvironment(
     'QURANLAB_KEY',
   );
@@ -290,8 +287,6 @@ class _OrchestratorState extends State<_Orchestrator>
   StreamSubscription<WordMatchedEvent>? _wordEvalSub;
   StreamSubscription<AutoReanchorEvent>? _reanchorSub;
   StreamSubscription<Object>? _engineErrorSub;
-  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
-  bool? _lastOnline;
 
   HighlightingController? _ctrl;
   int? _lastAdvancedSurah;
@@ -311,16 +306,8 @@ class _OrchestratorState extends State<_Orchestrator>
   bool _isBackgrounded = false;
   bool _maglisPausedAutoMuted = false;
   Timer? _maglisIdleTimer;
-  Timer? _enginePrewarmTimer;
-  int _prewarmEpoch = 0;
   DateTime? _maglisSoloSince;
   bool _hasAttachedMaglisBroadcast = false;
-
-  void _cancelEnginePrewarm() {
-    _prewarmEpoch++;
-    _enginePrewarmTimer?.cancel();
-    _enginePrewarmTimer = null;
-  }
 
   void _syncMaglisBroadcastListeners() {
     final inSession = MaglisController.instance.inSession;
@@ -343,29 +330,9 @@ class _OrchestratorState extends State<_Orchestrator>
   Future<bool> _checkHasInternet() async {
     try {
       final results = await Connectivity().checkConnectivity();
-      final online = results.isNotEmpty && !results.contains(ConnectivityResult.none);
-      _lastOnline = online;
-      return online;
+      return results.isNotEmpty && !results.contains(ConnectivityResult.none);
     } catch (_) {
       return true;
-    }
-  }
-
-  void _onConnectivityChanged(List<ConnectivityResult> results) {
-    final online =
-        results.isNotEmpty && !results.contains(ConnectivityResult.none);
-    final wasOffline = _lastOnline == false;
-    _lastOnline = online;
-    if (online &&
-        !_isBackgrounded &&
-        _engine.isUsingFallback &&
-        (wasOffline || _healthStore.canProbeOnConnectivityRestored)) {
-      unawaited(
-        _engine.tryRecoverPrimaryInBackground(
-          fromConnectivityRestored: _healthStore.canProbeOnConnectivityRestored,
-          currentAppVersion: _appVersion,
-        ),
-      );
     }
   }
 
@@ -385,10 +352,15 @@ class _OrchestratorState extends State<_Orchestrator>
       ignoreSearchPrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم'],
       healthStore: _healthStore,
       isOnlineCheck: _checkHasInternet,
+      isCaptureActive: () => _isRecording || _isVoiceSearching,
       currentCoordinate: () => (
         surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
         ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
       ),
+      onCaptureStoppedForFallback: (_) {
+        if (!mounted) return;
+        _resetActiveCaptureOnEngineError();
+      },
       onEngineModeChanged: (usingFallback, reason) {
         AppState.instance.setUsingFallback(usingFallback);
         _log(
@@ -410,8 +382,6 @@ class _OrchestratorState extends State<_Orchestrator>
         AppState.instance.showEngineSetupErrorBanner();
       }
     });
-    _connectivitySub =
-        Connectivity().onConnectivityChanged.listen(_onConnectivityChanged);
     _voiceSearchLoadingSub = _engine.onSearchLoadingChanged.listen((loading) {
       _voiceSearchLoadingNotifier.value = loading;
     });
@@ -481,7 +451,6 @@ class _OrchestratorState extends State<_Orchestrator>
         _maglisBroadcastThrottle?.cancel();
         await _audio.stop();
         _engine.flushThenReset();
-        _engine.setSessionBusy(false);
         if (mounted) {
           setState(() {});
         }
@@ -562,7 +531,6 @@ class _OrchestratorState extends State<_Orchestrator>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       QuranAudioService.instance.stop();
-      _cancelEnginePrewarm();
       _maglisIdleTimer?.cancel();
       _maglisIdleTimer = null;
       _maglisSoloSince = null;
@@ -589,10 +557,6 @@ class _OrchestratorState extends State<_Orchestrator>
         }
         _maglisSoloSince = null;
       }
-      if (_supportsBackgroundPrewarm &&
-          (!_engine.isInitialized || _engine.isUsingFallback)) {
-        _scheduleEnginePrewarm();
-      }
       if (!leftSoloTimeout && MaglisController.instance.inSession) {
         if (defaultTargetPlatform == TargetPlatform.android) {
           // Restore communication audio, pre-background mic state, and peer links
@@ -614,7 +578,6 @@ class _OrchestratorState extends State<_Orchestrator>
         PlatformCapabilities.isWeb || PlatformCapabilities.isDesktop;
 
     if (state == AppLifecycleState.paused) {
-      _cancelEnginePrewarm();
       if (!isDesktopOrWeb) {
         _isBackgrounded = true;
         if (MaglisController.instance.inSession) {
@@ -788,7 +751,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _maglisIdleTimer?.cancel();
     _maglisIdleTimer = null;
     _maglisSoloSince = null;
-    _cancelEnginePrewarm();
     if (MaglisController.instance.inSession) {
       unawaited(MaglisController.instance.leaveSession());
     }
@@ -815,7 +777,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _wordEvalSub?.cancel();
     _reanchorSub?.cancel();
     _engineErrorSub?.cancel();
-    _connectivitySub?.cancel();
     _voiceSearchLoadingNotifier.dispose();
     _voiceSearchResultNotifier.dispose();
     _transcriptionSub?.cancel();
@@ -876,11 +837,6 @@ class _OrchestratorState extends State<_Orchestrator>
       if (mounted) setState(() => _isInit = false);
       MaglisLinkService.instance.isAppReady = true;
 
-      // Silently pre-warm the SDK model only if it is already cached on device.
-      if (_supportsBackgroundPrewarm) {
-        _scheduleEnginePrewarm();
-      }
-
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         if (MaglisLinkService.instance.hasPendingRoomCode) {
@@ -922,60 +878,6 @@ class _OrchestratorState extends State<_Orchestrator>
     }
   }
 
-  /// Silently pre-warms whichever ASR engine should serve the next tap
-  /// (Primary when healthy & cached; Fallback when Primary is in cooldown or
-  /// offline), and opportunistically probes Primary recovery when on Fallback.
-  void _scheduleEnginePrewarm() {
-    if (!_supportsBackgroundPrewarm) return;
-    if (_engine.isInitialized && !_engine.isUsingFallback) return;
-    final int epoch = ++_prewarmEpoch;
-    _enginePrewarmTimer?.cancel();
-    _enginePrewarmTimer = null;
-    unawaited(_waitAndArmEnginePrewarm(epoch));
-  }
-
-  Future<void> _waitAndArmEnginePrewarm(int epoch) async {
-    if (AppState.instance.isMushafMode && !MushafProvider.instance.isReady) {
-      await MushafProvider.instance.loadData();
-    }
-    if (!mounted || _isBackgrounded || epoch != _prewarmEpoch) {
-      return;
-    }
-
-    _enginePrewarmTimer = Timer(const Duration(milliseconds: 1500), () {
-      _enginePrewarmTimer = null;
-      if (!mounted || _isBackgrounded || epoch != _prewarmEpoch) {
-        return;
-      }
-      if (_engine.isUsingFallback) {
-        _log('ASR', '🔄 Checking Primary SDK recovery in background...');
-        unawaited(
-          _engine.tryRecoverPrimaryInBackground(
-            currentAppVersion: _appVersion,
-          ),
-        );
-        return;
-      }
-      if (_engine.isInitialized) return;
-      _log('ASR', '⚡ Background pre-warming active ASR engine...');
-      unawaited(
-        _engine
-            .warmUpInBackground(currentAppVersion: _appVersion)
-            .then(
-              (_) => _syncEngineWithController(
-                surah: AppState.instance.lastSurah,
-              ),
-            )
-            .catchError((Object e) {
-              _log(
-                'ASR',
-                '⚠️ Background ASR pre-warm safely handled error: $e',
-              );
-            }),
-      );
-    });
-  }
-
   /// Ensures the active ASR engine (Primary or seamless offline Fallback) and
   /// reference metadata are ready before capture.
   Future<bool> _confirmPrimaryModelDownload() async {
@@ -989,7 +891,6 @@ class _OrchestratorState extends State<_Orchestrator>
   }
 
   Future<bool> _ensureEngineReady() async {
-    _cancelEnginePrewarm();
     bool startedDownloadProgress = false;
     void handleDownloadProgress(int done, int total) {
       if (done <= 0 && total <= 0) return;
@@ -1036,28 +937,18 @@ class _OrchestratorState extends State<_Orchestrator>
         }
         _isCancellingEngineDownload = false;
       }
-    } else {
-      bool upgraded = false;
-      if (!PlatformCapabilities.isWeb && _engine.isUsingFallback) {
-        try {
-          upgraded = await _engine.offerUncachedPrimaryUpgradeIfEligible(
-            currentAppVersion: _appVersion,
-            confirmModelDownload: _confirmPrimaryModelDownload,
-            onDownloadProgress: handleDownloadProgress,
-          );
-        } finally {
-          AppState.instance.resetModelDownload();
-          if (_isEngineLoading && mounted) {
-            setState(() => _isEngineLoading = false);
-          }
-        }
-      }
-      if (!upgraded && _engine.shouldCheckPrimaryInForeground) {
-        unawaited(
-          _engine.tryRecoverPrimaryInBackground(
-            currentAppVersion: _appVersion,
-          ),
+    } else if (!PlatformCapabilities.isWeb && _engine.isUsingFallback) {
+      try {
+        await _engine.offerUncachedPrimaryUpgradeIfEligible(
+          currentAppVersion: _appVersion,
+          confirmModelDownload: _confirmPrimaryModelDownload,
+          onDownloadProgress: handleDownloadProgress,
         );
+      } finally {
+        AppState.instance.resetModelDownload();
+        if (_isEngineLoading && mounted) {
+          setState(() => _isEngineLoading = false);
+        }
       }
     }
 
@@ -1091,7 +982,7 @@ class _OrchestratorState extends State<_Orchestrator>
   void _resetActiveCaptureOnEngineError() {
     final wasRecording = _isRecording;
     final wasVoiceSearching = _isVoiceSearching;
-    if (!wasRecording && !wasVoiceSearching && !_engine.isSessionBusy) {
+    if (!wasRecording && !wasVoiceSearching) {
       return;
     }
     _maglisBroadcastThrottle?.cancel();
@@ -1100,7 +991,6 @@ class _OrchestratorState extends State<_Orchestrator>
     if (wasVoiceSearching) {
       _engine.clearSearch();
     }
-    _engine.setSessionBusy(false);
     if (wasRecording && MaglisController.instance.inSession) {
       unawaited(
         MaglisController.instance.releaseFloor(
@@ -1132,7 +1022,6 @@ class _OrchestratorState extends State<_Orchestrator>
       );
     } catch (e) {
       _log('AUDIO', '❌ ERROR: $e');
-      _engine.setSessionBusy(false);
       if (mounted) {
         setState(() => _isRecording = false);
         AppState.instance.showMicErrorBanner();
@@ -1182,7 +1071,6 @@ class _OrchestratorState extends State<_Orchestrator>
         _maglisBroadcastThrottle?.cancel();
         await _audio.stop();
         _engine.flushThenReset();
-        _engine.setSessionBusy(false);
         if (MaglisController.instance.inSession) {
           _broadcastMaglisProgress();
           unawaited(
@@ -1200,6 +1088,11 @@ class _OrchestratorState extends State<_Orchestrator>
             _isRecording = false;
           });
         }
+        unawaited(
+          _engine.tryRecoverPrimaryAfterCapture(
+            currentAppVersion: _appVersion,
+          ),
+        );
       } else {
         if (!await _ensureMicPermission(PermissionReason.tracking)) {
           _isToggling = false;
@@ -1311,7 +1204,6 @@ class _OrchestratorState extends State<_Orchestrator>
               ),
             );
           }
-          _engine.setSessionBusy(true);
           if (mounted) setState(() => _isRecording = true);
           _broadcastMaglisProgress();
           await _startAudioRecordingStream();
@@ -1319,7 +1211,6 @@ class _OrchestratorState extends State<_Orchestrator>
       }
     } catch (e) {
       _log('RECORD', '❌ ERROR: $e');
-      _engine.setSessionBusy(false);
       if (mounted)
         setState(() {
           _isRecording = false;
@@ -1336,7 +1227,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _maglisBroadcastThrottle?.cancel();
     _audio.stop();
     _engine.flushThenReset();
-    _engine.setSessionBusy(false);
     // Screen remains awake continuously
     if (mounted) {
       setState(() {});
@@ -1488,7 +1378,6 @@ class _OrchestratorState extends State<_Orchestrator>
       _engine.finalize();
 
       // SHOW UI IMMEDIATELY!
-      _engine.setSessionBusy(true);
       if (mounted) {
         setState(() {
           _isVoiceSearching = true;
@@ -1510,7 +1399,6 @@ class _OrchestratorState extends State<_Orchestrator>
           )
           .catchError((e) {
             _log('AUDIO', '❌ ERROR in Voice Search: $e');
-            _engine.setSessionBusy(false);
             _engine.clearSearch();
             if (mounted) {
               setState(() => _isVoiceSearching = false);
@@ -1519,7 +1407,6 @@ class _OrchestratorState extends State<_Orchestrator>
           });
     } catch (e) {
       _log('VOICE_SEARCH', '❌ START ERROR: $e');
-      _engine.setSessionBusy(false);
       if (mounted) setState(() => _isVoiceSearching = false);
     } finally {
       _isToggling = false;
@@ -1566,10 +1453,14 @@ class _OrchestratorState extends State<_Orchestrator>
 
         AppState.instance.showAyahNotFoundBanner();
       }
+      unawaited(
+        _engine.tryRecoverPrimaryAfterCapture(
+          currentAppVersion: _appVersion,
+        ),
+      );
     } catch (e) {
       _log('VOICE_SEARCH', '❌ STOP ERROR: $e');
     } finally {
-      _engine.setSessionBusy(false);
       _isToggling = false;
     }
   }
