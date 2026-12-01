@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -27,6 +28,7 @@ class LegacyRecitationEngine implements RecitationEngine {
   final _reanchorCtrl = StreamController<AutoReanchorEvent>.broadcast();
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
+  final _errorCtrl = StreamController<Object>.broadcast();
 
   StreamSubscription<rq_legacy.TranscriptionResult>? _sherpaSub;
   StreamSubscription<rq_legacy.VoiceSearchResult>? _searchSub;
@@ -43,12 +45,19 @@ class LegacyRecitationEngine implements RecitationEngine {
     required TrackerConfig initialConfig,
     required bool initialTajweed,
   }) : _config = initialConfig {
-    _sherpaSub = _sherpa.transcriptionStream.listen((res) {
-      if (!res.isFinal && res.streamEpoch != _sherpa.currentStreamEpoch) return;
-      if (!_transcriptCtrl.isClosed) {
-        _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
-      }
-    });
+    _sherpaSub = _sherpa.transcriptionStream.listen(
+      (res) {
+        if (!res.isFinal && res.streamEpoch != _sherpa.currentStreamEpoch) return;
+        if (!_transcriptCtrl.isClosed) {
+          _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!_disposed && !_errorCtrl.isClosed) {
+          _errorCtrl.add(error);
+        }
+      },
+    );
   }
 
   @override
@@ -70,6 +79,8 @@ class LegacyRecitationEngine implements RecitationEngine {
   Stream<bool> get onSearchLoadingChanged => _searchLoadingCtrl.stream;
   @override
   Stream<VoiceSearchResult?> get onSearchResult => _searchResultCtrl.stream;
+  @override
+  Stream<Object> get onEngineError => _errorCtrl.stream;
   @override
   VoiceSearchResult? get currentSearchResult => _currentSearchResult;
 
@@ -168,7 +179,13 @@ class LegacyRecitationEngine implements RecitationEngine {
   }
 
   @override
-  void jumpToWord(int globalWordIndex) {}
+  void jumpToWord(int globalWordIndex) {
+    if (!uiRepository.isLoaded) return;
+    final words = uiRepository.getSurahWords(targetSurah);
+    if (globalWordIndex >= 0 && globalWordIndex < words.length) {
+      setTargetAyah(targetSurah, words[globalWordIndex].ayah);
+    }
+  }
 
   @override
   void resetTracker() {
@@ -273,12 +290,15 @@ class LegacyRecitationEngine implements RecitationEngine {
     final curAyah = ctrl.activeAyah.value;
     if (s == 0 || curAyah == null || curAyah <= 0) return;
 
-    for (final a in {
-      if (_lastEmittedAyah != null) _lastEmittedAyah!,
-      if (curAyah > 1) curAyah - 1,
-      curAyah,
-    }) {
+    final int prev = _lastEmittedAyah ?? curAyah;
+    final int startAyah = (prev <= curAyah && (curAyah - prev) <= 20)
+        ? math.min(prev, math.max(1, curAyah - 1))
+        : math.max(1, curAyah - 1);
+    for (int a = startAyah; a <= curAyah; a++) {
       _emitAyahDiffs(ctrl, s, a);
+    }
+    if (prev > curAyah) {
+      _emitAyahDiffs(ctrl, s, prev);
     }
   }
 
@@ -446,5 +466,6 @@ class LegacyRecitationEngine implements RecitationEngine {
     unawaited(_reanchorCtrl.close());
     unawaited(_searchLoadingCtrl.close());
     unawaited(_searchResultCtrl.close());
+    unawaited(_errorCtrl.close());
   }
 }

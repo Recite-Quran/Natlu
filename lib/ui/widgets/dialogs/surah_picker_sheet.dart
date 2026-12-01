@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
-import '../../../maglis/maglis_controller.dart';
 import 'dialog_base.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -162,6 +161,7 @@ class SurahPickerSheet extends StatefulWidget {
   final void Function(int surah, {int? ayah}) onPick;
   final bool isRecording;
   final bool isVoiceSearching;
+  final bool showLayoutToggle;
   final VoidCallback onToggleRecord;
   final VoidCallback onVoiceSearchToggle;
 
@@ -171,6 +171,7 @@ class SurahPickerSheet extends StatefulWidget {
     required this.onPick,
     required this.isRecording,
     required this.isVoiceSearching,
+    this.showLayoutToggle = true,
     required this.onToggleRecord,
     required this.onVoiceSearchToggle,
   });
@@ -296,7 +297,7 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!MaglisController.instance.inSession) ...[
+          if (widget.showLayoutToggle) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
               child: AppSegmentedPillSelector(

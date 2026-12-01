@@ -10,6 +10,25 @@ class AppSdkRunner {
   final String apiKey;
   final TajweedClientOptions? clientOptions;
 
+  /// Process-wide lifecycle chain serializing native `TajweedClient`/`TajweedModel`
+  /// creation and teardown so rapid fallback/recovery transitions never race on
+  /// the singleton native `Host.client` / `Host.model`.
+  static Future<void> _nativeLifecycleLock = Future<void>.value();
+
+  static Future<T> _withNativeLock<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _nativeLifecycleLock = _nativeLifecycleLock.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        if (!completer.isCompleted) {
+          completer.completeError(e, st);
+        }
+      }
+    });
+    return completer.future;
+  }
+
   TajweedClient? _client;
   TajweedModel? _model;
   TajweedSession? _session;
@@ -32,7 +51,7 @@ class AppSdkRunner {
     this.clientOptions,
   });
 
-  bool get isInitialized => _model != null;
+  bool get isInitialized => _model != null && !_disposed;
   int get currentStreamEpoch => _streamEpoch;
   TajweedClient? get client => _client;
   TajweedSharing? get sharing => _client?.sharing;
@@ -40,22 +59,64 @@ class AppSdkRunner {
   Stream<TranscriptionResult> get transcriptionStream =>
       _transcriptController.stream;
 
-  Future<TajweedClient> _ensureClient() async {
+  Future<TajweedClient> _ensureClientLocked() async {
+    if (_disposed) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+    }
     final existing = _client;
     if (existing != null) return existing;
     final client = await TajweedClient.create(
       apiKey,
       options: clientOptions ?? const TajweedClientOptions(),
     );
+    if (_disposed) {
+      try {
+        await client.close();
+      } catch (_) {}
+      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+    }
     _client = client;
     return client;
   }
 
   Future<bool> isModelCached() async {
     if (_disposed) return false;
-    final client = await _ensureClient();
-    final storage = await client.storage();
-    return storage.models.isNotEmpty;
+    return _withNativeLock(() async {
+      if (_disposed) return false;
+      final client = await _ensureClientLocked();
+      final storage = await client.storage();
+      return storage.models.isNotEmpty;
+    });
+  }
+
+  /// Returns a safe local snapshot of SDK diagnostics without triggering
+  /// model downloads, or `null` if unavailable.
+  Future<TajweedDiagnosis?> diagnose() async {
+    if (_disposed) return null;
+    try {
+      return await _withNativeLock(() async {
+        if (_disposed) return null;
+        final client = await _ensureClientLocked();
+        return await client.diagnose();
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Removes locally cached SDK model files (e.g. after checksum/integrity
+  /// corruption) so the next recovery attempt starts cleanly.
+  Future<void> removeCachedModels() async {
+    if (_disposed) return;
+    try {
+      await _withNativeLock(() async {
+        if (_disposed) return;
+        final client = await _ensureClientLocked();
+        _model = null;
+        _decoder = null;
+        await client.removeModels();
+      });
+    } catch (_) {}
   }
 
   Future<TajweedModel> initialize({
@@ -76,21 +137,31 @@ class AppSdkRunner {
 
   Future<TajweedModel> _doInitialize(
     void Function(int done, int total)? onDownloadProgress,
-  ) async {
-    final client = await _ensureClient();
-    final model = await client.model(onProgress: onDownloadProgress);
-    if (_disposed) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
-    }
-    _model = model;
-    _decoder = TajweedTakeDecoder(vocab: model.tokens);
-    return model;
+  ) {
+    return _withNativeLock(() async {
+      if (_disposed) {
+        throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+      }
+      final ready = _model;
+      if (ready != null) return ready;
+
+      final client = await _ensureClientLocked();
+      final model = await client.model(onProgress: onDownloadProgress);
+      if (_disposed) {
+        try {
+          await model.close();
+        } catch (_) {}
+        throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+      }
+      _model = model;
+      _decoder = TajweedTakeDecoder(vocab: model.tokens);
+      return model;
+    });
   }
 
   void _emitError(Object error, StackTrace stackTrace) {
-    if (!_transcriptController.isClosed) {
-      _transcriptController.addError(error, stackTrace);
-    }
+    if (_disposed || _transcriptController.isClosed) return;
+    _transcriptController.addError(error, stackTrace);
   }
 
   Future<T> _enqueueOp<T>(Future<T> Function() action) {
@@ -146,6 +217,14 @@ class AppSdkRunner {
       (event) {
         if (event is TajweedBackendChanged && event.fromChunk == 0) {
           decoder.resetTake();
+        } else if (event is TajweedEnded &&
+            event.reason == TajweedEndReason.error) {
+          final err = event.error ??
+              const TajweedError(
+                TajweedErrorCode.engineFailed,
+                'TajweedFormer session ended unexpectedly with an error.',
+              );
+          _emitError(err, StackTrace.current);
         }
       },
       onError: _emitError,
@@ -219,21 +298,53 @@ class AppSdkRunner {
     _decoder?.resetTake();
   }
 
-  void destroy() {
+  /// Releases the active session, native model, and native client cleanly.
+  Future<void> destroyAsync({bool closeClient = true}) async {
     if (_disposed) return;
     _disposed = true;
     _streamEpoch++;
-    unawaited(_chunkSub?.cancel());
+
+    final chunkSub = _chunkSub;
     _chunkSub = null;
-    unawaited(_eventSub?.cancel());
+    final eventSub = _eventSub;
     _eventSub = null;
     final session = _session;
     _session = null;
-    if (session != null) {
-      unawaited(session.cancel().catchError((_) {}));
-    }
+    final model = _model;
     _model = null;
     _decoder = null;
-    unawaited(_transcriptController.close());
+    final client = _client;
+    if (closeClient) {
+      _client = null;
+    }
+
+    await chunkSub?.cancel();
+    await eventSub?.cancel();
+    if (session != null) {
+      try {
+        await session.cancel();
+      } catch (_) {}
+    }
+
+    await _withNativeLock(() async {
+      if (model != null) {
+        try {
+          await model.close();
+        } catch (_) {}
+      }
+      if (closeClient && client != null) {
+        try {
+          await client.close();
+        } catch (_) {}
+      }
+    });
+
+    if (!_transcriptController.isClosed) {
+      await _transcriptController.close();
+    }
+  }
+
+  void destroy() {
+    unawaited(destroyAsync());
   }
 }

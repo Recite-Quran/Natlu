@@ -37,14 +37,6 @@ class WordTiming {
     this.text = '',
     this.occurrence = 1,
   });
-
-  /// Relative start timestamp in seconds.
-  double getStartRelative(int ayahStartMs) =>
-      (startMs / 1000.0).clamp(0.0, double.infinity);
-
-  /// Relative end timestamp in seconds.
-  double getEndRelative(int ayahStartMs) =>
-      (endMs / 1000.0).clamp(0.0, double.infinity);
 }
 
 /// Timing model for a single Ayah with frame-accurate word-by-word intervals.
@@ -90,11 +82,6 @@ class AyahTiming {
       }
     }
     return words[result].wordIndex;
-  }
-
-  /// Backward-compatible lookup by seconds.
-  int? getWordIndexAt(double positionSeconds) {
-    return getWordIndexAtMs((positionSeconds * 1000).round());
   }
 }
 

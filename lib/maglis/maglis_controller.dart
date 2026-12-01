@@ -4,9 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' show QuranCoordinate, ReciterError;
 import '../core/app_state.dart';
+import '../core/highlighting_controller.dart';
 import 'maglis_core.dart';
 import 'maglis_network.dart';
-import '../mushaf/mushaf_provider.dart';
 
 class MaglisController extends ChangeNotifier {
   MaglisController._() {
@@ -19,17 +19,46 @@ class MaglisController extends ChangeNotifier {
   Future<void> Function()? onBeforeSessionDisposed;
   VoidCallback? onSessionEnded;
   Map<String, int> Function()? onGetSnapshotCumulativeMap;
-  void Function({
+  void Function(HighlightPacket packet)? onRemoteRecitationProgress;
+
+  void _emitHighlightPacket({
     required int surah,
     required int ayah,
     int? activeWord,
-    List<int> greenWords,
-    List<int> yellowWords,
-    List<int> redWords,
+    List<int> greenWords = const [],
+    List<int> yellowWords = const [],
+    List<int> redWords = const [],
     Map<int, List<ReciterError>>? errors,
     Map<String, int>? cumulative,
-    bool isReciting,
-  })? onRemoteRecitationProgress;
+    bool isReciting = true,
+  }) {
+    final cb = onRemoteRecitationProgress;
+    if (cb == null) return;
+    cb(
+      HighlightPacket(
+        source: HighlightSource.maglis,
+        surah: surah,
+        ayah: ayah,
+        leadWord: activeWord,
+        clearLeadWord: activeWord == null,
+        words: [
+          for (final w in greenWords)
+            HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.green),
+          for (final w in redWords)
+            HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.red),
+          for (final w in yellowWords)
+            HighlightWordUpdate(
+              wordIndex: w,
+              verdict: HighlightVerdict.yellow,
+              errors: errors?[w],
+            ),
+        ],
+        cumulative: cumulative,
+        isActive: isReciting,
+        updateCoordinate: true,
+      ),
+    );
+  }
 
   MaglisActiveSession? _session;
   String _fallbackPeerId = MaglisCrypto.randomHex32().substring(0, 10);
@@ -48,12 +77,8 @@ class MaglisController extends ChangeNotifier {
   static int wordKey(int surah, int ayah, int word0) =>
       QuranCoordinate.packWordKey(surah, ayah, word0);
 
-  /// Ultra-compact structured error map for minimum bandwidth over WebRTC.
-  static Map<String, dynamic> compactErrorMap(ReciterError e) =>
-      MaglisPacket.compactErrorMap(e);
-
-  /// Clears broadcast state when local floor claim begins.
-  void clearHighlightsFrom(int startSurah, int startAyah) {
+  /// Clears broadcast dedup state when floor ownership resets.
+  void resetBroadcastCursor() {
     final s = _session;
     if (s == null) return;
     s.lastBroadcastPage = null;
@@ -118,9 +143,6 @@ class MaglisController extends ChangeNotifier {
   int get remoteSurah => _session?.remoteSurah ?? 1;
   int get remoteAyah => _session?.remoteAyah ?? 1;
   int? get remoteWord => _session?.remoteWord;
-  List<int> get remoteGreenWords => _session?.remoteGreenWords ?? const [];
-  List<int> get remoteYellowWords => _session?.remoteYellowWords ?? const [];
-  List<int> get remoteRedWords => _session?.remoteRedWords ?? const [];
   Map<String, RTCIceConnectionState> get peers =>
       _session != null ? Map.unmodifiable(_session!.peers) : const {};
 
@@ -206,12 +228,7 @@ class MaglisController extends ChangeNotifier {
       await net.start();
 
       // Only enter session UI once room connection is verified!
-      final mappedPage = MushafProvider.instance.getPageForAyah(
-            AppState.instance.lastSurah,
-            AppState.instance.lastAyah,
-          ) ??
-          page;
-      AppState.instance.enterMaglisSession(mappedPage);
+      AppState.instance.enterMaglisSession(page);
 
       _notifySessionChanged();
       notifyListeners();
@@ -272,7 +289,7 @@ class MaglisController extends ChangeNotifier {
             }
           });
           if (priorOnly.isNotEmpty) {
-            onRemoteRecitationProgress?.call(
+            _emitHighlightPacket(
               surah: s.remoteSurah,
               ayah: s.remoteAyah,
               cumulative: priorOnly,
@@ -374,7 +391,7 @@ class MaglisController extends ChangeNotifier {
         pkt.senderId != s.activeReciterId &&
         pkt.activeReciterId != s.activeReciterId) {
       if (pkt.cumulative != null && pkt.cumulative!.isNotEmpty) {
-        onRemoteRecitationProgress?.call(
+        _emitHighlightPacket(
           surah: s.remoteSurah,
           ayah: s.remoteAyah,
           cumulative: pkt.cumulative,
@@ -402,8 +419,9 @@ class MaglisController extends ChangeNotifier {
           w0 = int.tryParse(k);
         }
         if (w0 != null) {
+          final speed = AppState.instance.trackerConfig.recitationSpeed;
           parsedWordErrors![w0] = list
-              .map((m) => MaglisPacket.decodeError(m as Map))
+              .map((m) => MaglisPacket.decodeError(m as Map, speed: speed))
               .toList();
         }
       });
@@ -468,13 +486,13 @@ class MaglisController extends ChangeNotifier {
         if (pkt.senderId != s.localPeerId) {
           onRemoteFloorClaimed?.call(pkt.surah, pkt.ayah);
         }
-        clearHighlightsFrom(pkt.surah, pkt.ayah);
+        resetBroadcastCursor();
 
         _notifySessionChanged();
         notifyListeners();
         onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
         if (pkt.senderId != s.localPeerId) {
-          onRemoteRecitationProgress?.call(
+          _emitHighlightPacket(
             surah: pkt.surah,
             ayah: pkt.ayah,
             activeWord: remoteWord,
@@ -498,7 +516,7 @@ class MaglisController extends ChangeNotifier {
           s.net.updateActiveFloor(null);
           _notifySessionChanged();
           notifyListeners();
-          onRemoteRecitationProgress?.call(
+          _emitHighlightPacket(
             surah: s.remoteSurah,
             ayah: s.remoteAyah,
             activeWord: null,
@@ -549,7 +567,7 @@ class MaglisController extends ChangeNotifier {
           onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
         }
         if (pkt.senderId != s.localPeerId) {
-          onRemoteRecitationProgress?.call(
+          _emitHighlightPacket(
             surah: pkt.surah,
             ayah: pkt.ayah,
             activeWord: pkt.activeWord,
@@ -578,7 +596,7 @@ class MaglisController extends ChangeNotifier {
           notifyListeners();
           onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
           if (pkt.activeReciterId != s.localPeerId) {
-            onRemoteRecitationProgress?.call(
+            _emitHighlightPacket(
               surah: pkt.surah,
               ayah: pkt.ayah,
               activeWord: pkt.activeWord,
@@ -595,7 +613,7 @@ class MaglisController extends ChangeNotifier {
           if (cumulativeChanged) {
             notifyListeners();
             if (pkt.cumulative != null && pkt.cumulative!.isNotEmpty) {
-              onRemoteRecitationProgress?.call(
+              _emitHighlightPacket(
                 surah: s.remoteSurah,
                 ayah: s.remoteAyah,
                 cumulative: pkt.cumulative,
@@ -639,7 +657,7 @@ class MaglisController extends ChangeNotifier {
 
     // Clear broadcast state from [surah, ayah] onwards so stale highlights
     // from a previous reciter are never re-broadcast by recitationSyncTimer.
-    clearHighlightsFrom(surah, ayah);
+    resetBroadcastCursor();
     s.lastBroadcastPage = null;
     s.lastBroadcastSurah = null;
     s.lastBroadcastAyah = null;
@@ -897,7 +915,7 @@ class MaglisController extends ChangeNotifier {
 
     _session = null;
     onSessionEnded?.call();
-    onRemoteRecitationProgress?.call(
+    _emitHighlightPacket(
       surah: 1,
       ayah: 1,
       isReciting: false,

@@ -169,7 +169,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   @override
   void dispose() {
-    AppState.instance.stopVerseAudio();
+    QuranAudioService.instance.stop();
     if (!PlatformCapabilities.isWeb) {
       WidgetsBinding.instance.removeObserver(this);
     }
@@ -258,8 +258,8 @@ class _TrackingScreenState extends State<TrackingScreen>
       final int currentAyah =
           widget.controller.activeAyah.value ?? AppState.instance.lastAyah;
       final mappedPage =
-          MushafView.getPageForAyah(currentSurah, currentAyah) ??
-              MushafView.getPageForAyah(currentSurah, 1);
+          MushafProvider.instance.getPageForAyah(currentSurah, currentAyah) ??
+              MushafProvider.instance.getPageForAyah(currentSurah, 1);
       if (mappedPage != null) {
         AppState.instance.saveMushafPage(mappedPage);
       }
@@ -291,18 +291,18 @@ class _TrackingScreenState extends State<TrackingScreen>
       final activeAyah = widget.controller.activeAyah.value;
       final activeSurah = widget.controller.targetSurah;
       if (activeAyah != null &&
-          MushafView.isAyahOnPage(
+          MushafProvider.instance.isAyahOnPage(
             pageNumber: page,
             surah: activeSurah,
             ayah: activeAyah,
           )) {
         return activeSurah;
       }
-      final dominant = MushafView.getDominantSurahOnPage(page);
+      final dominant = MushafProvider.instance.getDominantSurahOnPage(page);
       if (dominant != null) {
         return dominant;
       }
-      final first = MushafView.getFirstAyahOnPage(page);
+      final first = MushafProvider.instance.getFirstAyahOnPage(page);
       if (first != null) {
         return first.$1;
       }
@@ -316,6 +316,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       current: _effectiveSurah,
       isRecording: widget.isRecording,
       isVoiceSearching: widget.isVoiceSearching,
+      showLayoutToggle: !MaglisController.instance.inSession,
       onToggleRecord: widget.onToggleRecord,
       onVoiceSearchToggle: widget.onVoiceSearchToggle,
       onPick: (n, {ayah}) async {
@@ -335,12 +336,7 @@ class _TrackingScreenState extends State<TrackingScreen>
             clearTargetSurah: false,
           );
           widget.controller.setManualAyah(n, targetAyah);
-          AppState.instance.saveLastPosition(n, targetAyah);
-          final mappedPage =
-              MushafView.getPageForAyah(n, targetAyah);
-          if (mappedPage != null) {
-            AppState.instance.saveMushafPage(mappedPage);
-          }
+          MushafProvider.instance.syncPositionAndPage(n, targetAyah);
           unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
           unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
 

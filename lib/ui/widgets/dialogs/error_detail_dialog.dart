@@ -139,19 +139,14 @@ class ErrorDetailDialog extends StatelessWidget {
   // Word Audio Player Button (Theme Emerald Styling)
   // ──────────────────────────────────────────────────────────────────────────
   Widget _buildWordAudioPlayerButton(ThemeColors c, bool isAr, bool isDark) {
-    final app = AppState.instance;
+    final audio = QuranAudioService.instance;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        app.isAudioPlaying,
-        app.activeAudioSurah,
-        app.activeAudioAyah,
-        app.activeAudioWordIndex,
-      ]),
+      listenable: audio.progressListenable,
       builder: (context, _) {
-        final bool isPlaying = app.isAudioPlaying.value &&
-            app.activeAudioSurah.value == surah &&
-            app.activeAudioAyah.value == ayah &&
-            app.activeAudioWordIndex.value == wordIndex;
+        final bool isPlaying = audio.isPlaying &&
+            audio.activeSurah == surah &&
+            audio.activeAyah == ayah &&
+            audio.activeWordIndex == wordIndex;
 
         return Material(
           color: Colors.transparent,

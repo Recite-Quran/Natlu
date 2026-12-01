@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:record/record.dart';
-import '../maglis/maglis_controller.dart';
-import '../maglis/maglis_core.dart';
 
 /// AppAudioProcessor
 ///
@@ -12,6 +10,10 @@ import '../maglis/maglis_core.dart';
 ///   [AudioManagerMode.modeInCommunication] without hardware AEC ([echoCancel: false])
 ///   to prevent buffer starvation while avoiding ducking.
 class AppAudioProcessor {
+  AppAudioProcessor({this.onAfterStop});
+
+  final void Function()? onAfterStop;
+
   static const int recordSampleRate = 16000;
   static const int numChannels = 1;
   static const int bytesPerSample = 2; // 16-bit PCM
@@ -68,6 +70,7 @@ class AppAudioProcessor {
 
   Future<void> start({
     required void Function(Int16List chunk, bool isFinal) onChunk,
+    bool inMaglisSession = false,
   }) async {
     while (_activeOp != null) {
       await _activeOp;
@@ -78,13 +81,12 @@ class AppAudioProcessor {
     try {
       await _stopInternal();
 
-      final bool inMaglis = MaglisController.instance.inSession;
       final recorder = AudioRecorder();
       _recorder = recorder;
       _carryByte = null;
 
       final recordStream = await recorder.startStream(
-        inMaglis ? _maglisRecordConfig : _soloRecordConfig,
+        inMaglisSession ? _maglisRecordConfig : _soloRecordConfig,
       );
 
       _subscription = recordStream.listen(
@@ -164,12 +166,7 @@ class AppAudioProcessor {
       _carryByte = null;
     }
 
-    // If still in active Maglis session (and not tearing down), preserve WebRTC call speakerphone
-    if (MaglisController.instance.inSession &&
-        !MaglisController.instance.isLeaving) {
-      MaglisPlatform.setSpeaker(true);
-      unawaited(MaglisPlatform.startBackgroundCallService());
-    }
+    onAfterStop?.call();
   }
 
   Future<void> dispose() async {

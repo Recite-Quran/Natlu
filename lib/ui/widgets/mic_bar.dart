@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/platform_utils.dart';
 import '../../core/app_state.dart';
-import '../../maglis/maglis_core.dart';
 
 enum MicBarMode { recording, maglis, normal }
 
@@ -602,10 +601,11 @@ class BottomActionBar extends StatelessWidget {
     required bool isNarrow,
   }) {
     final String rawCode = maglisRoomCode ?? '';
-    final String displayCode = formatMaglisCode(rawCode, isArabic: isAr);
+    final String displayCode =
+        QuranTypography.formatDigits(rawCode, isArabic: isAr);
     final int count = maglisPeerCount > 0 ? maglisPeerCount : 1;
     final String countDisplay =
-        formatMaglisCode(count.toString(), isArabic: isAr);
+        QuranTypography.formatDigits(count.toString(), isArabic: isAr);
     final Color fgColor = _btnFg(isDark);
 
     return Tooltip(
@@ -620,7 +620,7 @@ class BottomActionBar extends StatelessWidget {
               AppBannerInfo(
                 id: 'maglis_code_copied',
                 messageAr:
-                    'تم نسخ رمز المجلس: \u202A${formatMaglisCode(rawCode, isArabic: true)}\u202C',
+                    'تم نسخ رمز المجلس: \u202A${QuranTypography.formatDigits(rawCode, isArabic: true)}\u202C',
                 messageEn: 'Maglis code copied: $rawCode',
                 icon: Icons.copy_rounded,
                 customDuration: const Duration(seconds: 2),

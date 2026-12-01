@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import '../core/app_state.dart';
-import '../core/highlighting_controller.dart';
 import 'quran_audio_handler.dart';
 import 'quran_timing_service.dart';
 
@@ -30,6 +29,7 @@ class QuranAudioService {
       required bool isBuffering,
       bool? isPaused,
     }) {
+      _progressRevision.value++;
       onAudioProgress?.call(
         surah: surah,
         ayah: ayah,
@@ -47,6 +47,8 @@ class QuranAudioService {
   static final QuranAudioService instance = QuranAudioService._();
 
   final VerseAudioPlayer _player = VerseAudioPlayer();
+  final ValueNotifier<int> _progressRevision = ValueNotifier<int>(0);
+  ValueListenable<int> get progressListenable => _progressRevision;
 
   final ValueNotifier<bool> isPlayingNotifier = ValueNotifier<bool>(false);
   AudioProgressCallback? onAudioProgress;
@@ -137,27 +139,24 @@ class QuranAudioService {
   Future<void> toggleAyah({
     required int surah,
     required int ayah,
-    required HighlightingController controller,
     bool continuous = true,
     VoidCallback? onTap,
   }) async {
     onTap?.call();
 
     final bool isThisAyahActive =
-        ((controller.isAudioPlaying || controller.isAudioBuffering) &&
-            controller.audioSurah == surah &&
-            controller.audioAyah == ayah) ||
-        ((isPlaying || isBuffering) &&
-            activeSurah == surah &&
-            activeAyah == ayah);
+        (isPlaying || isBuffering) &&
+        activeSurah == surah &&
+        activeAyah == ayah;
 
     if (isThisAyahActive) {
       // STOP button pressed: stop playback completely
       await stop();
-      controller.clearAudio();
     } else {
-      // PLAY button pressed: play the requested Ayah directly
-      controller.clearAudio();
+      // PLAY button pressed: stop any prior ayah then play the requested one
+      if (isPlaying || isBuffering) {
+        await stop();
+      }
       await play(
         surah: surah,
         ayah: ayah,

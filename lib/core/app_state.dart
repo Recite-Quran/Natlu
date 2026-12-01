@@ -20,7 +20,6 @@ import 'package:quran_tarteel/quran_tarteel.dart'
         TajweedErrorCode,
         TrackerConfig;
 import 'package:shared_preferences/shared_preferences.dart';
-import '../audio/quran_audio_service.dart';
 
 // Supported UI languages.
 enum AppLanguage { ar, en }
@@ -537,45 +536,6 @@ class AppState extends ChangeNotifier {
         enableAutoReanchor: true,
         tajweed: _tajweedConfig,
       );
-
-  // ── Verse Audio Playback (Backward-compatible reactive bridge to QuranAudioService) ──
-  final ValueNotifier<int?> activeAudioAyah = ValueNotifier<int?>(null);
-  final ValueNotifier<int?> activeAudioSurah = ValueNotifier<int?>(null);
-  final ValueNotifier<bool> isAudioPlaying = ValueNotifier<bool>(false);
-  final ValueNotifier<bool> isAudioBuffering = ValueNotifier<bool>(false);
-  final ValueNotifier<int?> activeAudioWordIndex = ValueNotifier<int?>(null);
-  final ValueNotifier<bool> isContinuousPlayback = ValueNotifier<bool>(true);
-
-  void toggleVerseAudio({
-    required int surah,
-    required int ayah,
-    bool continuous = true,
-  }) {
-    QuranAudioService.instance.play(
-      surah: surah,
-      ayah: ayah,
-      continuous: continuous,
-    );
-  }
-
-  void stopVerseAudio() {
-    isAudioBuffering.value = false;
-    QuranAudioService.instance.stop();
-  }
-
-  void updateAudioState({
-    int? surah,
-    int? ayah,
-    int? wordIndex,
-    required bool isPlaying,
-    required bool isBuffering,
-  }) {
-    activeAudioSurah.value = surah;
-    activeAudioAyah.value = ayah;
-    activeAudioWordIndex.value = wordIndex;
-    isAudioPlaying.value = isPlaying;
-    isAudioBuffering.value = isBuffering;
-  }
 
   /// Currently active modern banner (replaces old SnackBars and unifies feedback).
   AppBannerInfo? currentBanner;
@@ -1157,21 +1117,12 @@ class QuranHighlightPalette {
     if (state == 3) return redBand;
     return Colors.transparent;
   }
-}
 
-/// Contiguous word highlight span model.
-class WordHighlightSpan {
-  final int state;
-  final int startWord;
-  final int endWord;
-  final bool isLead;
-
-  const WordHighlightSpan({
-    required this.state,
-    required this.startWord,
-    required this.endWord,
-    this.isLead = false,
-  });
+  /// Resolves the foreground ink color for an evaluated word highlight status
+  /// (1: green, 2: warning/yellow, 3: red). Returns null for unevaluated words.
+  static Color? inkForStatus(int? status, ThemeColors colors) => status == 1
+      ? colors.green
+      : (status == 2 ? colors.warning : (status == 3 ? colors.red : null));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1298,26 +1249,35 @@ abstract final class QuranMetadata {
 /// Dedicated high-performance typography formatter for Eastern Arabic numbers and Quran text.
 abstract final class QuranTypography {
   static const String quranWordsFont = 'HafsSmart';
-  static const String Quranwordsfont = quranWordsFont;
-  static const String quranFontFamily = quranWordsFont;
   static const String uiFontFamily = 'cairo';
+  static const List<String> _easternDigits = [
+    '٠',
+    '١',
+    '٢',
+    '٣',
+    '٤',
+    '٥',
+    '٦',
+    '٧',
+    '٨',
+    '٩',
+  ];
 
-  static final List<String> _arabicDigitsCache = List<String>.generate(650, (i) {
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return i.toString().split('').map((e) => digits[int.parse(e)]).join('');
-  });
+  static final List<String> _arabicDigitsCache = List<String>.generate(
+    650,
+    (i) => i.toString().split('').map((e) => _easternDigits[int.parse(e)]).join(''),
+  );
 
   static String toArabicDigits(Object value) {
     if (value is int && value >= 0 && value < _arabicDigitsCache.length) {
       return _arabicDigitsCache[value];
     }
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
     final s = value.toString();
     final buffer = StringBuffer();
     for (int i = 0; i < s.length; i++) {
       final code = s.codeUnitAt(i);
       if (code >= 48 && code <= 57) {
-        buffer.write(digits[code - 48]);
+        buffer.write(_easternDigits[code - 48]);
       } else {
         buffer.writeCharCode(code);
       }
@@ -1326,10 +1286,9 @@ abstract final class QuranTypography {
   }
 
   static String toWesternDigits(String input) {
-    const eastern = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
     String result = input;
     for (int i = 0; i < 10; i++) {
-      result = result.replaceAll(eastern[i], i.toString());
+      result = result.replaceAll(_easternDigits[i], '$i');
     }
     return result;
   }
@@ -1337,14 +1296,6 @@ abstract final class QuranTypography {
   static String formatDigits(String input, {required bool isArabic}) {
     if (input.isEmpty) return input;
     final normalized = toWesternDigits(input);
-    if (!isArabic) return normalized;
-    const digits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return normalized
-        .split('')
-        .map((char) {
-          final n = int.tryParse(char);
-          return n != null ? digits[n] : char;
-        })
-        .join('');
+    return isArabic ? toArabicDigits(normalized) : normalized;
   }
 }

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
     show AyahSearchMatch, VoiceSearchResult;
 import '../../../core/app_state.dart';
-import '../../../mushaf/mushaf_provider.dart';
 import '../../../verse_list/verse_span_builder.dart';
 import 'dialog_base.dart';
 
@@ -687,14 +686,10 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     required ThemeColors c,
     required bool isAr,
   }) {
-    final surahMeta = MushafProvider.instance.atlas.surah(match.surah);
-    final surahTitle = isAr
-        ? (surahMeta?.arabic ?? '${match.surah}')
-        : (surahMeta?.latin.isNotEmpty == true
-            ? surahMeta!.latin
-            : (QuranMetadata.getSurahNameEnglish(match.surah).isNotEmpty
-                ? QuranMetadata.getSurahNameEnglish(match.surah)
-                : '${match.surah}'));
+    final rawTitle = isAr
+        ? QuranMetadata.getSurahNameArabic(match.surah)
+        : QuranMetadata.getSurahNameEnglish(match.surah);
+    final surahTitle = rawTitle.isNotEmpty ? rawTitle : '${match.surah}';
 
     return Material(
       color: Colors.transparent,

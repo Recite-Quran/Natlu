@@ -147,8 +147,12 @@ class MaglisPacket {
     return map;
   }
 
-  /// Deserializes a [rq.ReciterError] from the compact wire payload.
-  static rq.ReciterError decodeError(Map<dynamic, dynamic> raw) {
+  /// Deserializes a [rq.ReciterError] from the compact wire payload and
+  /// hydrates duration status for [speed] when timing bounds are present.
+  static rq.ReciterError decodeError(
+    Map<dynamic, dynamic> raw, {
+    rq.RecitationSpeed speed = rq.RecitationSpeed.normal,
+  }) {
     final int tIdx = (raw['errorType'] ?? raw['t'] ?? 0) as int;
     final int sIdx = (raw['speechErrorType'] ?? raw['s'] ?? 2) as int;
     final int? dIdx = (raw['durationStatus'] ?? raw['d']) as int?;
@@ -165,21 +169,28 @@ class MaglisPacket {
         ? rq.TajweedRuleFactory.instantiateFromId(
             ruleId,
             goldenLen ?? 2,
-            rq.RecitationSpeed.normal,
+            speed,
             ghunnaExpected ?? 0,
             qalqalahLevel ?? 0,
           )
         : null;
 
+    final rq.ErrorCategory category = rq.ErrorCategory
+        .values[tIdx.clamp(0, rq.ErrorCategory.values.length - 1)];
+    final rq.TajweedDurationStatus? durationStatus = dIdx != null
+        ? rq.TajweedDurationStatus
+            .values[dIdx.clamp(0, rq.TajweedDurationStatus.values.length - 1)]
+        : (category == rq.ErrorCategory.tajweed &&
+                  expectedRule != null &&
+                  actualDuration != null
+              ? expectedRule.checkDurationStatus(actualDuration, speed)
+              : null);
+
     return rq.ReciterError(
-      errorType: rq.ErrorCategory
-          .values[tIdx.clamp(0, rq.ErrorCategory.values.length - 1)],
+      errorType: category,
       speechErrorType: rq.SpeechErrorType
           .values[sIdx.clamp(0, rq.SpeechErrorType.values.length - 1)],
-      durationStatus: dIdx != null
-          ? rq.TajweedDurationStatus
-              .values[dIdx.clamp(0, rq.TajweedDurationStatus.values.length - 1)]
-          : null,
+      durationStatus: durationStatus,
       expectedPh: expectedPh,
       predictedPh: predictedPh,
       expectedRule: expectedRule,

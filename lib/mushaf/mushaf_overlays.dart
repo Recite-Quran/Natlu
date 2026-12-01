@@ -349,9 +349,7 @@ class MushafOverlays {
             controller.getWordStatus(w.ayah, w.word - 1, surah: w.surah);
 
         // ONLY word text is colored when FALSE / RIGHT (evaluated words):
-        final Color? color = status == 1
-            ? c.green
-            : (status == 2 ? c.warning : (status == 3 ? c.red : null));
+        final Color? color = QuranHighlightPalette.inkForStatus(status, c);
 
         if (color == null) continue;
 

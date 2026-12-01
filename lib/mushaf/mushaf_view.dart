@@ -34,44 +34,6 @@ class MushafView extends StatefulWidget {
     this.showBottomPageNumber = true,
   });
 
-  static bool get isSyncingSurah => MushafProvider.instance.isSyncingSurah;
-  static set isSyncingSurah(bool v) =>
-      MushafProvider.instance.isSyncingSurah = v;
-
-  static void preloadData() => MushafProvider.instance.preloadData();
-
-  static (int surah, int ayah)? getFirstAyahOnPage(int pageNumber) =>
-      MushafProvider.instance.getFirstAyahOnPage(pageNumber);
-
-  static int? getDominantSurahOnPage(int pageNumber) =>
-      MushafProvider.instance.getDominantSurahOnPage(pageNumber);
-
-  static int? getPageForAyah(int surah, int ayah) =>
-      MushafProvider.instance.getPageForAyah(surah, ayah);
-
-  static bool isAyahOnPage({
-    required int pageNumber,
-    required int surah,
-    required int ayah,
-  }) =>
-      MushafProvider.instance.isAyahOnPage(
-        pageNumber: pageNumber,
-        surah: surah,
-        ayah: ayah,
-      );
-
-  static MushafWordRef? getLastWordOnPage(int pageNumber) =>
-      MushafProvider.instance.getLastWordOnPage(pageNumber);
-
-  static Future<void> ensureActiveAyahOnCurrentPage({
-    required HighlightingController controller,
-    int? pageNumber,
-  }) =>
-      MushafProvider.instance.ensureActiveAyahOnCurrentPage(
-        controller: controller,
-        pageNumber: pageNumber,
-      );
-
   @override
   State<MushafView> createState() => _MushafViewState();
 }
@@ -250,19 +212,25 @@ class _MushafViewState extends State<MushafView>
       final active = widget.controller.activeAyah.value;
       final int targetSurah = widget.controller.recitationCoordinate.$1;
       if (active == null ||
-          !MushafView.isAyahOnPage(
+          !MushafProvider.instance.isAyahOnPage(
             pageNumber: _currentPage,
             surah: targetSurah,
             ayah: active,
           )) {
-        MushafView.ensureActiveAyahOnCurrentPage(
-          controller: widget.controller,
-          pageNumber: _currentPage,
-        ).then((_) {
-          if (mounted) {
-            _syncVisuals();
+        final provider = MushafProvider.instance;
+        final first = provider.getFirstAyahOnPage(_currentPage);
+        if (first != null) {
+          provider.isSyncingSurah = true;
+          try {
+            widget.controller.setManualAyah(first.$1, first.$2);
+            AppState.instance.saveLastPosition(first.$1, first.$2);
+          } finally {
+            provider.isSyncingSurah = false;
           }
-        });
+        }
+        if (mounted) {
+          _syncVisuals();
+        }
       } else {
         _syncVisuals();
       }

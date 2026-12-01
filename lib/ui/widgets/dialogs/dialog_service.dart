@@ -189,6 +189,7 @@ abstract final class DialogService {
     required int current,
     required bool isRecording,
     required bool isVoiceSearching,
+    bool showLayoutToggle = true,
     required VoidCallback onToggleRecord,
     required VoidCallback onVoiceSearchToggle,
     required void Function(int surah, {int? ayah}) onPick,
@@ -204,6 +205,7 @@ abstract final class DialogService {
         current: current,
         isRecording: isRecording,
         isVoiceSearching: isVoiceSearching,
+        showLayoutToggle: showLayoutToggle,
         onToggleRecord: onToggleRecord,
         onVoiceSearchToggle: onVoiceSearchToggle,
         onPick: onPick,
@@ -322,7 +324,6 @@ abstract final class QuranInteractionService {
       await QuranAudioService.instance.toggleAyah(
         surah: surah,
         ayah: ayah,
-        controller: controller,
         continuous: !isRecording && !controller.isRemoteReciting,
         onTap: onTap,
       );

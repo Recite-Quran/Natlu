@@ -433,11 +433,7 @@ class VerseListViewState extends State<VerseListView>
     }
 
     widget.controller.setTargetSurah(newSurah);
-    AppState.instance.saveLastPosition(newSurah, 1);
-    final mappedPage = MushafProvider.instance.getPageForAyah(newSurah, 1);
-    if (mappedPage != null) {
-      AppState.instance.saveMushafPage(mappedPage);
-    }
+    MushafProvider.instance.syncPositionAndPage(newSurah, 1);
     unawaited(QuranTimingService.instance.ensureSurahLoaded(newSurah));
     if (!kIsWeb) {
       unawaited(QuranAudioService.ensureAyahDownloaded(newSurah, 1));
