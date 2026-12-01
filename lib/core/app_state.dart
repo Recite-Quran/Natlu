@@ -206,6 +206,17 @@ class AppState extends ChangeNotifier {
     ));
   }
 
+  void showMicErrorBanner() {
+    showBanner(const AppBannerInfo(
+      id: 'mic_capture_error',
+      messageAr: 'تعذر تشغيل الميكروفون • تحقق من الأذونات أو التطبيقات الأخرى',
+      messageEn: 'Microphone failed to start • Check permissions or other audio apps',
+      icon: Icons.mic_off_rounded,
+      isWarning: true,
+      customDuration: Duration(milliseconds: 3600),
+    ));
+  }
+
   void startModelDownload() {
     modelDownloadNotifier.value = const ModelDownloadProgress(
       isDownloading: true,

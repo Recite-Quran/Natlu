@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -86,6 +87,7 @@ class EngineHealthStore extends ChangeNotifier {
   static const String _kPrefix = 'sdk_health_v1_';
   static const String _kCategory = '${_kPrefix}category';
   static const String _kErrorCode = '${_kPrefix}error_code';
+  static const String _kCauseErrorCode = '${_kPrefix}cause_error_code';
   static const String _kNeeds = '${_kPrefix}needs';
   static const String _kFailures = '${_kPrefix}failures';
   static const String _kLastFailureMs = '${_kPrefix}last_failure_ms';
@@ -101,6 +103,7 @@ class EngineHealthStore extends ChangeNotifier {
 
   SdkFailureCategory? _category;
   String? _lastErrorCode;
+  String? _lastCauseErrorCode;
   String? _lastNeeds;
   int _consecutiveFailures = 0;
   DateTime? _lastFailureAt;
@@ -119,12 +122,19 @@ class EngineHealthStore extends ChangeNotifier {
   bool get isLoaded => _loaded;
   SdkFailureCategory? get lastFailureCategory => _category;
   String? get lastErrorCode => _lastErrorCode;
+  String? get lastCauseErrorCode => _lastCauseErrorCode;
   String? get lastNeeds => _lastNeeds;
   int get consecutiveFailures => _consecutiveFailures;
   DateTime? get lastFailureAt => _lastFailureAt;
   DateTime? get retryAt => _retryAt;
   bool get needsModelPurge => _needsModelPurge;
   int get deferCount => _deferCount;
+
+  /// Whether the last connectivity failure occurred specifically while
+  /// trying to download an uncached model (`cause.needs == 'model'`).
+  bool get isWaitingForModelDownload =>
+      _category == SdkFailureCategory.needsConnectivity &&
+      _lastNeeds == TajweedErrorCause.needsModel;
 
   /// Whether the user has repeatedly deferred the Primary model download and
   /// should not be prompted again across sessions until [_deferUntil] passes.
@@ -191,6 +201,7 @@ class EngineHealthStore extends ChangeNotifier {
         .where((c) => c.name == catName)
         .firstOrNull;
     _lastErrorCode = store.getString(_kErrorCode);
+    _lastCauseErrorCode = store.getString(_kCauseErrorCode);
     _lastNeeds = store.getString(_kNeeds);
     _consecutiveFailures = store.getInt(_kFailures) ?? 0;
     final lastMs = store.getInt(_kLastFailureMs);
@@ -265,6 +276,10 @@ class EngineHealthStore extends ChangeNotifier {
       };
     }
 
+    if (error is TimeoutException) {
+      return SdkFailureCategory.serverOrDownloadUnavailable;
+    }
+
     return SdkFailureCategory.runtimeCrash;
   }
 
@@ -293,8 +308,11 @@ class EngineHealthStore extends ChangeNotifier {
     }
 
     final now = _clock();
+    final causeErrorCode = error is TajweedError ? error.cause?.errorCode : null;
     _consecutiveFailures =
-        (_category == category) ? _consecutiveFailures + 1 : 1;
+        (_category == category && _lastCauseErrorCode == causeErrorCode)
+            ? _consecutiveFailures + 1
+            : 1;
     _category = category;
     _lastFailureAt = now;
     _lastErrorCode = error is TajweedError
@@ -302,6 +320,7 @@ class EngineHealthStore extends ChangeNotifier {
         : (error is QuranTarteelException
             ? error.code.name
             : error.runtimeType.toString());
+    _lastCauseErrorCode = causeErrorCode;
     _lastNeeds = error is TajweedError ? error.cause?.needs : null;
     if (category == SdkFailureCategory.corruptLocalModel) {
       _needsModelPurge = true;
@@ -310,6 +329,7 @@ class EngineHealthStore extends ChangeNotifier {
     final cooldown = _computeCooldown(
       category: category,
       errorCode: _lastErrorCode,
+      causeErrorCode: _lastCauseErrorCode,
       failureCount: _consecutiveFailures,
     );
     _retryAt = now.add(cooldown);
@@ -369,6 +389,7 @@ class EngineHealthStore extends ChangeNotifier {
   Duration _computeCooldown({
     required SdkFailureCategory category,
     required String? errorCode,
+    required String? causeErrorCode,
     required int failureCount,
   }) {
     final step = math.max(0, failureCount - 1);
@@ -385,12 +406,11 @@ class EngineHealthStore extends ChangeNotifier {
           2 => const Duration(hours: 6),
           _ => const Duration(hours: 24),
         },
-      SdkFailureCategory.keyOrDeviceRejected => switch (step) {
-          0 => const Duration(hours: 1),
-          1 => const Duration(hours: 6),
-          2 => const Duration(hours: 24),
-          _ => const Duration(days: 7),
-        },
+      SdkFailureCategory.keyOrDeviceRejected => _computeRejectionCooldown(
+          errorCode: errorCode,
+          causeErrorCode: causeErrorCode,
+          step: step,
+        ),
       SdkFailureCategory.environmentOrVersionBlocked =>
         errorCode == TajweedErrorCode.runtimeUnsupported
             ? const Duration(days: 7)
@@ -416,6 +436,36 @@ class EngineHealthStore extends ChangeNotifier {
     };
   }
 
+  static Duration _computeRejectionCooldown({
+    required String? errorCode,
+    required String? causeErrorCode,
+    required int step,
+  }) {
+    // Device integrity rejections (root, unlocked bootloader, custom ROM, prod
+    // key on emulator) rarely change on their own -> long cooldown immediately.
+    if (causeErrorCode == 'lease_integrity_failed' ||
+        causeErrorCode == 'model_attestation_required') {
+      return step == 0 ? const Duration(hours: 24) : const Duration(days: 7);
+    }
+    // Portal key or app block might be re-enabled by the developer / Quran Lab.
+    if (errorCode == TajweedErrorCode.invalidKey ||
+        causeErrorCode == 'key_revoked' ||
+        causeErrorCode == 'app_blocked') {
+      return switch (step) {
+        0 => const Duration(minutes: 15),
+        1 => const Duration(hours: 1),
+        2 => const Duration(hours: 6),
+        _ => const Duration(hours: 24),
+      };
+    }
+    return switch (step) {
+      0 => const Duration(hours: 1),
+      1 => const Duration(hours: 6),
+      2 => const Duration(hours: 24),
+      _ => const Duration(days: 7),
+    };
+  }
+
   Future<void> _persistState() async {
     final store = _store;
     if (store == null) return;
@@ -424,6 +474,11 @@ class EngineHealthStore extends ChangeNotifier {
     }
     if (_lastErrorCode != null) {
       await store.setString(_kErrorCode, _lastErrorCode!);
+    }
+    if (_lastCauseErrorCode != null) {
+      await store.setString(_kCauseErrorCode, _lastCauseErrorCode!);
+    } else {
+      await store.remove(_kCauseErrorCode);
     }
     if (_lastNeeds != null) {
       await store.setString(_kNeeds, _lastNeeds!);
@@ -447,6 +502,7 @@ class EngineHealthStore extends ChangeNotifier {
   Future<void> _clearPersistedLocked() async {
     _category = null;
     _lastErrorCode = null;
+    _lastCauseErrorCode = null;
     _lastNeeds = null;
     _consecutiveFailures = 0;
     _lastFailureAt = null;
@@ -460,6 +516,7 @@ class EngineHealthStore extends ChangeNotifier {
     await Future.wait([
       store.remove(_kCategory),
       store.remove(_kErrorCode),
+      store.remove(_kCauseErrorCode),
       store.remove(_kNeeds),
       store.remove(_kFailures),
       store.remove(_kLastFailureMs),

@@ -42,11 +42,16 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   RecitationEngine? _active;
   RecitationEngine? _stagedPrimary;
+  RecitationEngine? _downloadingPrimary;
   bool _usingFallback = false;
   bool _isSessionBusy = false;
   bool _inVoiceSearch = false;
   bool _pendingPrimaryPromotion = false;
   bool _userDeferredDownloadThisSession = false;
+  bool _offeredUncachedUpgradeThisSession = false;
+  bool _downloadCancelRequested = false;
+  bool _sessionPrimaryUnusable = false;
+  bool? _knownPrimaryCached;
 
   Future<void>? _initFuture;
   Future<void> _switchOp = Future<void>.value();
@@ -95,19 +100,48 @@ class FallbackRecitationEngine extends RecitationEngine {
                   initialConfig: cfg,
                   initialTajweed: tajweed,
                 )) {
-    _attach(_primaryFactory(_lastConfig, _lastTajweed), isFallback: false);
+    if (isPrimaryConfigured) {
+      _attach(_primaryFactory(_lastConfig, _lastTajweed), isFallback: false);
+    } else {
+      _attach(_fallbackFactory(_lastConfig, _lastTajweed), isFallback: true);
+    }
   }
 
+  bool get isPrimaryConfigured => apiKey.trim().isNotEmpty;
   bool get isUsingFallback => _usingFallback;
   bool get hasPendingPrimaryPromotion => _pendingPrimaryPromotion;
   bool get isSessionBusy => _isSessionBusy;
   bool get shouldCheckPrimaryInForeground =>
       _usingFallback &&
+      isPrimaryConfigured &&
+      !_sessionPrimaryUnusable &&
       !_isSessionBusy &&
       !_inVoiceSearch &&
       !_userDeferredDownloadThisSession &&
       !healthStore.isDownloadDeferred &&
+      _knownPrimaryCached != false &&
       healthStore.canAttemptPrimary;
+
+  static bool _isSetupFallbackError(Object error) =>
+      EngineHealthStore.shouldTriggerFallback(error) ||
+      (error is TajweedError &&
+          (error.code == TajweedErrorCode.invalidArgument ||
+              error.code == TajweedErrorCode.clientExists));
+
+  Future<void> _recordSetupFailure(Object error) async {
+    if (error is TajweedError &&
+        (error.code == TajweedErrorCode.invalidArgument ||
+            error.code == TajweedErrorCode.clientExists)) {
+      _sessionPrimaryUnusable = true;
+      return;
+    }
+    if (error is TajweedError &&
+        (error.code == TajweedErrorCode.invalidKey ||
+            error.code == TajweedErrorCode.serverRejected)) {
+      _knownPrimaryCached = null;
+    }
+    await healthStore.recordFailure(error);
+  }
 
   Future<bool> _refreshNetworkCooldownIfOnline() async {
     if (healthStore.lastFailureCategory !=
@@ -206,12 +240,15 @@ class FallbackRecitationEngine extends RecitationEngine {
     bool closeClient = false,
   }) async {
     if (engine == null) return;
-    await engine.destroyAsync(closeClient: closeClient);
+    try {
+      await engine.destroyAsync(closeClient: closeClient);
+    } catch (_) {}
   }
 
   Future<void> _purgeModelsIfNeeded(RecitationEngine primary) async {
     if (!healthStore.needsModelPurge) return;
     await primary.removeCachedModels();
+    _knownPrimaryCached = false;
     await healthStore.markModelPurged();
   }
 
@@ -264,25 +301,37 @@ class FallbackRecitationEngine extends RecitationEngine {
     );
     await healthStore.recordFailure(error);
 
-    await _enqueueSwitch(() async {
-      if (_disposed || _usingFallback || !identical(_active, sourceEngine)) {
-        return;
+    try {
+      await _enqueueSwitch(() async {
+        if (_disposed || _usingFallback || !identical(_active, sourceEngine)) {
+          return;
+        }
+        _syncLastCoordinate();
+        final legacy = _switchToFallbackLocked(error);
+        await legacy.initialize();
+        await legacy.prepareTracker(
+          surah: _lastSurah,
+          ayah: _lastAyah,
+          config: _lastConfig,
+          isTajweed: _lastTajweed,
+        );
+        if (_disposed) return;
+        if (_inVoiceSearch) {
+          await legacy.startSearch();
+        } else if (_isSessionBusy) {
+          legacy.resumeTracking(_lastSurah, _lastAyah);
+        }
+      });
+    } catch (e) {
+      // Dual failure (Primary errored at runtime and Fallback failed to start):
+      // release session flags and notify UI rather than leaking an uncaught
+      // Future from the fire-and-forget error stream listener.
+      _isSessionBusy = false;
+      _inVoiceSearch = false;
+      if (!_disposed && !_errorCtrl.isClosed) {
+        _errorCtrl.add(e);
       }
-      _syncLastCoordinate();
-      final legacy = _switchToFallbackLocked(error);
-      await legacy.initialize();
-      await legacy.prepareTracker(
-        surah: _lastSurah,
-        ayah: _lastAyah,
-        config: _lastConfig,
-        isTajweed: _lastTajweed,
-      );
-      if (_inVoiceSearch) {
-        await legacy.startSearch();
-      } else if (_isSessionBusy) {
-        legacy.resumeTracking(_lastSurah, _lastAyah);
-      }
-    });
+    }
   }
 
   /// Purges corrupt local SDK files if flagged, verifies whether [primary] can
@@ -296,21 +345,22 @@ class FallbackRecitationEngine extends RecitationEngine {
     required Future<bool> Function()? confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
   }) async {
-    if (_disposed) return false;
+    if (_disposed || _downloadCancelRequested) return false;
     await _purgeModelsIfNeeded(primary);
 
     final cached = await primary.isModelCached();
-    if (_disposed) return false;
+    _knownPrimaryCached = cached;
+    if (_disposed || _downloadCancelRequested) return false;
 
     if (!cached) {
       if (confirmModelDownload == null || healthStore.isDownloadDeferred) {
         return false;
       }
       if (!await isOnlineCheck()) return false;
-      if (_disposed) return false;
+      if (_disposed || _downloadCancelRequested) return false;
 
       final accepted = await confirmModelDownload();
-      if (_disposed) return false;
+      if (_disposed || _downloadCancelRequested) return false;
       if (!accepted) {
         _userDeferredDownloadThisSession = true;
         await healthStore.recordUserDeferredDownload();
@@ -318,8 +368,15 @@ class FallbackRecitationEngine extends RecitationEngine {
       }
     }
 
-    await primary.initialize(onDownloadProgress: onDownloadProgress);
-    if (_disposed) return false;
+    _downloadingPrimary = primary;
+    try {
+      await primary.initialize(onDownloadProgress: onDownloadProgress);
+    } finally {
+      if (identical(_downloadingPrimary, primary)) {
+        _downloadingPrimary = null;
+      }
+    }
+    if (_disposed || _downloadCancelRequested) return false;
     _syncLastCoordinate();
     await primary.prepareTracker(
       surah: _lastSurah,
@@ -327,8 +384,106 @@ class FallbackRecitationEngine extends RecitationEngine {
       config: _lastConfig,
       isTajweed: _lastTajweed,
     );
+    _knownPrimaryCached = true;
     await healthStore.markPrimaryHealthy();
     return true;
+  }
+
+  /// Cancels any in-flight Primary model download and switches immediately to
+  /// Fallback for this session without recording a health failure.
+  Future<void> cancelDownloadAndUseFallback() async {
+    if (_disposed) return;
+    _downloadCancelRequested = true;
+    _userDeferredDownloadThisSession = true;
+    final downloading = _downloadingPrimary;
+    if (downloading != null) {
+      unawaited(downloading.cancelPendingDownload().catchError((_) {}));
+    }
+    final current = _active;
+    if (!_usingFallback && current != null && !identical(current, downloading)) {
+      unawaited(current.cancelPendingDownload().catchError((_) {}));
+    }
+    try {
+      await _activateFallbackAndInit(reason: null);
+    } catch (e) {
+      _isSessionBusy = false;
+      _inVoiceSearch = false;
+      if (!_disposed && !_errorCtrl.isClosed) {
+        _errorCtrl.add(e);
+      }
+    }
+  }
+
+  /// Checks whether the Primary SDK model already exists in local storage.
+  Future<bool> isPrimaryModelCached() async {
+    if (_disposed || !isPrimaryConfigured || _sessionPrimaryUnusable) {
+      return false;
+    }
+    if (!_usingFallback) {
+      return await isModelCached();
+    }
+    if (_knownPrimaryCached != null) {
+      return _knownPrimaryCached!;
+    }
+    final probe = _primaryFactory(_lastConfig, _lastTajweed);
+    try {
+      final cached = await probe.isModelCached();
+      _knownPrimaryCached = cached;
+      return cached;
+    } catch (e) {
+      if (_isSetupFallbackError(e)) {
+        await _recordSetupFailure(e);
+      }
+      return false;
+    } finally {
+      unawaited(_destroyEngineCleanly(probe));
+    }
+  }
+
+  /// Offers the Primary model download once per session before capture when
+  /// Fallback is currently warm only because initial launch happened offline
+  /// without a cached model, and the device is now online and healthy.
+  Future<bool> offerUncachedPrimaryUpgradeIfEligible({
+    required Future<bool> Function() confirmModelDownload,
+    void Function(int done, int total)? onDownloadProgress,
+    String? currentAppVersion,
+  }) async {
+    if (_disposed ||
+        !isPrimaryConfigured ||
+        _sessionPrimaryUnusable ||
+        !_usingFallback ||
+        _isSessionBusy ||
+        _inVoiceSearch ||
+        _offeredUncachedUpgradeThisSession ||
+        _userDeferredDownloadThisSession) {
+      return false;
+    }
+    await healthStore.load(currentAppVersion: currentAppVersion);
+    if (_disposed ||
+        !_usingFallback ||
+        healthStore.isDownloadDeferred ||
+        !healthStore.canAttemptPrimary) {
+      return false;
+    }
+    if (!await isOnlineCheck() || _disposed || !_usingFallback) {
+      return false;
+    }
+    // Only prompt synchronously when Primary model is absent on disk; cached
+    // models recover in background without delaying Mic start.
+    final cached = await isPrimaryModelCached();
+    if (_disposed ||
+        !_usingFallback ||
+        cached ||
+        _sessionPrimaryUnusable ||
+        !healthStore.canAttemptPrimary) {
+      return false;
+    }
+
+    _offeredUncachedUpgradeThisSession = true;
+    return _tryUpgradeFallbackToPrimaryInForeground(
+      confirmModelDownload: confirmModelDownload,
+      onDownloadProgress: onDownloadProgress,
+    );
   }
 
   /// Ensures the active engine is initialized and ready for capture, gating
@@ -420,7 +575,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     await _refreshNetworkCooldownIfOnline();
     if (_disposed) return false;
 
-    if (healthStore.isInCooldown ||
+    if (!isPrimaryConfigured ||
+        _sessionPrimaryUnusable ||
+        healthStore.isInCooldown ||
         _userDeferredDownloadThisSession ||
         healthStore.isDownloadDeferred) {
       await _activateFallbackAndInit(reason: null);
@@ -434,6 +591,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       return isInitialized;
     }
 
+    _downloadCancelRequested = false;
     try {
       final ready = await _preparePrimaryCandidate(
         _engine,
@@ -442,16 +600,25 @@ class FallbackRecitationEngine extends RecitationEngine {
       );
       if (_disposed) return false;
       if (!ready) {
-        await _activateFallbackAndInit(
-          reason: healthStore.lastErrorCode,
-        );
+        if (!_usingFallback || !_engine.isInitialized) {
+          await _activateFallbackAndInit(
+            reason: _downloadCancelRequested ? null : healthStore.lastErrorCode,
+          );
+        }
       }
       return isInitialized;
     } catch (e) {
-      if (_disposed || !EngineHealthStore.shouldTriggerFallback(e)) {
+      if (_disposed) rethrow;
+      if (_downloadCancelRequested) {
+        if (!_usingFallback || !_engine.isInitialized) {
+          await _activateFallbackAndInit(reason: null);
+        }
+        return isInitialized;
+      }
+      if (!_isSetupFallbackError(e)) {
         rethrow;
       }
-      await healthStore.recordFailure(e);
+      await _recordSetupFailure(e);
       await _activateFallbackAndInit(reason: e);
       return isInitialized;
     }
@@ -461,12 +628,14 @@ class FallbackRecitationEngine extends RecitationEngine {
     required Future<bool> Function() confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
   }) async {
+    if (!isPrimaryConfigured || _sessionPrimaryUnusable) return false;
     final existingProbe = _probeFuture;
     if (existingProbe != null) {
       await existingProbe;
       if (_disposed || !_usingFallback) return !_disposed && !_usingFallback;
     }
 
+    _downloadCancelRequested = false;
     final completer = Completer<bool>();
     _probeFuture = completer.future;
     final candidate = _primaryFactory(_lastConfig, _lastTajweed);
@@ -476,7 +645,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         confirmModelDownload: confirmModelDownload,
         onDownloadProgress: onDownloadProgress,
       );
-      if (!ready) {
+      if (!ready || _downloadCancelRequested) {
         unawaited(_destroyEngineCleanly(candidate));
         if (!completer.isCompleted) completer.complete(false);
         return false;
@@ -485,8 +654,10 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (!completer.isCompleted) completer.complete(true);
       return true;
     } catch (e) {
-      if (!_disposed && EngineHealthStore.shouldTriggerFallback(e)) {
-        await healthStore.recordFailure(e);
+      if (!_disposed &&
+          !_downloadCancelRequested &&
+          _isSetupFallbackError(e)) {
+        await _recordSetupFailure(e);
       }
       unawaited(_destroyEngineCleanly(candidate));
       if (!completer.isCompleted) completer.complete(false);
@@ -518,27 +689,30 @@ class FallbackRecitationEngine extends RecitationEngine {
       return;
     }
 
-    if (healthStore.isInCooldown) {
+    if (!isPrimaryConfigured ||
+        _sessionPrimaryUnusable ||
+        healthStore.isInCooldown ||
+        _userDeferredDownloadThisSession ||
+        healthStore.isDownloadDeferred) {
       await _activateFallbackAndInit(reason: null);
       return;
     }
-
-    final online = await isOnlineCheck();
-    if (_disposed || _isSessionBusy || _inVoiceSearch) return;
 
     if (healthStore.lastFailureCategory ==
             SdkFailureCategory.needsConnectivity &&
-        !online) {
+        !await isOnlineCheck()) {
       await _activateFallbackAndInit(reason: null);
       return;
     }
+    if (_disposed || _isSessionBusy || _inVoiceSearch) return;
 
     bool cached = false;
     try {
       cached = await _engine.isModelCached();
+      _knownPrimaryCached = cached;
     } catch (e) {
-      if (EngineHealthStore.shouldTriggerFallback(e)) {
-        await healthStore.recordFailure(e);
+      if (_isSetupFallbackError(e)) {
+        await _recordSetupFailure(e);
         await _activateFallbackAndInit(reason: e);
       }
       return;
@@ -550,7 +724,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       return;
     }
 
-    if (!online) {
+    if (!await isOnlineCheck()) {
       await _activateFallbackAndInit(reason: null);
     }
   }
@@ -558,13 +732,19 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// Probes whether Primary can be restored while currently on Fallback.
   /// Never blocks recording and never downloads 56 MB unprompted in background:
   /// - If the SDK model is cached on disk, opens it to verify/renew the lease.
-  /// - If not cached, clears cooldown when eligible so the next user session
-  ///   can use Primary cleanly.
+  /// - If not cached, avoids clearing server/rejection cooldowns since no server
+  ///   check runs in the background, and only clears `needs_connection` (model)
+  ///   once online.
   Future<bool> tryRecoverPrimaryInBackground({
     bool fromConnectivityRestored = false,
     String? currentAppVersion,
   }) {
-    if (_disposed || !_usingFallback) return Future<bool>.value(false);
+    if (_disposed ||
+        !_usingFallback ||
+        !isPrimaryConfigured ||
+        _sessionPrimaryUnusable) {
+      return Future<bool>.value(false);
+    }
     final existing = _probeFuture;
     if (existing != null) return existing.then((_) => !_usingFallback);
 
@@ -590,23 +770,59 @@ class FallbackRecitationEngine extends RecitationEngine {
             completer.complete(false);
             return;
           }
-          await healthStore.clearCooldownForProbe();
         } else if (!healthStore.canAttemptPrimary) {
+          completer.complete(false);
+          return;
+        }
+
+        if (_knownPrimaryCached == false) {
+          if (fromConnectivityRestored &&
+              healthStore.isWaitingForModelDownload) {
+            await healthStore.clearCooldownForProbe();
+          }
           completer.complete(false);
           return;
         }
 
         final probe = _primaryFactory(_lastConfig, _lastTajweed);
         try {
-          final ready = await _preparePrimaryCandidate(
-            probe,
-            confirmModelDownload: null,
-          );
-          if (!ready || _disposed) {
+          await _purgeModelsIfNeeded(probe);
+          final cached = await probe.isModelCached();
+          _knownPrimaryCached = cached;
+          if (_disposed) {
             unawaited(_destroyEngineCleanly(probe));
             completer.complete(false);
             return;
           }
+          if (!cached) {
+            if (fromConnectivityRestored &&
+                healthStore.isWaitingForModelDownload) {
+              await healthStore.clearCooldownForProbe();
+            }
+            unawaited(_destroyEngineCleanly(probe));
+            completer.complete(false);
+            return;
+          }
+
+          if (fromConnectivityRestored) {
+            await healthStore.clearCooldownForProbe();
+          }
+
+          await probe.initialize();
+          if (_disposed) {
+            unawaited(_destroyEngineCleanly(probe));
+            completer.complete(false);
+            return;
+          }
+          _syncLastCoordinate();
+          await probe.prepareTracker(
+            surah: _lastSurah,
+            ayah: _lastAyah,
+            config: _lastConfig,
+            isTajweed: _lastTajweed,
+          );
+          _knownPrimaryCached = true;
+          await healthStore.markPrimaryHealthy();
 
           if (_isSessionBusy || _inVoiceSearch) {
             final oldStaged = _stagedPrimary;
@@ -622,8 +838,8 @@ class FallbackRecitationEngine extends RecitationEngine {
           await _promoteEngine(probe);
           completer.complete(true);
         } catch (e) {
-          if (EngineHealthStore.shouldTriggerFallback(e)) {
-            await healthStore.recordFailure(e);
+          if (_isSetupFallbackError(e)) {
+            await _recordSetupFailure(e);
           }
           unawaited(_destroyEngineCleanly(probe));
           completer.complete(false);
@@ -647,7 +863,14 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
     _stagedPrimary = null;
     _pendingPrimaryPromotion = false;
-    await _promoteEngine(staged);
+    try {
+      await _promoteEngine(staged);
+    } catch (e) {
+      if (!_disposed && _isSetupFallbackError(e)) {
+        await _recordSetupFailure(e);
+      }
+      unawaited(_destroyEngineCleanly(staged));
+    }
   }
 
   Future<void> _promoteEngine(RecitationEngine primary) async {
@@ -671,15 +894,30 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (oldStaged != null && !identical(oldStaged, primary)) {
         unawaited(_destroyEngineCleanly(oldStaged));
       }
-      final prev = _active;
       _syncLastCoordinate();
-      _attach(primary, isFallback: false);
+      // Prepare Primary BEFORE detaching the active Fallback engine so a failure
+      // here keeps the warm Fallback intact and never throws half-switched.
       await primary.prepareTracker(
         surah: _lastSurah,
         ayah: _lastAyah,
         config: _lastConfig,
         isTajweed: _lastTajweed,
       );
+      if (_disposed) {
+        unawaited(_destroyEngineCleanly(primary));
+        return;
+      }
+      if (_isSessionBusy || _inVoiceSearch) {
+        final currentStaged = _stagedPrimary;
+        _stagedPrimary = primary;
+        _pendingPrimaryPromotion = true;
+        if (currentStaged != null && !identical(currentStaged, primary)) {
+          unawaited(_destroyEngineCleanly(currentStaged));
+        }
+        return;
+      }
+      final prev = _active;
+      _attach(primary, isFallback: false);
       unawaited(_destroyEngineCleanly(prev));
       onEngineModeChanged?.call(false, null);
     });
@@ -705,14 +943,21 @@ class FallbackRecitationEngine extends RecitationEngine {
   Future<bool> isModelCached() async {
     if (_disposed) return false;
     await healthStore.load();
-    if (!_usingFallback && healthStore.isInCooldown) {
+    if (!_usingFallback &&
+        (!isPrimaryConfigured ||
+            _sessionPrimaryUnusable ||
+            healthStore.isInCooldown)) {
       await _enqueueSwitch(() async => _switchToFallbackLocked(null));
     }
     try {
-      return await _engine.isModelCached();
+      final cached = await _engine.isModelCached();
+      if (!_usingFallback) {
+        _knownPrimaryCached = cached;
+      }
+      return cached;
     } catch (e) {
       if (_disposed || _usingFallback) return true;
-      await healthStore.recordFailure(e);
+      await _recordSetupFailure(e);
       debugPrint(
         '[RecitationEngine] Primary cache check failed ($e), switching to recite_quran.',
       );
@@ -738,7 +983,10 @@ class FallbackRecitationEngine extends RecitationEngine {
     await healthStore.load();
     if (_disposed) return;
 
-    if (!_usingFallback && healthStore.isInCooldown) {
+    if (!_usingFallback &&
+        (!isPrimaryConfigured ||
+            _sessionPrimaryUnusable ||
+            healthStore.isInCooldown)) {
       await _activateFallbackAndInit(reason: null);
       return;
     }
@@ -764,13 +1012,18 @@ class FallbackRecitationEngine extends RecitationEngine {
         config: _lastConfig,
         isTajweed: _lastTajweed,
       );
+      _knownPrimaryCached = true;
       await healthStore.markPrimaryHealthy();
     } catch (e, stack) {
       if (_disposed) rethrow;
-      if (!EngineHealthStore.shouldTriggerFallback(e)) {
+      if (_downloadCancelRequested) {
+        await _activateFallbackAndInit(reason: null);
+        return;
+      }
+      if (!_isSetupFallbackError(e)) {
         rethrow;
       }
-      await healthStore.recordFailure(e);
+      await _recordSetupFailure(e);
       debugPrint(
         '[RecitationEngine] Primary SDK failed ($e), falling back to bundled recite_quran.\n$stack',
       );

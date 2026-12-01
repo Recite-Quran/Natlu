@@ -77,14 +77,14 @@ class ModelDownloadDialog extends StatelessWidget {
       heroIcon: const AppDialogHeroIcon(icon: Icons.download_rounded),
       title: isAr ? 'تحميل نموذج التلاوة' : 'Download Recitation Model',
       subtitle: isAr
-          ? 'يتطلب التتبع الصوتي تحميل نموذج الذكاء الاصطناعي لمرة واحدة (حوالي 56 ميجابايت). هل تريد التحميل الآن؟'
-          : 'Voice recitation tracking requires a one-time AI model download (~56 MB). Download now?',
+          ? 'للحصول على تصحيح أفضل وتجويد أدق، حمّل هذا النموذج (~50 ميجابايت لمرة واحدة). سيظل التطبيق يعمل إذا تخطيت التحميل.'
+          : 'If you want better correction and accuracy, download this model (~50 MB, one-time). The app can still work if you skip.',
       primaryAction: AppDialogActionItem(
         label: isAr ? 'تحميل' : 'Download',
         onPressed: () => Navigator.pop(context, true),
       ),
       secondaryAction: AppDialogActionItem(
-        label: isAr ? 'لاحقاً' : 'Later',
+        label: isAr ? 'تخطي' : 'Skip',
         onPressed: () => Navigator.pop(context, false),
       ),
     );

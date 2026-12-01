@@ -7,11 +7,11 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 /// `quranlab_tajweedformer`'s `TajweedClient` -> `TajweedModel` -> `TajweedSession`
 /// and decoding via [TajweedTakeDecoder].
 class AppSdkRunner {
-  static const Duration _clientCreateTimeout = Duration(seconds: 15);
-  static const Duration _storageTimeout = Duration(seconds: 5);
-  static const Duration _sessionOpenTimeout = Duration(seconds: 8);
+  static const Duration _clientCreateTimeout = Duration(seconds: 25);
+  static const Duration _storageTimeout = Duration(seconds: 12);
+  static const Duration _sessionOpenTimeout = Duration(seconds: 15);
   static const Duration _finishTimeout = Duration(seconds: 4);
-  static const Duration _closeTimeout = Duration(seconds: 3);
+  static const Duration _closeTimeout = Duration(seconds: 5);
 
   final String apiKey;
   final TajweedClientOptions? clientOptions;
@@ -20,6 +20,27 @@ class AppSdkRunner {
   /// creation and teardown so rapid fallback/recovery transitions never race on
   /// the singleton native `Host.client` / `Host.model`.
   static Future<void> _nativeLifecycleLock = Future<void>.value();
+  static Future<void>? _pendingClientClose;
+
+  static Future<void> _closeClientSafely(TajweedClient client) async {
+    final prev = _pendingClientClose;
+    final completer = Completer<void>();
+    _pendingClientClose = completer.future;
+    try {
+      if (prev != null) {
+        await prev.catchError((_) {});
+      }
+      await client.close().timeout(_closeTimeout);
+    } catch (_) {
+    } finally {
+      if (identical(_pendingClientClose, completer.future)) {
+        _pendingClientClose = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }
+  }
 
   static Future<T> _withNativeLock<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -48,6 +69,7 @@ class AppSdkRunner {
   int _streamEpoch = 0;
   bool _sawFinalChunk = false;
   bool _endedWithError = false;
+  bool _downloadCancelled = false;
   bool _disposed = false;
 
   final StreamController<TranscriptionResult> _transcriptController =
@@ -67,6 +89,10 @@ class AppSdkRunner {
       _transcriptController.stream;
 
   Future<TajweedClient> _ensureClientLocked() async {
+    final pendingClose = _pendingClientClose;
+    if (pendingClose != null) {
+      await pendingClose.catchError((_) {});
+    }
     if (_disposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
@@ -77,9 +103,7 @@ class AppSdkRunner {
       options: clientOptions ?? const TajweedClientOptions(),
     ).timeout(_clientCreateTimeout);
     if (_disposed) {
-      try {
-        await client.close().timeout(_closeTimeout);
-      } catch (_) {}
+      await _closeClientSafely(client);
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
     _client = client;
@@ -111,6 +135,18 @@ class AppSdkRunner {
     } catch (_) {}
   }
 
+  /// Cancels an in-flight `client.model()` download immediately by closing the
+  /// native `TajweedClient` outside `_withNativeLock` per the SDK contract.
+  Future<void> cancelPendingDownload() async {
+    if (_disposed || _model != null) return;
+    _downloadCancelled = true;
+    final client = _client ?? TajweedClient.current;
+    _client = null;
+    if (client != null) {
+      await _closeClientSafely(client);
+    }
+  }
+
   Future<TajweedModel> initialize({
     void Function(int done, int total)? onDownloadProgress,
   }) {
@@ -122,6 +158,7 @@ class AppSdkRunner {
     final ready = _model;
     if (ready != null) return Future<TajweedModel>.value(ready);
 
+    _downloadCancelled = false;
     return _initFuture ??= _doInitialize(onDownloadProgress).whenComplete(() {
       _initFuture = null;
     });
@@ -134,21 +171,35 @@ class AppSdkRunner {
       if (_disposed) {
         throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
       }
+      if (_downloadCancelled) {
+        throw const TajweedError(
+          TajweedErrorCode.cancelled,
+          'TajweedFormer model download cancelled by user.',
+        );
+      }
       final ready = _model;
       if (ready != null) return ready;
 
       final client = await _ensureClientLocked();
       final model = await client.model(
-        onProgress: (done, total) {
-          if (_disposed) return;
-          onDownloadProgress?.call(done, total);
-        },
+        onProgress: onDownloadProgress == null
+            ? null
+            : (done, total) {
+                if (_disposed || _downloadCancelled) return;
+                onDownloadProgress(done, total);
+              },
       );
-      if (_disposed) {
+      if (_disposed || _downloadCancelled) {
         try {
           await model.close().timeout(_closeTimeout);
         } catch (_) {}
-        throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+        if (_disposed) {
+          throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+        }
+        throw const TajweedError(
+          TajweedErrorCode.cancelled,
+          'TajweedFormer model download cancelled by user.',
+        );
       }
       _model = model;
       _decoder = TajweedTakeDecoder(vocab: model.tokens);
@@ -390,9 +441,7 @@ class AppSdkRunner {
         } catch (_) {}
       }
       if (closeClient && client != null) {
-        try {
-          await client.close().timeout(_closeTimeout);
-        } catch (_) {}
+        await _closeClientSafely(client);
       }
     });
 

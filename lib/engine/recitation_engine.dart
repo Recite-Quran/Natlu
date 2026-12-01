@@ -28,6 +28,9 @@ abstract class RecitationEngine {
   /// Deletes cached SDK models so the next initialization starts cleanly.
   Future<void> removeCachedModels() async {}
 
+  /// Cancels any in-flight model download / initialization cleanly.
+  Future<void> cancelPendingDownload() async {}
+
   Future<void> initialize({void Function(int done, int total)? onDownloadProgress});
   Future<void> prepareTracker({
     int? surah,

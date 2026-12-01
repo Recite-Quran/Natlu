@@ -82,6 +82,9 @@ class TarteelRecitationEngine extends RecitationEngine {
   Future<void> removeCachedModels() => _sdk.removeCachedModels();
 
   @override
+  Future<void> cancelPendingDownload() => _sdk.cancelPendingDownload();
+
+  @override
   Future<void> initialize({
     void Function(int done, int total)? onDownloadProgress,
   }) =>
