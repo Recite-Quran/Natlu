@@ -299,6 +299,11 @@ class FallbackRecitationEngine extends RecitationEngine {
     debugPrint(
       '[RecitationEngine] Runtime error from Primary ($error), demoting to fallback.',
     );
+    if (error is TajweedError &&
+        (error.code == TajweedErrorCode.invalidKey ||
+            error.code == TajweedErrorCode.serverRejected)) {
+      _knownPrimaryCached = null;
+    }
     await healthStore.recordFailure(error);
 
     try {

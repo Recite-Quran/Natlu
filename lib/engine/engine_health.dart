@@ -42,6 +42,27 @@ enum SdkFailureCategory {
   runtimeCrash,
 }
 
+/// Canonical `TajweedErrorCause` field values from Quran Lab's SDK 4.0/4.1
+/// error contract (`test/fixtures/errors_40.json` & `CHANGELOG.md` 4.1.0).
+///
+/// `quranlab_tajweedformer` intentionally exposes `TajweedErrorCause.reason`
+/// and `TajweedErrorCause.errorCode` as untyped strings rather than Dart
+/// constants (unlike [TajweedErrorCode] and [TajweedErrorCause.needsModel]).
+abstract final class _SdkCauseContract {
+  static const String reasonIntegrityFailed = 'integrity_failed';
+  static const String reasonStopped = 'stopped';
+
+  static const int httpUnauthorized = 401;
+
+  static const String errorLeaseIntegrityFailed = 'lease_integrity_failed';
+  static const String errorModelAttestationRequired =
+      'model_attestation_required';
+  static const String errorLeaseAttestationRequired =
+      'lease_attestation_required';
+  static const String errorKeyRevoked = 'key_revoked';
+  static const String errorAppBlocked = 'app_blocked';
+}
+
 /// Abstract key-value persistence used by [EngineHealthStore] so unit tests
 /// can run without platform channels while production uses [SharedPreferences].
 abstract interface class HealthKeyValueStore {
@@ -326,9 +347,14 @@ class EngineHealthStore extends ChangeNotifier {
       _needsModelPurge = true;
     }
 
+    final causeReason = error is TajweedError ? error.cause?.reason : null;
+    final causeHttpStatus =
+        error is TajweedError ? error.cause?.httpStatus : null;
     final cooldown = _computeCooldown(
       category: category,
       errorCode: _lastErrorCode,
+      causeReason: causeReason,
+      causeHttpStatus: causeHttpStatus,
       causeErrorCode: _lastCauseErrorCode,
       failureCount: _consecutiveFailures,
     );
@@ -389,6 +415,8 @@ class EngineHealthStore extends ChangeNotifier {
   Duration _computeCooldown({
     required SdkFailureCategory category,
     required String? errorCode,
+    required String? causeReason,
+    required int? causeHttpStatus,
     required String? causeErrorCode,
     required int failureCount,
   }) {
@@ -408,6 +436,8 @@ class EngineHealthStore extends ChangeNotifier {
         },
       SdkFailureCategory.keyOrDeviceRejected => _computeRejectionCooldown(
           errorCode: errorCode,
+          causeReason: causeReason,
+          causeHttpStatus: causeHttpStatus,
           causeErrorCode: causeErrorCode,
           step: step,
         ),
@@ -438,19 +468,31 @@ class EngineHealthStore extends ChangeNotifier {
 
   static Duration _computeRejectionCooldown({
     required String? errorCode,
+    required String? causeReason,
+    required int? causeHttpStatus,
     required String? causeErrorCode,
     required int step,
   }) {
-    // Device integrity rejections (root, unlocked bootloader, custom ROM, prod
-    // key on emulator) rarely change on their own -> long cooldown immediately.
-    if (causeErrorCode == 'lease_integrity_failed' ||
-        causeErrorCode == 'model_attestation_required') {
+    // Device integrity or required model attestation failures (unlocked
+    // bootloader, root, custom ROM, prod key on emulator) rarely change on
+    // their own -> long cooldown immediately.
+    // Prefer canonical `cause.reason` (`integrity_failed` per errors_40.json)
+    // and documented `cause.errorCode` tokens (`TajweedErrorCause` exposes
+    // `reason` and `errorCode` as untyped strings without Dart constants).
+    if (causeReason == _SdkCauseContract.reasonIntegrityFailed ||
+        causeErrorCode == _SdkCauseContract.errorLeaseIntegrityFailed ||
+        causeErrorCode == _SdkCauseContract.errorModelAttestationRequired) {
       return step == 0 ? const Duration(hours: 24) : const Duration(days: 7);
     }
-    // Portal key or app block might be re-enabled by the developer / Quran Lab.
+    // Portal key revocation, app pause/block, or transient lease attestation
+    // gap (`lease_attestation_required` in 4.1.0 / iOS 4.0.5) can recover once
+    // Quran Lab / the developer re-enables access or attestation completes.
     if (errorCode == TajweedErrorCode.invalidKey ||
-        causeErrorCode == 'key_revoked' ||
-        causeErrorCode == 'app_blocked') {
+        causeHttpStatus == _SdkCauseContract.httpUnauthorized ||
+        causeReason == _SdkCauseContract.reasonStopped ||
+        causeErrorCode == _SdkCauseContract.errorKeyRevoked ||
+        causeErrorCode == _SdkCauseContract.errorAppBlocked ||
+        causeErrorCode == _SdkCauseContract.errorLeaseAttestationRequired) {
       return switch (step) {
         0 => const Duration(minutes: 15),
         1 => const Duration(hours: 1),
