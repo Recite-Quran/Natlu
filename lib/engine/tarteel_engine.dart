@@ -79,9 +79,6 @@ class TarteelRecitationEngine extends RecitationEngine {
   Future<bool> isModelCached() => _sdk.isModelCached();
 
   @override
-  Future<TajweedDiagnosis?> diagnose() => _sdk.diagnose();
-
-  @override
   Future<void> removeCachedModels() => _sdk.removeCachedModels();
 
   @override

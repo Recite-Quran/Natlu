@@ -92,6 +92,8 @@ class EngineHealthStore extends ChangeNotifier {
   static const String _kRetryAtMs = '${_kPrefix}retry_at_ms';
   static const String _kAppVersion = '${_kPrefix}app_version';
   static const String _kPurgeModel = '${_kPrefix}purge_model';
+  static const String _kDeferCount = '${_kPrefix}defer_count';
+  static const String _kDeferUntilMs = '${_kPrefix}defer_until_ms';
 
   final DateTime Function() _clock;
   HealthKeyValueStore? _store;
@@ -104,6 +106,8 @@ class EngineHealthStore extends ChangeNotifier {
   DateTime? _lastFailureAt;
   DateTime? _retryAt;
   bool _needsModelPurge = false;
+  int _deferCount = 0;
+  DateTime? _deferUntil;
   String? _appVersion;
 
   EngineHealthStore({
@@ -120,6 +124,15 @@ class EngineHealthStore extends ChangeNotifier {
   DateTime? get lastFailureAt => _lastFailureAt;
   DateTime? get retryAt => _retryAt;
   bool get needsModelPurge => _needsModelPurge;
+  int get deferCount => _deferCount;
+
+  /// Whether the user has repeatedly deferred the Primary model download and
+  /// should not be prompted again across sessions until [_deferUntil] passes.
+  bool get isDownloadDeferred {
+    final until = _deferUntil;
+    if (until == null) return false;
+    return _clock().isBefore(until);
+  }
 
   /// Whether Primary is currently in cooldown (should use Fallback immediately).
   bool get isInCooldown {
@@ -132,15 +145,22 @@ class EngineHealthStore extends ChangeNotifier {
   bool get canAttemptPrimary => !isInCooldown;
 
   /// Whether restoring internet connectivity should bypass the remaining
-  /// cooldown (subject to a short anti-flap floor) and probe Primary.
+  /// cooldown (subject to an anti-flap floor) and probe Primary.
   bool get canProbeOnConnectivityRestored {
-    if (_category != SdkFailureCategory.needsConnectivity &&
-        _category != SdkFailureCategory.serverOrDownloadUnavailable) {
-      return false;
+    if (_category == SdkFailureCategory.needsConnectivity) {
+      final last = _lastFailureAt;
+      if (last == null) return true;
+      return _clock().difference(last) >= const Duration(seconds: 15);
     }
-    final last = _lastFailureAt;
-    if (last == null) return true;
-    return _clock().difference(last) >= const Duration(seconds: 15);
+    if (_category == SdkFailureCategory.serverOrDownloadUnavailable) {
+      final minFloor = _consecutiveFailures >= 3
+          ? const Duration(minutes: 10)
+          : const Duration(seconds: 15);
+      final last = _lastFailureAt;
+      if (last == null) return true;
+      return _clock().difference(last) >= minFloor;
+    }
+    return false;
   }
 
   Future<void> load({String? currentAppVersion}) async {
@@ -180,6 +200,10 @@ class EngineHealthStore extends ChangeNotifier {
     _retryAt =
         retryMs != null ? DateTime.fromMillisecondsSinceEpoch(retryMs) : null;
     _needsModelPurge = store.getBool(_kPurgeModel) ?? false;
+    _deferCount = store.getInt(_kDeferCount) ?? 0;
+    final deferMs = store.getInt(_kDeferUntilMs);
+    _deferUntil =
+        deferMs != null ? DateTime.fromMillisecondsSinceEpoch(deferMs) : null;
     _loaded = true;
     notifyListeners();
   }
@@ -229,12 +253,11 @@ class EngineHealthStore extends ChangeNotifier {
         TajweedErrorCode.storageFull ||
         TajweedErrorCode.storageFailed =>
           SdkFailureCategory.storageFailure,
-        TajweedErrorCode.engineFailed ||
-        TajweedErrorCode.referenceMissing ||
+        TajweedErrorCode.engineFailed => SdkFailureCategory.runtimeCrash,
         TajweedErrorCode.invalidArgument ||
         TajweedErrorCode.clientExists ||
-        TajweedErrorCode.sessionOpen =>
-          SdkFailureCategory.runtimeCrash,
+        TajweedErrorCode.referenceMissing ||
+        TajweedErrorCode.sessionOpen ||
         TajweedErrorCode.sessionClosed ||
         TajweedErrorCode.cancelled =>
           SdkFailureCategory.apiLifecycle,
@@ -270,12 +293,15 @@ class EngineHealthStore extends ChangeNotifier {
     }
 
     final now = _clock();
-    _consecutiveFailures = (_category == category) ? _consecutiveFailures + 1 : 1;
+    _consecutiveFailures =
+        (_category == category) ? _consecutiveFailures + 1 : 1;
     _category = category;
     _lastFailureAt = now;
     _lastErrorCode = error is TajweedError
         ? error.code
-        : (error is QuranTarteelException ? error.code.name : error.runtimeType.toString());
+        : (error is QuranTarteelException
+            ? error.code.name
+            : error.runtimeType.toString());
     _lastNeeds = error is TajweedError ? error.cause?.needs : null;
     if (category == SdkFailureCategory.corruptLocalModel) {
       _needsModelPurge = true;
@@ -293,25 +319,30 @@ class EngineHealthStore extends ChangeNotifier {
     return true;
   }
 
-  /// Records refusal detected passively via `client.diagnose()` before any
-  /// model download attempt is shown.
-  Future<void> recordDiagnosedRefusal(TajweedDiagnosis diagnosis) async {
-    final bool keyRejected = diagnosis.keyAccepted == false;
-    final bool leaseStopped = diagnosis.protectedModel?.lease == 'stopped';
-    if (!keyRejected && !leaseStopped) return;
-
-    await recordFailure(
-      TajweedError(
-        TajweedErrorCode.serverRejected,
-        diagnosis.keyReason ?? 'SDK install lease stopped or key refused.',
-      ),
-    );
-  }
-
   /// Marks that corrupted local SDK files were purged before retrying.
   Future<void> markModelPurged() async {
     _needsModelPurge = false;
     await _store?.setBool(_kPurgeModel, false);
+  }
+
+  /// Records that the user tapped "Later" on the Primary model download.
+  /// 1st decline defers only for the current session so the next launch (e.g.
+  /// on Wi-Fi) can offer Primary again; 2nd defers 3 days, 3rd+ defers 14 days.
+  Future<void> recordUserDeferredDownload() async {
+    _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
+    _deferCount++;
+    if (_deferCount <= 1) {
+      _deferUntil = null;
+      await _store?.remove(_kDeferUntilMs);
+    } else {
+      final delay = _deferCount == 2
+          ? const Duration(days: 3)
+          : const Duration(days: 14);
+      _deferUntil = _clock().add(delay);
+      await _store?.setInt(_kDeferUntilMs, _deferUntil!.millisecondsSinceEpoch);
+    }
+    await _store?.setInt(_kDeferCount, _deferCount);
+    notifyListeners();
   }
 
   /// Clears failure/cooldown state once Primary initializes or recovers cleanly.
@@ -319,7 +350,9 @@ class EngineHealthStore extends ChangeNotifier {
     if (_category == null &&
         _consecutiveFailures == 0 &&
         _retryAt == null &&
-        !_needsModelPurge) {
+        !_needsModelPurge &&
+        _deferCount == 0 &&
+        _deferUntil == null) {
       return;
     }
     await _clearPersistedLocked();
@@ -355,7 +388,8 @@ class EngineHealthStore extends ChangeNotifier {
       SdkFailureCategory.keyOrDeviceRejected => switch (step) {
           0 => const Duration(hours: 1),
           1 => const Duration(hours: 6),
-          _ => const Duration(hours: 24),
+          2 => const Duration(hours: 24),
+          _ => const Duration(days: 7),
         },
       SdkFailureCategory.environmentOrVersionBlocked =>
         errorCode == TajweedErrorCode.runtimeUnsupported
@@ -418,6 +452,8 @@ class EngineHealthStore extends ChangeNotifier {
     _lastFailureAt = null;
     _retryAt = null;
     _needsModelPurge = false;
+    _deferCount = 0;
+    _deferUntil = null;
 
     final store = _store;
     if (store == null) return;
@@ -429,6 +465,8 @@ class EngineHealthStore extends ChangeNotifier {
       store.remove(_kLastFailureMs),
       store.remove(_kRetryAtMs),
       store.remove(_kPurgeModel),
+      store.remove(_kDeferCount),
+      store.remove(_kDeferUntilMs),
     ]);
   }
 }

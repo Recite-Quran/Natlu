@@ -165,22 +165,8 @@ class AppState extends ChangeNotifier {
       case TajweedErrorCode.invalidKey:
       case TajweedErrorCode.serverRejected:
         icon = Icons.vpn_key_off_rounded;
-        final cause = error.cause;
-        final msgLower = error.message.toLowerCase();
-        final bool isIntegrityOrDeviceBlock = cause?.stage == 'attest' ||
-            cause?.errorCode == 'integrity_failed' ||
-            cause?.errorCode == 'device_rejected' ||
-            msgLower.contains('bootloader') ||
-            msgLower.contains('integrity') ||
-            msgLower.contains('root') ||
-            msgLower.contains('attest');
-        if (isIntegrityOrDeviceBlock) {
-          arMsg = 'الجهاز غير مدعوم (محمل الإقلاع مفتوح أو النظام غير موثق)';
-          enMsg = 'Device security check failed (unlocked bootloader / custom ROM)';
-        } else {
-          arMsg = 'تعذر التحقق من مفتاح Quran Lab SDK لهذه النسخة';
-          enMsg = 'Quran Lab SDK key or app verification failed';
-        }
+        arMsg = 'تعذر التحقق من رخصة المحرك الذكي لهذا الجهاز أو التطبيق';
+        enMsg = 'Speech engine verification refused for this device or app';
         break;
       case TajweedErrorCode.sdkTooOld:
         icon = Icons.system_update_rounded;

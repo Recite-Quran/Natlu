@@ -968,9 +968,8 @@ class _OrchestratorState extends State<_Orchestrator>
   /// reference metadata are ready before capture.
   Future<bool> _ensureEngineReady() async {
     _cancelEnginePrewarm();
-    if (!_engine.isInitialized || _engine.shouldCheckPrimaryInForeground) {
-      final bool alreadyInitialized = _engine.isInitialized;
-      if (!alreadyInitialized && mounted) {
+    if (!_engine.isInitialized) {
+      if (mounted) {
         setState(() => _isEngineLoading = true);
       }
       try {
@@ -1018,6 +1017,12 @@ class _OrchestratorState extends State<_Orchestrator>
       } finally {
         if (mounted) setState(() => _isEngineLoading = false);
       }
+    } else if (_engine.shouldCheckPrimaryInForeground) {
+      unawaited(
+        _engine.tryRecoverPrimaryInBackground(
+          currentAppVersion: _appVersion,
+        ),
+      );
     }
 
     final int targetSurah = (_ctrl?.targetSurah ?? 0) > 0

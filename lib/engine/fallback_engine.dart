@@ -106,7 +106,20 @@ class FallbackRecitationEngine extends RecitationEngine {
       !_isSessionBusy &&
       !_inVoiceSearch &&
       !_userDeferredDownloadThisSession &&
+      !healthStore.isDownloadDeferred &&
       healthStore.canAttemptPrimary;
+
+  Future<bool> _refreshNetworkCooldownIfOnline() async {
+    if (healthStore.lastFailureCategory !=
+            SdkFailureCategory.needsConnectivity ||
+        !healthStore.isInCooldown ||
+        !healthStore.canProbeOnConnectivityRestored) {
+      return false;
+    }
+    if (!await isOnlineCheck() || _disposed) return false;
+    await healthStore.clearCooldownForProbe();
+    return true;
+  }
 
   void _syncLastCoordinate() {
     final coord = currentCoordinate?.call();
@@ -188,9 +201,12 @@ class FallbackRecitationEngine extends RecitationEngine {
     return completer.future;
   }
 
-  Future<void> _destroyEngineCleanly(RecitationEngine? engine) async {
+  Future<void> _destroyEngineCleanly(
+    RecitationEngine? engine, {
+    bool closeClient = false,
+  }) async {
     if (engine == null) return;
-    await engine.destroyAsync();
+    await engine.destroyAsync(closeClient: closeClient);
   }
 
   Future<void> _purgeModelsIfNeeded(RecitationEngine primary) async {
@@ -273,8 +289,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// open immediately or download with user consent, and initializes + prepares it.
   ///
   /// Returns `false` cleanly (without penalizing [healthStore]) when uncached &
-  /// offline, refused via passive `diagnose()`, or user-deferred; background probes
-  /// pass `confirmModelDownload: null` so uncached models never prompt or download.
+  /// offline or user-deferred; background probes pass `confirmModelDownload: null`
+  /// so uncached models never prompt or download.
   Future<bool> _preparePrimaryCandidate(
     RecitationEngine primary, {
     required Future<bool> Function()? confirmModelDownload,
@@ -287,22 +303,17 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (_disposed) return false;
 
     if (!cached) {
-      if (confirmModelDownload == null) return false;
-      if (!await isOnlineCheck()) return false;
-      if (_disposed) return false;
-
-      final diag = await primary.diagnose();
-      if (diag != null &&
-          (diag.keyAccepted == false ||
-              diag.protectedModel?.lease == 'stopped')) {
-        await healthStore.recordDiagnosedRefusal(diag);
+      if (confirmModelDownload == null || healthStore.isDownloadDeferred) {
         return false;
       }
+      if (!await isOnlineCheck()) return false;
+      if (_disposed) return false;
 
       final accepted = await confirmModelDownload();
       if (_disposed) return false;
       if (!accepted) {
         _userDeferredDownloadThisSession = true;
+        await healthStore.recordUserDeferredDownload();
         return false;
       }
     }
@@ -349,6 +360,40 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
 
     if (_usingFallback) {
+      if (current != null && current.isInitialized) {
+        await prepareTracker(
+          surah: _lastSurah,
+          ayah: _lastAyah,
+          config: _lastConfig,
+          isTajweed: _lastTajweed,
+        );
+        if (shouldCheckPrimaryInForeground) {
+          unawaited(
+            tryRecoverPrimaryInBackground(
+              currentAppVersion: currentAppVersion,
+            ),
+          );
+        } else if (healthStore.lastFailureCategory ==
+                SdkFailureCategory.needsConnectivity &&
+            healthStore.isInCooldown &&
+            healthStore.canProbeOnConnectivityRestored) {
+          unawaited(
+            _refreshNetworkCooldownIfOnline().then((cleared) {
+              if (cleared && !_disposed && shouldCheckPrimaryInForeground) {
+                return tryRecoverPrimaryInBackground(
+                  currentAppVersion: currentAppVersion,
+                );
+              }
+              return false;
+            }),
+          );
+        }
+        return true;
+      }
+
+      await _refreshNetworkCooldownIfOnline();
+      if (_disposed) return false;
+
       if (shouldCheckPrimaryInForeground && await isOnlineCheck()) {
         if (_disposed) return false;
         final promoted = await _tryUpgradeFallbackToPrimaryInForeground(
@@ -372,7 +417,19 @@ class FallbackRecitationEngine extends RecitationEngine {
       return isInitialized;
     }
 
-    if (healthStore.isInCooldown || _userDeferredDownloadThisSession) {
+    await _refreshNetworkCooldownIfOnline();
+    if (_disposed) return false;
+
+    if (healthStore.isInCooldown ||
+        _userDeferredDownloadThisSession ||
+        healthStore.isDownloadDeferred) {
+      await _activateFallbackAndInit(reason: null);
+      return isInitialized;
+    }
+
+    if (healthStore.lastFailureCategory ==
+            SdkFailureCategory.needsConnectivity &&
+        !await isOnlineCheck()) {
       await _activateFallbackAndInit(reason: null);
       return isInitialized;
     }
@@ -404,6 +461,14 @@ class FallbackRecitationEngine extends RecitationEngine {
     required Future<bool> Function() confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
   }) async {
+    final existingProbe = _probeFuture;
+    if (existingProbe != null) {
+      await existingProbe;
+      if (_disposed || !_usingFallback) return !_disposed && !_usingFallback;
+    }
+
+    final completer = Completer<bool>();
+    _probeFuture = completer.future;
     final candidate = _primaryFactory(_lastConfig, _lastTajweed);
     try {
       final ready = await _preparePrimaryCandidate(
@@ -413,16 +478,21 @@ class FallbackRecitationEngine extends RecitationEngine {
       );
       if (!ready) {
         unawaited(_destroyEngineCleanly(candidate));
+        if (!completer.isCompleted) completer.complete(false);
         return false;
       }
       await _promoteEngine(candidate);
+      if (!completer.isCompleted) completer.complete(true);
       return true;
     } catch (e) {
       if (!_disposed && EngineHealthStore.shouldTriggerFallback(e)) {
         await healthStore.recordFailure(e);
       }
       unawaited(_destroyEngineCleanly(candidate));
+      if (!completer.isCompleted) completer.complete(false);
       return false;
+    } finally {
+      _probeFuture = null;
     }
   }
 
@@ -436,6 +506,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     await healthStore.load(currentAppVersion: currentAppVersion);
     if (_disposed || _isSessionBusy || _inVoiceSearch) return;
 
+    await _refreshNetworkCooldownIfOnline();
+    if (_disposed || _isSessionBusy || _inVoiceSearch) return;
+
     if (_usingFallback) {
       if (!_engine.isInitialized) {
         try {
@@ -446,6 +519,16 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
 
     if (healthStore.isInCooldown) {
+      await _activateFallbackAndInit(reason: null);
+      return;
+    }
+
+    final online = await isOnlineCheck();
+    if (_disposed || _isSessionBusy || _inVoiceSearch) return;
+
+    if (healthStore.lastFailureCategory ==
+            SdkFailureCategory.needsConnectivity &&
+        !online) {
       await _activateFallbackAndInit(reason: null);
       return;
     }
@@ -467,7 +550,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       return;
     }
 
-    if (!await isOnlineCheck()) {
+    if (!online) {
       await _activateFallbackAndInit(reason: null);
     }
   }
@@ -496,6 +579,12 @@ class FallbackRecitationEngine extends RecitationEngine {
           return;
         }
 
+        final online = await isOnlineCheck();
+        if (!online || _disposed || !_usingFallback) {
+          completer.complete(false);
+          return;
+        }
+
         if (fromConnectivityRestored) {
           if (!healthStore.canProbeOnConnectivityRestored) {
             completer.complete(false);
@@ -503,11 +592,6 @@ class FallbackRecitationEngine extends RecitationEngine {
           }
           await healthStore.clearCooldownForProbe();
         } else if (!healthStore.canAttemptPrimary) {
-          completer.complete(false);
-          return;
-        }
-
-        if (!await isOnlineCheck()) {
           completer.complete(false);
           return;
         }
@@ -573,9 +657,19 @@ class FallbackRecitationEngine extends RecitationEngine {
         return;
       }
       if (_isSessionBusy || _inVoiceSearch) {
+        final oldStaged = _stagedPrimary;
         _stagedPrimary = primary;
         _pendingPrimaryPromotion = true;
+        if (oldStaged != null && !identical(oldStaged, primary)) {
+          unawaited(_destroyEngineCleanly(oldStaged));
+        }
         return;
+      }
+      final oldStaged = _stagedPrimary;
+      _stagedPrimary = null;
+      _pendingPrimaryPromotion = false;
+      if (oldStaged != null && !identical(oldStaged, primary)) {
+        unawaited(_destroyEngineCleanly(oldStaged));
       }
       final prev = _active;
       _syncLastCoordinate();
@@ -811,8 +905,8 @@ class FallbackRecitationEngine extends RecitationEngine {
     _active = null;
     final staged = _stagedPrimary;
     _stagedPrimary = null;
-    unawaited(_destroyEngineCleanly(active));
-    unawaited(_destroyEngineCleanly(staged));
+    unawaited(_destroyEngineCleanly(active, closeClient: true));
+    unawaited(_destroyEngineCleanly(staged, closeClient: true));
     unawaited(_transcriptCtrl.close());
     unawaited(_wordCtrl.close());
     unawaited(_reanchorCtrl.close());

@@ -25,9 +25,6 @@ abstract class RecitationEngine {
 
   Future<bool> isModelCached();
 
-  /// Runs lightweight diagnostics (key acceptance, model lease) if supported.
-  Future<TajweedDiagnosis?> diagnose() async => null;
-
   /// Deletes cached SDK models so the next initialization starts cleanly.
   Future<void> removeCachedModels() async {}
 
@@ -63,5 +60,5 @@ abstract class RecitationEngine {
   void destroy();
 
   /// Async counterpart to [destroy] for callers that wait on native teardown.
-  Future<void> destroyAsync() async => destroy();
+  Future<void> destroyAsync({bool closeClient = true}) async => destroy();
 }
