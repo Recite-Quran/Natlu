@@ -1106,8 +1106,10 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   @override
-  void updateTajweedConfig(TajweedConfig config) =>
-      _engine.updateTajweedConfig(config);
+  void updateTajweedConfig(TajweedConfig config) {
+    _lastConfig = _lastConfig.copyWith(tajweed: config);
+    _engine.updateTajweedConfig(config);
+  }
 
   @override
   void setTajweedMode(bool active) {

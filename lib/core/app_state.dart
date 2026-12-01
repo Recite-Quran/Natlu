@@ -97,6 +97,16 @@ class AppState extends ChangeNotifier {
       ValueNotifier<AppMode>(AppMode.tajweed);
   final ValueNotifier<AppBannerInfo?> bannerNotifier =
       ValueNotifier<AppBannerInfo?>(null);
+  final ValueNotifier<bool> isUsingFallbackNotifier =
+      ValueNotifier<bool>(false);
+
+  bool get isUsingFallback => isUsingFallbackNotifier.value;
+
+  void setUsingFallback(bool usingFallback) {
+    if (isUsingFallbackNotifier.value == usingFallback) return;
+    isUsingFallbackNotifier.value = usingFallback;
+    notifyListeners();
+  }
 
   /// Quran Lab SDK model download/load progress notifier.
   final ValueNotifier<ModelDownloadProgress> modelDownloadNotifier =
@@ -130,8 +140,8 @@ class AppState extends ChangeNotifier {
       case TajweedErrorCode.networkNotPermitted:
         icon = Icons.wifi_off_rounded;
         if (error.cause?.needs == TajweedErrorCause.needsLease) {
-          arMsg = 'يرجى الاتصال بالإنترنت للتحقق من رخصة المحرك الصوتي';
-          enMsg = 'Connect briefly to verify the speech engine license';
+          arMsg = 'يرجى الاتصال بالإنترنت لإتمام تشغيل التعرف الصوتي';
+          enMsg = 'Connect briefly to the internet to verify voice recognition';
         } else {
           arMsg = 'يرجى الاتصال بالإنترنت لتنزيل نموذج التلاوة لأول مرة';
           enMsg = 'Connect to the internet to download the Quran speech model';
@@ -165,8 +175,8 @@ class AppState extends ChangeNotifier {
       case TajweedErrorCode.invalidKey:
       case TajweedErrorCode.serverRejected:
         icon = Icons.vpn_key_off_rounded;
-        arMsg = 'تعذر التحقق من رخصة المحرك الذكي لهذا الجهاز أو التطبيق';
-        enMsg = 'Speech engine verification refused for this device or app';
+        arMsg = 'تعذر تشغيل التعرف الصوتي على هذا الجهاز';
+        enMsg = 'Voice recognition could not be verified on this device';
         break;
       case TajweedErrorCode.sdkTooOld:
         icon = Icons.system_update_rounded;
@@ -175,8 +185,8 @@ class AppState extends ChangeNotifier {
         break;
       case TajweedErrorCode.runtimeUnsupported:
         icon = Icons.devices_other_rounded;
-        arMsg = 'محرك التلاوة الذكي غير مدعوم في هذه البيئة أو المتصفح';
-        enMsg = 'Speech engine is not supported in this environment or browser';
+        arMsg = 'ميزة التعرف الصوتي غير مدعومة في هذا المتصفح أو الجهاز';
+        enMsg = 'Voice recognition is not supported on this device or browser';
         break;
       default:
         icon = Icons.error_outline_rounded;

@@ -20,6 +20,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   rq_legacy.VoiceSearchController? _search;
 
   TrackerConfig _config;
+  bool _isTajweed;
   bool _disposed = false;
 
   final _transcriptCtrl = StreamController<({String text, bool isFinal})>.broadcast();
@@ -43,7 +44,8 @@ class LegacyRecitationEngine extends RecitationEngine {
     required this.uiRepository,
     required TrackerConfig initialConfig,
     required bool initialTajweed,
-  }) : _config = initialConfig {
+  })  : _config = initialConfig,
+        _isTajweed = initialTajweed {
     _sherpaSub = _sherpa.transcriptionStream.listen(
       (res) {
         if (!res.isFinal && res.streamEpoch != _sherpa.currentStreamEpoch) return;
@@ -101,6 +103,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   }) async {
     if (_disposed) return;
     _config = config;
+    _isTajweed = isTajweed;
     if (!uiRepository.isLoaded) await uiRepository.loadAsset();
     if (_disposed) return;
     if (_ctrl == null) {
@@ -114,7 +117,7 @@ class LegacyRecitationEngine extends RecitationEngine {
         final ctrl = rq_legacy.HighlightingController(
           repository: repo,
           engine: _sherpa,
-          isTajweed: isTajweed,
+          isTajweed: _effectiveLegacyTajweed,
           config: _toLegacyConfig(config),
         );
         _ctrl = ctrl;
@@ -124,7 +127,7 @@ class LegacyRecitationEngine extends RecitationEngine {
         ctrl.activeAyah.addListener(_ayahListener!);
       } else {
         _ctrl!.updateConfig(_toLegacyConfig(config));
-        _ctrl!.setTajweedMode(isTajweed);
+        _ctrl!.setTajweedMode(_effectiveLegacyTajweed);
       }
 
       if (surah != null && surah > 0) {
@@ -135,7 +138,7 @@ class LegacyRecitationEngine extends RecitationEngine {
       }
     } else {
       _ctrl!.updateConfig(_toLegacyConfig(config));
-      _ctrl!.setTajweedMode(isTajweed);
+      _ctrl!.setTajweedMode(_effectiveLegacyTajweed);
     }
   }
 
@@ -196,18 +199,26 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   void finalize() => _ctrl?.finalize();
 
+  bool get _effectiveLegacyTajweed =>
+      _isTajweed && hasAnySupportedFallbackCheck(_config.tajweed);
+
   @override
   void updateConfig(TrackerConfig config) {
     _config = config;
     _ctrl?.updateConfig(_toLegacyConfig(config));
+    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
   }
 
   @override
-  void updateTajweedConfig(TajweedConfig config) {}
+  void updateTajweedConfig(TajweedConfig config) {
+    _config = _config.copyWith(tajweed: config);
+    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
+  }
 
   @override
   void setTajweedMode(bool active) {
-    _ctrl?.setTajweedMode(active);
+    _isTajweed = active;
+    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
   }
 
   rq_legacy.VoiceSearchController _ensureSearch() {
@@ -300,12 +311,24 @@ class LegacyRecitationEngine extends RecitationEngine {
     for (int w0 = 0; w0 < count; w0++) {
       final int status;
       final WordEvaluationVerdict verdict;
+      List<ReciterError>? errs;
       if (ctrl.isWordRed(ayah, w0, surah: surah)) {
         status = 3;
         verdict = WordEvaluationVerdict.skipped;
       } else if (ctrl.isWordYellow(ayah, w0, surah: surah)) {
-        status = 2;
-        verdict = WordEvaluationVerdict.tajweedWarning;
+        final mapped = ctrl
+                .getWordErrors(ayah, w0, surah: surah)
+                ?.map(_mapError)
+                .toList() ??
+            const <ReciterError>[];
+        final classified = classifyYellowWordErrors(
+          mapped,
+          isTajweed: _isTajweed,
+          tajweedConfig: _config.tajweed,
+        );
+        verdict = classified.verdict;
+        errs = classified.errors;
+        status = verdict == WordEvaluationVerdict.tajweedWarning ? 2 : 1;
       } else if (ctrl.isWordGreen(ayah, w0, surah: surah)) {
         status = 1;
         verdict = WordEvaluationVerdict.correct;
@@ -317,9 +340,6 @@ class LegacyRecitationEngine extends RecitationEngine {
       if (_lastWordStatus[key] == status) continue;
       _lastWordStatus[key] = status;
 
-      final errs = status == 2
-          ? ctrl.getWordErrors(ayah, w0, surah: surah)?.map(_mapError).toList()
-          : null;
       _wordCtrl.add(WordMatchedEvent(
         wordId: w0,
         surah: surah,
@@ -331,6 +351,88 @@ class LegacyRecitationEngine extends RecitationEngine {
         tajweedErrors: errs,
       ));
     }
+  }
+
+  /// Whether [config] enables any rule that the offline `recite_quran`
+  /// fallback evaluates (`tashkeel`, `letterSwap`, `madd`, `ghunnah`, `shaddah`).
+  ///
+  /// Notably excludes Qalqalah and plain-letter prolongation (`plainLetters`),
+  /// which `recite_quran` does not evaluate.
+  @visibleForTesting
+  static bool hasAnySupportedFallbackCheck(TajweedConfig config) =>
+      config.checkTashkeel ||
+      config.checkLetterSwap ||
+      config.checkMadd ||
+      config.checkGhunnah ||
+      config.checkShaddah;
+
+  /// Returns `true` if [error] belongs to a Tajweed/pronunciation rule
+  /// currently enabled in [config].
+  @visibleForTesting
+  static bool isErrorEnabledForConfig(
+    ReciterError error,
+    TajweedConfig config,
+  ) {
+    if (!config.isAnyCheckEnabled) return false;
+    switch (error.errorType) {
+      case ErrorCategory.tashkeel:
+        return config.checkTashkeel;
+      case ErrorCategory.normal:
+        return config.checkLetterSwap;
+      case ErrorCategory.tajweed:
+        final ruleType = error.expectedRule?.ruleType;
+        if (ruleType == null || ruleType == TajweedRuleType.other) {
+          return config.checkMadd ||
+              config.checkGhunnah ||
+              config.checkShaddah ||
+              config.checkQalqalah ||
+              config.checkPlainLetters;
+        }
+        if (ruleType.isMadd) return config.checkMadd;
+        return switch (ruleType) {
+          TajweedRuleType.ghunnah => config.checkGhunnah,
+          TajweedRuleType.shaddah => config.checkShaddah,
+          TajweedRuleType.qalqalah => config.checkQalqalah,
+          TajweedRuleType.plainLetter => config.checkPlainLetters,
+          _ => config.checkMadd,
+        };
+    }
+  }
+
+  /// Filters [errors] produced by the legacy fallback engine down to only the
+  /// rules enabled in [config].
+  @visibleForTesting
+  static List<ReciterError> filterTajweedErrors(
+    List<ReciterError> errors,
+    TajweedConfig config,
+  ) {
+    if (errors.isEmpty || !config.isAnyCheckEnabled) return const [];
+    return errors
+        .where((e) => isErrorEnabledForConfig(e, config))
+        .toList(growable: false);
+  }
+
+  /// Resolves final word verdict and error list after applying [isTajweed] and
+  /// [tajweedConfig] filtering to a word flagged yellow by `recite_quran`.
+  ///
+  /// When all detected errors belong to disabled rules, downgrades the verdict
+  /// cleanly to [WordEvaluationVerdict.correct] with `errors: null` to match
+  /// `quran_tarteel` primary behavior.
+  @visibleForTesting
+  static ({WordEvaluationVerdict verdict, List<ReciterError>? errors})
+      classifyYellowWordErrors(
+    List<ReciterError> mappedErrors, {
+    required bool isTajweed,
+    required TajweedConfig tajweedConfig,
+  }) {
+    if (!isTajweed || !tajweedConfig.isAnyCheckEnabled) {
+      return (verdict: WordEvaluationVerdict.correct, errors: null);
+    }
+    final filtered = filterTajweedErrors(mappedErrors, tajweedConfig);
+    if (filtered.isEmpty) {
+      return (verdict: WordEvaluationVerdict.correct, errors: null);
+    }
+    return (verdict: WordEvaluationVerdict.tajweedWarning, errors: filtered);
   }
 
   rq_legacy.TrackerConfig _toLegacyConfig(TrackerConfig c) =>
@@ -348,6 +450,30 @@ class LegacyRecitationEngine extends RecitationEngine {
         enableAutoReanchor: c.enableAutoReanchor,
         reanchorStallThreshold: c.reanchorStallThreshold,
       );
+
+  /// Maps a concrete `recite_quran` rule subclass to its canonical
+  /// `quran_tarteel` rule ID and `ghunnaExpected` count via runtime type checks
+  /// (never via fragile display-name substring matching).
+  @visibleForTesting
+  static (int ruleId, int ghunnaExpected) mapLegacyRuleId(
+    rq_legacy.TajweedRule rule,
+  ) =>
+      switch (rule) {
+        rq_legacy.NormalMaddRule() => (1, 0),
+        rq_legacy.MonfaselMaddRule() => (2, 0),
+        rq_legacy.MottaselMaddRule() => (3, 0),
+        rq_legacy.MottaselMaddPauseRule() => (4, 0),
+        rq_legacy.AaredMaddRule() => (5, 0),
+        rq_legacy.LazemMaddRule() => (6, 0),
+        rq_legacy.LeenMaddRule() => (7, 0),
+        rq_legacy.ShaddahRule() => (9, 0),
+        rq_legacy.MushaddadGhunnahRule() => (10, 2),
+        rq_legacy.MaddRule(:final goldenLen) => (
+            goldenLen >= 6 ? 6 : (goldenLen >= 4 ? 3 : 1),
+            0,
+          ),
+        _ => (1, 0),
+      };
 
   ReciterError _mapError(rq_legacy.ReciterError e) {
     final cat = switch (e.errorType) {
@@ -369,31 +495,12 @@ class LegacyRecitationEngine extends RecitationEngine {
     TajweedRule? mappedRule;
     final legacyRule = e.expectedRule;
     if (legacyRule != null) {
-      final en = legacyRule.name.en.toLowerCase();
-      final int ruleId;
-      if (legacyRule is rq_legacy.ShaddahRule) {
-        ruleId = 9;
-      } else if (legacyRule is rq_legacy.MushaddadGhunnahRule) {
-        ruleId = 10;
-      } else if (en.contains('qalqalah')) {
-        ruleId = 8;
-      } else if (en.contains('lazem')) {
-        ruleId = 6;
-      } else if (en.contains('monfasel')) {
-        ruleId = 2;
-      } else if (en.contains('mottasel')) {
-        ruleId = 3;
-      } else if (en.contains('aared')) {
-        ruleId = 5;
-      } else if (en.contains('leen')) {
-        ruleId = 7;
-      } else {
-        ruleId = 1;
-      }
+      final (ruleId, ghunnaExpected) = mapLegacyRuleId(legacyRule);
       mappedRule = TajweedRuleFactory.instantiateFromId(
         ruleId,
         legacyRule.goldenLen,
         _config.recitationSpeed,
+        ghunnaExpected,
       );
     }
     return ReciterError(

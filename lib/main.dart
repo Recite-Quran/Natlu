@@ -390,6 +390,7 @@ class _OrchestratorState extends State<_Orchestrator>
         ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
       ),
       onEngineModeChanged: (usingFallback, reason) {
+        AppState.instance.setUsingFallback(usingFallback);
         _log(
           'ASR',
           usingFallback
@@ -399,6 +400,7 @@ class _OrchestratorState extends State<_Orchestrator>
         if (mounted) setState(() {});
       },
     );
+    AppState.instance.setUsingFallback(_engine.isUsingFallback);
     _engineErrorSub = _engine.onEngineError.listen((err) {
       if (!mounted) return;
       _resetActiveCaptureOnEngineError();

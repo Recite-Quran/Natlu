@@ -108,6 +108,7 @@ class TarteelRecitationEngine extends RecitationEngine {
         _scorer.isInitialized &&
         surah != null &&
         surah > 0) {
+      _scorer.updateConfig(config);
       _scorer.setTajweedMode(isTajweed);
       if (ayah != null && ayah > 0) {
         _scorer.setTargetAyah(surah, ayah);

@@ -14,10 +14,7 @@ enum PermissionReason { tracking, voiceSearch }
 class PermissionDialog extends StatelessWidget {
   final PermissionReason reason;
 
-  const PermissionDialog({
-    super.key,
-    required this.reason,
-  });
+  const PermissionDialog({super.key, required this.reason});
 
   @override
   Widget build(BuildContext context) {
@@ -27,16 +24,14 @@ class PermissionDialog extends StatelessWidget {
     final title = isAr ? 'إذن مطلوب' : 'Permission Required';
     final message = isAr
         ? (reason == PermissionReason.tracking
-            ? 'نحتاج إلى صلاحية الميكروفون لتتبع التلاوة. يرجى تفعيلها من الإعدادات.'
-            : 'نحتاج إلى صلاحية الميكروفون للبحث الصوتي. يرجى تفعيلها من الإعدادات.')
+              ? 'نحتاج إلى صلاحية الميكروفون لتتبع التلاوة. يرجى تفعيلها من الإعدادات.'
+              : 'نحتاج إلى صلاحية الميكروفون للبحث الصوتي. يرجى تفعيلها من الإعدادات.')
         : (reason == PermissionReason.tracking
-            ? 'Microphone access is needed for recitation tracking. Please enable it in Settings.'
-            : 'Microphone access is needed for Voice Search. Please enable it in Settings.');
+              ? 'Microphone access is needed for recitation tracking. Please enable it in Settings.'
+              : 'Microphone access is needed for Voice Search. Please enable it in Settings.');
 
     return AppDialog(
-      heroIcon: const AppDialogHeroIcon(
-        icon: Icons.mic_off_rounded,
-      ),
+      heroIcon: const AppDialogHeroIcon(icon: Icons.mic_off_rounded),
       title: title,
       subtitle: message,
       primaryAction: PlatformCapabilities.isMobile
@@ -77,17 +72,16 @@ class ModelDownloadDialog extends StatelessWidget {
       heroIcon: const AppDialogHeroIcon(icon: Icons.download_rounded),
       title: isAr ? 'تحميل نموذج التلاوة' : 'Download Recitation Model',
       subtitle: isAr
-          ? 'للحصول على تصحيح أفضل وتجويد أدق، حمّل هذا النموذج (~50 ميجابايت لمرة واحدة). سيظل التطبيق يعمل إذا تخطيت التحميل.'
-          : 'If you want better correction and accuracy, download this model (~50 MB, one-time). The app can still work if you skip.',
+          ? 'يرجى تنزيل حزمة التعرف الصوتي لمرة واحدة (~50 ميجابايت) لبدء متابعة التلاوة والتجويد.'
+          : 'Download the on-device voice recognition package (~50 MB, one-time setup) to track recitation and Tajweed.',
       primaryAction: AppDialogActionItem(
         label: isAr ? 'تحميل' : 'Download',
         onPressed: () => Navigator.pop(context, true),
       ),
       secondaryAction: AppDialogActionItem(
-        label: isAr ? 'تخطي' : 'Skip',
+        label: isAr ? 'لاحقاً' : 'Later',
         onPressed: () => Navigator.pop(context, false),
       ),
     );
   }
 }
-
