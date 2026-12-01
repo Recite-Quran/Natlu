@@ -32,6 +32,11 @@ enum SdkFailureCategory {
   /// Device disk full / storage I/O failure.
   storageFailure,
 
+  /// Local API misuse, normal cancellation, or session lifecycle race
+  /// (e.g. `session_closed`, `cancelled`, `session_open`). Must NOT trigger
+  /// fallback or accumulate a cooldown against Primary.
+  apiLifecycle,
+
   /// Unexpected runtime crash or session failure during active inference.
   runtimeCrash,
 }
@@ -185,12 +190,13 @@ class EngineHealthStore extends ChangeNotifier {
       return switch (error.code) {
         QuranTarteelErrorCode.microphonePermissionDenied =>
           SdkFailureCategory.nonSdkHardwareOrPermission,
+        QuranTarteelErrorCode.uninitialized ||
+        QuranTarteelErrorCode.disposed =>
+          SdkFailureCategory.apiLifecycle,
         QuranTarteelErrorCode.missingAcousticHead ||
         QuranTarteelErrorCode.isolateStartTimeout ||
         QuranTarteelErrorCode.invalidReferenceData ||
-        QuranTarteelErrorCode.missingCalibrationThreshold ||
-        QuranTarteelErrorCode.uninitialized ||
-        QuranTarteelErrorCode.disposed =>
+        QuranTarteelErrorCode.missingCalibrationThreshold =>
           SdkFailureCategory.runtimeCrash,
       };
     }
@@ -227,10 +233,11 @@ class EngineHealthStore extends ChangeNotifier {
         TajweedErrorCode.referenceMissing ||
         TajweedErrorCode.invalidArgument ||
         TajweedErrorCode.clientExists ||
-        TajweedErrorCode.sessionOpen ||
+        TajweedErrorCode.sessionOpen =>
+          SdkFailureCategory.runtimeCrash,
         TajweedErrorCode.sessionClosed ||
         TajweedErrorCode.cancelled =>
-          SdkFailureCategory.runtimeCrash,
+          SdkFailureCategory.apiLifecycle,
         _ => SdkFailureCategory.runtimeCrash,
       };
     }
@@ -238,17 +245,27 @@ class EngineHealthStore extends ChangeNotifier {
     return SdkFailureCategory.runtimeCrash;
   }
 
-  /// Whether [error] represents a local hardware/permission/interruption issue
-  /// that must NOT cause a fallback to the legacy offline engine.
-  static bool shouldTriggerFallback(Object error) =>
-      classify(error) != SdkFailureCategory.nonSdkHardwareOrPermission;
+  /// Whether [error] is a benign local stream/cancellation lifecycle event that
+  /// should neither trigger fallback nor surface a failure banner to the user.
+  static bool isBenignLifecycle(Object error) =>
+      classify(error) == SdkFailureCategory.apiLifecycle;
+
+  /// Whether [error] represents an external/SDK failure that should trigger
+  /// fallback to the offline engine (excludes hardware/permissions/interrupts
+  /// and normal session lifecycle closures/cancellations).
+  static bool shouldTriggerFallback(Object error) {
+    final category = classify(error);
+    return category != SdkFailureCategory.nonSdkHardwareOrPermission &&
+        category != SdkFailureCategory.apiLifecycle;
+  }
 
   /// Records an SDK failure and computes the next recovery cooldown.
   /// Returns `true` if fallback should be activated, `false` if this was a
-  /// non-SDK error (e.g. mic denied).
+  /// non-fallback error (e.g. mic denied or cancelled/closed lifecycle race).
   Future<bool> recordFailure(Object error) async {
     final category = classify(error);
-    if (category == SdkFailureCategory.nonSdkHardwareOrPermission) {
+    if (category == SdkFailureCategory.nonSdkHardwareOrPermission ||
+        category == SdkFailureCategory.apiLifecycle) {
       return false;
     }
 
@@ -260,8 +277,7 @@ class EngineHealthStore extends ChangeNotifier {
         ? error.code
         : (error is QuranTarteelException ? error.code.name : error.runtimeType.toString());
     _lastNeeds = error is TajweedError ? error.cause?.needs : null;
-    if (category == SdkFailureCategory.corruptLocalModel &&
-        _consecutiveFailures == 1) {
+    if (category == SdkFailureCategory.corruptLocalModel) {
       _needsModelPurge = true;
     }
 
@@ -360,7 +376,9 @@ class EngineHealthStore extends ChangeNotifier {
           2 => const Duration(hours: 6),
           _ => const Duration(hours: 24),
         },
-      SdkFailureCategory.nonSdkHardwareOrPermission => Duration.zero,
+      SdkFailureCategory.nonSdkHardwareOrPermission ||
+      SdkFailureCategory.apiLifecycle =>
+        Duration.zero,
     };
   }
 

@@ -7,6 +7,13 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 /// `quranlab_tajweedformer`'s `TajweedClient` -> `TajweedModel` -> `TajweedSession`
 /// and decoding via [TajweedTakeDecoder].
 class AppSdkRunner {
+  static const Duration _clientCreateTimeout = Duration(seconds: 10);
+  static const Duration _storageTimeout = Duration(seconds: 5);
+  static const Duration _diagnoseTimeout = Duration(seconds: 4);
+  static const Duration _sessionOpenTimeout = Duration(seconds: 8);
+  static const Duration _finishTimeout = Duration(seconds: 4);
+  static const Duration _closeTimeout = Duration(seconds: 3);
+
   final String apiKey;
   final TajweedClientOptions? clientOptions;
 
@@ -28,6 +35,13 @@ class AppSdkRunner {
     });
     return completer.future;
   }
+
+  static Future<T> _withTimeout<T>(
+    Future<T> future,
+    Duration timeout,
+    TajweedError Function() onTimeout,
+  ) =>
+      future.timeout(timeout, onTimeout: () => throw onTimeout());
 
   TajweedClient? _client;
   TajweedModel? _model;
@@ -65,13 +79,21 @@ class AppSdkRunner {
     }
     final existing = _client;
     if (existing != null) return existing;
-    final client = await TajweedClient.create(
-      apiKey,
-      options: clientOptions ?? const TajweedClientOptions(),
+    final client = await _withTimeout(
+      TajweedClient.create(
+        apiKey,
+        options: clientOptions ?? const TajweedClientOptions(),
+      ),
+      _clientCreateTimeout,
+      () => const TajweedError(
+        TajweedErrorCode.needsConnection,
+        'TajweedClient initialization timed out.',
+        cause: TajweedErrorCause(stage: 'config', reason: 'timeout'),
+      ),
     );
     if (_disposed) {
       try {
-        await client.close();
+        await client.close().timeout(_closeTimeout);
       } catch (_) {}
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
@@ -84,7 +106,15 @@ class AppSdkRunner {
     return _withNativeLock(() async {
       if (_disposed) return false;
       final client = await _ensureClientLocked();
-      final storage = await client.storage();
+      final storage = await _withTimeout(
+        client.storage(),
+        _storageTimeout,
+        () => const TajweedError(
+          TajweedErrorCode.needsConnection,
+          'Checking cached TajweedFormer storage timed out.',
+          cause: TajweedErrorCause(stage: 'storage', reason: 'timeout'),
+        ),
+      );
       return storage.models.isNotEmpty;
     });
   }
@@ -97,7 +127,7 @@ class AppSdkRunner {
       return await _withNativeLock(() async {
         if (_disposed) return null;
         final client = await _ensureClientLocked();
-        return await client.diagnose();
+        return await client.diagnose().timeout(_diagnoseTimeout);
       });
     } catch (_) {
       return null;
@@ -114,7 +144,7 @@ class AppSdkRunner {
         final client = await _ensureClientLocked();
         _model = null;
         _decoder = null;
-        await client.removeModels();
+        await client.removeModels().timeout(_storageTimeout);
       });
     } catch (_) {}
   }
@@ -146,7 +176,10 @@ class AppSdkRunner {
       if (ready != null) return ready;
 
       final client = await _ensureClientLocked();
-      final model = await client.model(onProgress: onDownloadProgress);
+      final model = await _awaitModelWithWatchdog(
+        client: client,
+        onDownloadProgress: onDownloadProgress,
+      );
       if (_disposed) {
         try {
           await model.close();
@@ -157,6 +190,98 @@ class AppSdkRunner {
       _decoder = TajweedTakeDecoder(vocab: model.tokens);
       return model;
     });
+  }
+
+  /// Waits for [client.model] with a bounded startup timeout (before first
+  /// progress byte arrives) and a progress-resetting stall timeout during active
+  /// downloads so blackholed CDNs or hung lease checks fail fast without aborting
+  /// slow healthy transfers.
+  Future<TajweedModel> _awaitModelWithWatchdog({
+    required TajweedClient client,
+    void Function(int done, int total)? onDownloadProgress,
+  }) {
+    const Duration preByteTimeout = Duration(seconds: 12);
+    const Duration stallTimeout = Duration(seconds: 25);
+
+    final completer = Completer<TajweedModel>();
+    bool timedOut = false;
+    bool receivedBytes = false;
+    int lastDone = -1;
+    Timer? watchdog;
+
+    void scheduleWatchdog(Duration duration, String stageReason) {
+      watchdog?.cancel();
+      watchdog = Timer(duration, () {
+        if (completer.isCompleted) return;
+        timedOut = true;
+        completer.completeError(
+          TajweedError(
+            TajweedErrorCode.needsConnection,
+            stageReason,
+            cause: const TajweedErrorCause(
+              stage: 'download',
+              reason: 'timeout',
+              needs: TajweedErrorCause.needsModel,
+            ),
+          ),
+        );
+      });
+    }
+
+    scheduleWatchdog(
+      preByteTimeout,
+      'TajweedFormer model check/download timed out before data arrived.',
+    );
+
+    final Future<TajweedModel> rawFuture = client.model(
+      onProgress: (done, total) {
+        if (timedOut || _disposed) return;
+        if (done > 0) {
+          if (!receivedBytes || done > lastDone) {
+            receivedBytes = true;
+            lastDone = done;
+            scheduleWatchdog(
+              stallTimeout,
+              'TajweedFormer model download stalled without progress.',
+            );
+          }
+        }
+        onDownloadProgress?.call(done, total);
+      },
+    );
+
+    rawFuture.then(
+      (model) {
+        watchdog?.cancel();
+        if (timedOut || _disposed) {
+          // Ensure a late-resolving native model handle does not leak.
+          unawaited(
+            _withNativeLock(() async {
+              try {
+                await model.close();
+              } catch (_) {}
+            }).catchError((_) {}),
+          );
+          if (!completer.isCompleted) {
+            completer.completeError(
+              const QuranTarteelException(QuranTarteelErrorCode.disposed),
+            );
+          }
+          return;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(model);
+        }
+      },
+      onError: (Object err, StackTrace st) {
+        watchdog?.cancel();
+        if (!completer.isCompleted) {
+          completer.completeError(err, st);
+        }
+      },
+    );
+
+    return completer.future;
   }
 
   void _emitError(Object error, StackTrace stackTrace) {
@@ -183,18 +308,32 @@ class AppSdkRunner {
     final model = _model;
     if (model == null || _disposed || epoch != _streamEpoch) return;
 
+    await _chunkSub?.cancel();
+    _chunkSub = null;
+    await _eventSub?.cancel();
+    _eventSub = null;
+
     final decoder = TajweedTakeDecoder(vocab: model.tokens);
     _decoder = decoder;
     _sawFinalChunk = false;
 
-    final session = await model.session(
-      options: const TajweedSessionOptions(
-        heads: TajweedTakeDecoder.activeHeads,
-        topK: TajweedTakeDecoder.defaultTopK,
+    final session = await _withTimeout(
+      model.session(
+        options: const TajweedSessionOptions(
+          heads: TajweedTakeDecoder.activeHeads,
+          topK: TajweedTakeDecoder.defaultTopK,
+        ),
+      ),
+      _sessionOpenTimeout,
+      () => const TajweedError(
+        TajweedErrorCode.engineFailed,
+        'Opening TajweedFormer session timed out.',
       ),
     );
     if (_disposed || epoch != _streamEpoch) {
-      await session.cancel();
+      try {
+        await session.cancel().timeout(_closeTimeout);
+      } catch (_) {}
       return;
     }
 
@@ -217,24 +356,32 @@ class AppSdkRunner {
       (event) {
         if (event is TajweedBackendChanged && event.fromChunk == 0) {
           decoder.resetTake();
-        } else if (event is TajweedEnded &&
-            event.reason == TajweedEndReason.error) {
-          final err = event.error ??
-              const TajweedError(
-                TajweedErrorCode.engineFailed,
-                'TajweedFormer session ended unexpectedly with an error.',
-              );
-          _emitError(err, StackTrace.current);
+        } else if (event is TajweedEnded) {
+          if (identical(_session, session)) {
+            _session = null;
+            decoder.resetTake();
+          }
+          if (event.reason == TajweedEndReason.error) {
+            final err = event.error ??
+                const TajweedError(
+                  TajweedErrorCode.engineFailed,
+                  'TajweedFormer session ended unexpectedly with an error.',
+                );
+            _emitError(err, StackTrace.current);
+          }
         }
       },
       onError: _emitError,
     );
   }
 
-  Future<void> _closeCurrentSessionLocked({required bool flush}) async {
+  Future<void> _closeCurrentSessionLocked({
+    required bool flush,
+    int? flushEpoch,
+  }) async {
     final session = _session;
     final decoder = _decoder;
-    final epoch = _streamEpoch;
+    final epoch = flushEpoch ?? _streamEpoch;
     _session = null;
 
     await _chunkSub?.cancel();
@@ -244,16 +391,29 @@ class AppSdkRunner {
 
     if (session == null) return;
     if (flush) {
-      final heads = await session.finish();
-      if (!_sawFinalChunk &&
-          decoder != null &&
-          !_transcriptController.isClosed) {
-        final finalResult =
-            decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
-        _transcriptController.add(finalResult);
+      try {
+        final heads = await session.finish().timeout(_finishTimeout);
+        if (!_sawFinalChunk &&
+            decoder != null &&
+            !_transcriptController.isClosed) {
+          final finalResult =
+              decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
+          _transcriptController.add(finalResult);
+        }
+      } on TajweedError catch (e) {
+        if (e.code != TajweedErrorCode.cancelled &&
+            e.code != TajweedErrorCode.sessionClosed) {
+          rethrow;
+        }
+      } on TimeoutException {
+        try {
+          await session.cancel().timeout(_closeTimeout);
+        } catch (_) {}
       }
     } else {
-      await session.cancel();
+      try {
+        await session.cancel().timeout(_closeTimeout);
+      } catch (_) {}
     }
   }
 
@@ -270,7 +430,23 @@ class AppSdkRunner {
         }
         final session = _session;
         if (session == null || pushEpoch != _streamEpoch) return;
-        await session.pushInt16(copy);
+        try {
+          await session.pushInt16(copy);
+        } on TajweedError catch (e) {
+          if (e.code == TajweedErrorCode.sessionClosed &&
+              identical(_session, session) &&
+              pushEpoch == _streamEpoch &&
+              !_disposed) {
+            _session = null;
+            await _openPushSessionLocked(pushEpoch);
+            final reopened = _session;
+            if (reopened != null && pushEpoch == _streamEpoch && !_disposed) {
+              await reopened.pushInt16(copy);
+            }
+          } else {
+            rethrow;
+          }
+        }
       }).catchError((_) {}));
     }
 
@@ -291,10 +467,11 @@ class AppSdkRunner {
 
   void flushThenReset() {
     if (_disposed || _model == null) return;
-    unawaited(_enqueueOp<void>(() async {
-      await _closeCurrentSessionLocked(flush: true);
-    }).catchError((_) {}));
+    final flushEpoch = _streamEpoch;
     _streamEpoch++;
+    unawaited(_enqueueOp<void>(() async {
+      await _closeCurrentSessionLocked(flush: true, flushEpoch: flushEpoch);
+    }).catchError((_) {}));
     _decoder?.resetTake();
   }
 
@@ -322,19 +499,19 @@ class AppSdkRunner {
     await eventSub?.cancel();
     if (session != null) {
       try {
-        await session.cancel();
+        await session.cancel().timeout(_closeTimeout);
       } catch (_) {}
     }
 
     await _withNativeLock(() async {
       if (model != null) {
         try {
-          await model.close();
+          await model.close().timeout(_closeTimeout);
         } catch (_) {}
       }
       if (closeClient && client != null) {
         try {
-          await client.close();
+          await client.close().timeout(_closeTimeout);
         } catch (_) {}
       }
     });

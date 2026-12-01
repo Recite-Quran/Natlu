@@ -4,287 +4,17 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
-import 'app_sdk_runner.dart';
-import 'engine_health_store.dart';
-import 'legacy_engine.dart';
-
-/// Unified ASR + word-scoring + voice-search contract consumed by
-/// [HighlightingController] and `main.dart`.
-abstract class RecitationEngine {
-  bool get isInitialized;
-  TajweedSharing? get sharing;
-  TajweedConfig get tajweedConfig;
-  int get targetSurah;
-
-  Stream<({String text, bool isFinal})> get onTranscript;
-  Stream<WordMatchedEvent> get onWordEvaluated;
-  Stream<AutoReanchorEvent> get onAutoReanchored;
-  Stream<bool> get onSearchLoadingChanged;
-  Stream<VoiceSearchResult?> get onSearchResult;
-  Stream<Object> get onEngineError;
-  VoiceSearchResult? get currentSearchResult;
-
-  Future<bool> isModelCached();
-  Future<void> initialize({void Function(int done, int total)? onDownloadProgress});
-  Future<void> prepareTracker({
-    int? surah,
-    int? ayah,
-    required TrackerConfig config,
-    required bool isTajweed,
-  });
-
-  void transcribe(Int16List audioChunk, {bool isFinal = false});
-  void resetBuffer();
-  void flushThenReset();
-
-  Future<void> setTargetSurah(
-    int surah, {
-    bool preserveOtherSurahStates = false,
-    bool clearTargetSurah = true,
-  });
-  void setTargetAyah(int surah, int ayah);
-  void jumpToWord(int globalWordIndex);
-  void resetTracker();
-  void resumeTracking(int surah, int ayah);
-  void finalize();
-  void updateConfig(TrackerConfig config);
-  void updateTajweedConfig(TajweedConfig config);
-  void setTajweedMode(bool active);
-
-  Future<void> startSearch();
-  Future<({int surah, int ayah})?> processRealtimeSearch(String text);
-  Future<({int surah, int ayah})?> stopSearch(String finalText);
-  void clearSearch();
-
-  void destroy();
-}
-
-/// Primary engine backed by `quran_tarteel` (`quranlab_tajweedformer`).
-class TarteelRecitationEngine implements RecitationEngine {
-  final QuranRepository repository;
-  final AppSdkRunner _sdk;
-  final QuranScorer _scorer;
-  final VoiceSearchController _search;
-
-  final _transcriptCtrl =
-      StreamController<({String text, bool isFinal})>.broadcast();
-  final _errorCtrl = StreamController<Object>.broadcast();
-  StreamSubscription<TranscriptionResult>? _transcriptSub;
-  bool _disposed = false;
-
-  TarteelRecitationEngine({
-    required this.repository,
-    required String apiKey,
-    TajweedClientOptions? clientOptions,
-    required TrackerConfig initialConfig,
-    required bool initialTajweed,
-    List<String> ignoreSearchPrefixes = const [],
-  })  : _sdk = AppSdkRunner(apiKey: apiKey, clientOptions: clientOptions),
-        _scorer = QuranScorer(
-          repository: repository,
-          config: initialConfig,
-          isTajweed: initialTajweed,
-        ),
-        _search = VoiceSearchController(
-          repository: repository,
-          ignorePrefixes: ignoreSearchPrefixes,
-        ) {
-    _transcriptSub = _sdk.transcriptionStream.listen(
-      (res) {
-        if (!res.isFinal && res.streamEpoch != _sdk.currentStreamEpoch) return;
-        if (!_transcriptCtrl.isClosed) {
-          _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
-        }
-        if (_scorer.isInitialized) {
-          _scorer.feedTranscript(res);
-        }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_disposed && !_errorCtrl.isClosed) {
-          _errorCtrl.add(error);
-        }
-      },
-    );
-  }
-
-  @override
-  bool get isInitialized => _sdk.isInitialized;
-  @override
-  TajweedSharing? get sharing => _sdk.sharing;
-  @override
-  TajweedConfig get tajweedConfig => _scorer.tajweedConfig;
-  @override
-  int get targetSurah => _scorer.targetSurah;
-
-  @override
-  Stream<({String text, bool isFinal})> get onTranscript =>
-      _transcriptCtrl.stream;
-  @override
-  Stream<WordMatchedEvent> get onWordEvaluated => _scorer.onWordEvaluated;
-  @override
-  Stream<AutoReanchorEvent> get onAutoReanchored => _scorer.onAutoReanchored;
-  @override
-  Stream<bool> get onSearchLoadingChanged => _search.onIndexLoadingChanged;
-  @override
-  Stream<VoiceSearchResult?> get onSearchResult => _search.onSearchResult;
-  @override
-  Stream<Object> get onEngineError => _errorCtrl.stream;
-  @override
-  VoiceSearchResult? get currentSearchResult => _search.currentResult;
-
-  @override
-  Future<bool> isModelCached() => _sdk.isModelCached();
-
-  Future<TajweedDiagnosis?> diagnose() => _sdk.diagnose();
-
-  Future<void> removeCachedModels() => _sdk.removeCachedModels();
-
-  @override
-  Future<void> initialize({
-    void Function(int done, int total)? onDownloadProgress,
-  }) =>
-      _sdk.initialize(onDownloadProgress: onDownloadProgress);
-
-  @override
-  Future<void> prepareTracker({
-    int? surah,
-    int? ayah,
-    required TrackerConfig config,
-    required bool isTajweed,
-  }) async {
-    if (!repository.isLoaded) await repository.loadAsset();
-    if (!_scorer.isInitialized && repository.isLoaded) {
-      await _scorer.initialize();
-    }
-    if (repository.isLoaded &&
-        _scorer.isInitialized &&
-        surah != null &&
-        surah > 0) {
-      _scorer.setTajweedMode(isTajweed);
-      if (ayah != null && ayah > 0) {
-        _scorer.setTargetAyah(surah, ayah);
-      } else {
-        _scorer.setTargetSurah(surah);
-      }
-    }
-  }
-
-  @override
-  void transcribe(Int16List audioChunk, {bool isFinal = false}) =>
-      _sdk.transcribe(audioChunk, isFinal: isFinal);
-
-  @override
-  void resetBuffer() => _sdk.resetBuffer();
-
-  @override
-  void flushThenReset() => _sdk.flushThenReset();
-
-  @override
-  Future<void> setTargetSurah(
-    int surah, {
-    bool preserveOtherSurahStates = false,
-    bool clearTargetSurah = true,
-  }) async {
-    if (_scorer.isInitialized) _scorer.setTargetSurah(surah);
-  }
-
-  @override
-  void setTargetAyah(int surah, int ayah) {
-    if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.setTargetAyah(surah, ayah);
-    }
-    _sdk.resetBuffer();
-    _scorer.resetBuffer();
-  }
-
-  @override
-  void jumpToWord(int globalWordIndex) {
-    if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.jumpToWord(globalWordIndex);
-    }
-  }
-
-  @override
-  void resetTracker() {
-    _sdk.resetBuffer();
-    _scorer.resetBuffer();
-  }
-
-  @override
-  void resumeTracking(int surah, int ayah) {
-    if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.jumpToWord(repository.getAyahStartGlobalIndex(surah, ayah));
-    }
-    _sdk.resetBuffer();
-    _scorer.resetBuffer();
-  }
-
-  @override
-  void finalize() {
-    _sdk.resetBuffer();
-    _scorer.resetBuffer();
-  }
-
-  @override
-  void updateConfig(TrackerConfig config) => _scorer.updateConfig(config);
-
-  @override
-  void updateTajweedConfig(TajweedConfig config) =>
-      _scorer.updateTajweedConfig(config);
-
-  @override
-  void setTajweedMode(bool active) => _scorer.setTajweedMode(active);
-
-  @override
-  Future<void> startSearch() => _search.startSearch();
-
-  @override
-  Future<({int surah, int ayah})?> processRealtimeSearch(String text) async {
-    final res = await _search.processRealtime(text);
-    final top = res?.topMatch;
-    return top != null ? (surah: top.surah, ayah: top.ayah) : null;
-  }
-
-  @override
-  Future<({int surah, int ayah})?> stopSearch(String finalText) async {
-    final res = await _search.stopSearch(finalText);
-    final top = res?.topMatch;
-    return top != null ? (surah: top.surah, ayah: top.ayah) : null;
-  }
-
-  @override
-  void clearSearch() => _search.clear();
-
-  Future<void> destroyAsync({bool closeClient = true}) async {
-    if (_disposed) return;
-    _disposed = true;
-    await _transcriptSub?.cancel();
-    _transcriptSub = null;
-    _search.dispose();
-    _scorer.dispose();
-    await _sdk.destroyAsync(closeClient: closeClient);
-    if (!_transcriptCtrl.isClosed) {
-      await _transcriptCtrl.close();
-    }
-    if (!_errorCtrl.isClosed) {
-      await _errorCtrl.close();
-    }
-  }
-
-  @override
-  void destroy() {
-    unawaited(destroyAsync());
-  }
-}
+import 'recitation_engine.dart';
 
 /// Coordinates [TarteelRecitationEngine] (primary) and [LegacyRecitationEngine]
 /// (offline fallback) with:
 /// - Persisted failure classification & exponential backoff ([EngineHealthStore])
 /// - Pre-download eligibility gating (never prompts model download when offline
 ///   or when SDK/device is known rejected)
-/// - Live runtime/session error interception & mid-take fallback
+/// - Live runtime/session error interception & immediate fallback without
+///   blocking on slow/hung native teardown
 /// - Non-blocking background recovery back to Primary when conditions recover
-class FallbackRecitationEngine implements RecitationEngine {
+class FallbackRecitationEngine extends RecitationEngine {
   final QuranRepository repository;
   final String apiKey;
   final TajweedClientOptions? clientOptions;
@@ -302,6 +32,7 @@ class FallbackRecitationEngine implements RecitationEngine {
   ) _fallbackFactory;
 
   final void Function(bool usingFallback, Object? reason)? onEngineModeChanged;
+  final ({int surah, int ayah}) Function()? currentCoordinate;
 
   late TrackerConfig _lastConfig;
   late bool _lastTajweed;
@@ -319,7 +50,7 @@ class FallbackRecitationEngine implements RecitationEngine {
 
   Future<void>? _initFuture;
   Future<void> _switchOp = Future<void>.value();
-  Future<void>? _probeFuture;
+  Future<bool>? _probeFuture;
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
@@ -344,6 +75,7 @@ class FallbackRecitationEngine implements RecitationEngine {
     RecitationEngine Function(TrackerConfig config, bool isTajweed)?
         fallbackFactory,
     this.onEngineModeChanged,
+    this.currentCoordinate,
   })  : _lastConfig = initialConfig,
         _lastTajweed = initialTajweed,
         healthStore = healthStore ?? EngineHealthStore(),
@@ -369,6 +101,19 @@ class FallbackRecitationEngine implements RecitationEngine {
   bool get isUsingFallback => _usingFallback;
   bool get hasPendingPrimaryPromotion => _pendingPrimaryPromotion;
   bool get isSessionBusy => _isSessionBusy;
+  bool get shouldCheckPrimaryInForeground =>
+      _usingFallback &&
+      !_isSessionBusy &&
+      !_inVoiceSearch &&
+      !_userDeferredDownloadThisSession &&
+      healthStore.canAttemptPrimary;
+
+  void _syncLastCoordinate() {
+    final coord = currentCoordinate?.call();
+    if (coord == null) return;
+    if (coord.surah > 0) _lastSurah = coord.surah;
+    if (coord.ayah > 0) _lastAyah = coord.ayah;
+  }
 
   void setSessionBusy(bool busy) {
     _isSessionBusy = busy;
@@ -412,10 +157,6 @@ class FallbackRecitationEngine implements RecitationEngine {
   bool get isInitialized => _active?.isInitialized ?? false;
   @override
   TajweedSharing? get sharing => _active?.sharing;
-  @override
-  TajweedConfig get tajweedConfig => _engine.tajweedConfig;
-  @override
-  int get targetSurah => _engine.targetSurah;
 
   @override
   Stream<({String text, bool isFinal})> get onTranscript =>
@@ -449,14 +190,19 @@ class FallbackRecitationEngine implements RecitationEngine {
 
   Future<void> _destroyEngineCleanly(RecitationEngine? engine) async {
     if (engine == null) return;
-    if (engine is TarteelRecitationEngine) {
-      await engine.destroyAsync(closeClient: true);
-    } else {
-      engine.destroy();
-    }
+    await engine.destroyAsync();
   }
 
-  Future<RecitationEngine> _switchToFallbackLocked(Object? reason) async {
+  Future<void> _purgeModelsIfNeeded(RecitationEngine primary) async {
+    if (!healthStore.needsModelPurge) return;
+    await primary.removeCachedModels();
+    await healthStore.markModelPurged();
+  }
+
+  /// Switches immediately to offline [LegacyRecitationEngine] without blocking on
+  /// slow/hung native Primary teardown (`AppSdkRunner._nativeLifecycleLock`
+  /// still serializes any future Primary creation safely in the background).
+  RecitationEngine _switchToFallbackLocked(Object? reason) {
     if (_disposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
@@ -473,7 +219,7 @@ class FallbackRecitationEngine implements RecitationEngine {
     final previous = _active;
     final legacy = _fallbackFactory(_lastConfig, _lastTajweed);
     _attach(legacy, isFallback: true);
-    await _destroyEngineCleanly(previous);
+    unawaited(_destroyEngineCleanly(previous));
     onEngineModeChanged?.call(true, reason);
     return legacy;
   }
@@ -483,6 +229,9 @@ class FallbackRecitationEngine implements RecitationEngine {
     Object error,
   ) async {
     if (_disposed || !identical(_active, sourceEngine)) return;
+
+    // Benign session stop/cancellation races must never fall back or flash UI errors.
+    if (EngineHealthStore.isBenignLifecycle(error)) return;
 
     if (!EngineHealthStore.shouldTriggerFallback(error)) {
       if (!_errorCtrl.isClosed) _errorCtrl.add(error);
@@ -503,7 +252,8 @@ class FallbackRecitationEngine implements RecitationEngine {
       if (_disposed || _usingFallback || !identical(_active, sourceEngine)) {
         return;
       }
-      final legacy = await _switchToFallbackLocked(error);
+      _syncLastCoordinate();
+      final legacy = _switchToFallbackLocked(error);
       await legacy.initialize();
       await legacy.prepareTracker(
         surah: _lastSurah,
@@ -519,6 +269,57 @@ class FallbackRecitationEngine implements RecitationEngine {
     });
   }
 
+  /// Purges corrupt local SDK files if flagged, verifies whether [primary] can
+  /// open immediately or download with user consent, and initializes + prepares it.
+  ///
+  /// Returns `false` cleanly (without penalizing [healthStore]) when uncached &
+  /// offline, refused via passive `diagnose()`, or user-deferred; background probes
+  /// pass `confirmModelDownload: null` so uncached models never prompt or download.
+  Future<bool> _preparePrimaryCandidate(
+    RecitationEngine primary, {
+    required Future<bool> Function()? confirmModelDownload,
+    void Function(int done, int total)? onDownloadProgress,
+  }) async {
+    if (_disposed) return false;
+    await _purgeModelsIfNeeded(primary);
+
+    final cached = await primary.isModelCached();
+    if (_disposed) return false;
+
+    if (!cached) {
+      if (confirmModelDownload == null) return false;
+      if (!await isOnlineCheck()) return false;
+      if (_disposed) return false;
+
+      final diag = await primary.diagnose();
+      if (diag != null &&
+          (diag.keyAccepted == false ||
+              diag.protectedModel?.lease == 'stopped')) {
+        await healthStore.recordDiagnosedRefusal(diag);
+        return false;
+      }
+
+      final accepted = await confirmModelDownload();
+      if (_disposed) return false;
+      if (!accepted) {
+        _userDeferredDownloadThisSession = true;
+        return false;
+      }
+    }
+
+    await primary.initialize(onDownloadProgress: onDownloadProgress);
+    if (_disposed) return false;
+    _syncLastCoordinate();
+    await primary.prepareTracker(
+      surah: _lastSurah,
+      ayah: _lastAyah,
+      config: _lastConfig,
+      isTajweed: _lastTajweed,
+    );
+    await healthStore.markPrimaryHealthy();
+    return true;
+  }
+
   /// Ensures the active engine is initialized and ready for capture, gating
   /// any model-download prompt so it NEVER appears when Primary is in cooldown,
   /// offline, or known rejected. Returns `true` when an engine is ready.
@@ -529,13 +330,15 @@ class FallbackRecitationEngine implements RecitationEngine {
   }) async {
     if (_disposed) return false;
     await healthStore.load(currentAppVersion: currentAppVersion);
+    if (_disposed) return false;
 
     if (_pendingPrimaryPromotion && !_isSessionBusy) {
       await promoteStagedPrimaryIfReady();
     }
+    _syncLastCoordinate();
 
     final current = _active;
-    if (current != null && current.isInitialized) {
+    if (!_usingFallback && current != null && current.isInitialized) {
       await prepareTracker(
         surah: _lastSurah,
         ayah: _lastAyah,
@@ -546,70 +349,81 @@ class FallbackRecitationEngine implements RecitationEngine {
     }
 
     if (_usingFallback) {
+      if (shouldCheckPrimaryInForeground && await isOnlineCheck()) {
+        if (_disposed) return false;
+        final promoted = await _tryUpgradeFallbackToPrimaryInForeground(
+          confirmModelDownload: confirmModelDownload,
+          onDownloadProgress: onDownloadProgress,
+        );
+        if (promoted) return true;
+        if (_disposed) return false;
+      }
+
       await initialize(onDownloadProgress: onDownloadProgress);
+      if (isInitialized) {
+        _syncLastCoordinate();
+        await prepareTracker(
+          surah: _lastSurah,
+          ayah: _lastAyah,
+          config: _lastConfig,
+          isTajweed: _lastTajweed,
+        );
+      }
       return isInitialized;
     }
 
-    // If Primary is in cooldown or user already deferred download this session,
-    // route directly to Legacy without prompting or touching network.
     if (healthStore.isInCooldown || _userDeferredDownloadThisSession) {
       await _activateFallbackAndInit(reason: null);
       return isInitialized;
     }
 
-    // Check local cache state on Primary.
-    bool cached = false;
     try {
-      cached = await _engine.isModelCached();
+      final ready = await _preparePrimaryCandidate(
+        _engine,
+        confirmModelDownload: confirmModelDownload,
+        onDownloadProgress: onDownloadProgress,
+      );
+      if (_disposed) return false;
+      if (!ready) {
+        await _activateFallbackAndInit(
+          reason: healthStore.lastErrorCode,
+        );
+      }
+      return isInitialized;
     } catch (e) {
+      if (_disposed || !EngineHealthStore.shouldTriggerFallback(e)) {
+        rethrow;
+      }
       await healthStore.recordFailure(e);
       await _activateFallbackAndInit(reason: e);
       return isInitialized;
     }
+  }
 
-    if (!cached) {
-      // Never prompt a 56 MB download when offline.
-      final online = await isOnlineCheck();
-      if (!online) {
-        const offlineErr = TajweedError(
-          TajweedErrorCode.needsConnection,
-          'Device is offline before initial model download.',
-          cause: TajweedErrorCause(
-            stage: 'download',
-            reason: 'network',
-            needs: TajweedErrorCause.needsModel,
-          ),
-        );
-        await healthStore.recordFailure(offlineErr);
-        await _activateFallbackAndInit(reason: offlineErr);
-        return isInitialized;
+  Future<bool> _tryUpgradeFallbackToPrimaryInForeground({
+    required Future<bool> Function() confirmModelDownload,
+    void Function(int done, int total)? onDownloadProgress,
+  }) async {
+    final candidate = _primaryFactory(_lastConfig, _lastTajweed);
+    try {
+      final ready = await _preparePrimaryCandidate(
+        candidate,
+        confirmModelDownload: confirmModelDownload,
+        onDownloadProgress: onDownloadProgress,
+      );
+      if (!ready) {
+        unawaited(_destroyEngineCleanly(candidate));
+        return false;
       }
-
-      // Check passive diagnostics for prior key/lease refusal.
-      if (_active is TarteelRecitationEngine) {
-        final diag = await (_active as TarteelRecitationEngine).diagnose();
-        if (diag != null &&
-            (diag.keyAccepted == false ||
-                diag.protectedModel?.lease == 'stopped')) {
-          await healthStore.recordDiagnosedRefusal(diag);
-          await _activateFallbackAndInit(reason: diag.keyReason);
-          return isInitialized;
-        }
+      await _promoteEngine(candidate);
+      return true;
+    } catch (e) {
+      if (!_disposed && EngineHealthStore.shouldTriggerFallback(e)) {
+        await healthStore.recordFailure(e);
       }
-
-      // Ask user consent before starting download. If they tap Later, do NOT
-      // block them — run this session cleanly on the bundled offline engine.
-      final accepted = await confirmModelDownload();
-      if (_disposed) return false;
-      if (!accepted) {
-        _userDeferredDownloadThisSession = true;
-        await _activateFallbackAndInit(reason: null);
-        return isInitialized;
-      }
+      unawaited(_destroyEngineCleanly(candidate));
+      return false;
     }
-
-    await initialize(onDownloadProgress: onDownloadProgress);
-    return isInitialized;
   }
 
   /// Background startup/resume pre-warm:
@@ -640,8 +454,10 @@ class FallbackRecitationEngine implements RecitationEngine {
     try {
       cached = await _engine.isModelCached();
     } catch (e) {
-      await healthStore.recordFailure(e);
-      await _activateFallbackAndInit(reason: e);
+      if (EngineHealthStore.shouldTriggerFallback(e)) {
+        await healthStore.recordFailure(e);
+        await _activateFallbackAndInit(reason: e);
+      }
       return;
     }
     if (_disposed || _isSessionBusy || _inVoiceSearch) return;
@@ -651,7 +467,6 @@ class FallbackRecitationEngine implements RecitationEngine {
       return;
     }
 
-    // Not cached yet: if offline, pre-warm Legacy silently so Mic tap is instant.
     if (!await isOnlineCheck()) {
       await _activateFallbackAndInit(reason: null);
     }
@@ -699,44 +514,12 @@ class FallbackRecitationEngine implements RecitationEngine {
 
         final probe = _primaryFactory(_lastConfig, _lastTajweed);
         try {
-          if (healthStore.needsModelPurge && probe is TarteelRecitationEngine) {
-            await probe.removeCachedModels();
-            await healthStore.markModelPurged();
-          }
-          final cached = await probe.isModelCached();
-          if (!cached) {
-            // Model isn't cached yet (or was wiped by revocation). Do NOT
-            // download 56 MB silently in background; instead leave Primary
-            // eligible for the next idle session/tap.
-            await _destroyEngineCleanly(probe);
-            if (!_isSessionBusy && !_inVoiceSearch) {
-              await _enqueueSwitch(() async {
-                if (_disposed || !_usingFallback || _isSessionBusy) return;
-                final prev = _active;
-                final freshPrimary = _primaryFactory(_lastConfig, _lastTajweed);
-                _attach(freshPrimary, isFallback: false);
-                _userDeferredDownloadThisSession = false;
-                await _destroyEngineCleanly(prev);
-                onEngineModeChanged?.call(false, null);
-              });
-              completer.complete(true);
-            } else {
-              completer.complete(false);
-            }
-            return;
-          }
-
-          await probe.initialize();
-          await probe.prepareTracker(
-            surah: _lastSurah,
-            ayah: _lastAyah,
-            config: _lastConfig,
-            isTajweed: _lastTajweed,
+          final ready = await _preparePrimaryCandidate(
+            probe,
+            confirmModelDownload: null,
           );
-          await healthStore.markPrimaryHealthy();
-
-          if (_disposed) {
-            await _destroyEngineCleanly(probe);
+          if (!ready || _disposed) {
+            unawaited(_destroyEngineCleanly(probe));
             completer.complete(false);
             return;
           }
@@ -755,8 +538,10 @@ class FallbackRecitationEngine implements RecitationEngine {
           await _promoteEngine(probe);
           completer.complete(true);
         } catch (e) {
-          await healthStore.recordFailure(e);
-          await _destroyEngineCleanly(probe);
+          if (EngineHealthStore.shouldTriggerFallback(e)) {
+            await healthStore.recordFailure(e);
+          }
+          unawaited(_destroyEngineCleanly(probe));
           completer.complete(false);
         }
       } catch (_) {
@@ -784,7 +569,7 @@ class FallbackRecitationEngine implements RecitationEngine {
   Future<void> _promoteEngine(RecitationEngine primary) async {
     await _enqueueSwitch(() async {
       if (_disposed) {
-        await _destroyEngineCleanly(primary);
+        unawaited(_destroyEngineCleanly(primary));
         return;
       }
       if (_isSessionBusy || _inVoiceSearch) {
@@ -793,6 +578,7 @@ class FallbackRecitationEngine implements RecitationEngine {
         return;
       }
       final prev = _active;
+      _syncLastCoordinate();
       _attach(primary, isFallback: false);
       await primary.prepareTracker(
         surah: _lastSurah,
@@ -800,14 +586,15 @@ class FallbackRecitationEngine implements RecitationEngine {
         config: _lastConfig,
         isTajweed: _lastTajweed,
       );
-      await _destroyEngineCleanly(prev);
+      unawaited(_destroyEngineCleanly(prev));
       onEngineModeChanged?.call(false, null);
     });
   }
 
   Future<void> _activateFallbackAndInit({Object? reason}) {
     return _enqueueSwitch(() async {
-      final legacy = await _switchToFallbackLocked(reason);
+      _syncLastCoordinate();
+      final legacy = _switchToFallbackLocked(reason);
       if (!legacy.isInitialized) {
         await legacy.initialize();
       }
@@ -825,7 +612,7 @@ class FallbackRecitationEngine implements RecitationEngine {
     if (_disposed) return false;
     await healthStore.load();
     if (!_usingFallback && healthStore.isInCooldown) {
-      await _enqueueSwitch(() => _switchToFallbackLocked(null));
+      await _enqueueSwitch(() async => _switchToFallbackLocked(null));
     }
     try {
       return await _engine.isModelCached();
@@ -835,7 +622,7 @@ class FallbackRecitationEngine implements RecitationEngine {
       debugPrint(
         '[RecitationEngine] Primary cache check failed ($e), switching to recite_quran.',
       );
-      final legacy = await _enqueueSwitch(() => _switchToFallbackLocked(e));
+      final legacy = await _enqueueSwitch(() async => _switchToFallbackLocked(e));
       return await legacy.isModelCached();
     }
   }
@@ -874,11 +661,9 @@ class FallbackRecitationEngine implements RecitationEngine {
     }
 
     try {
-      if (healthStore.needsModelPurge && _active is TarteelRecitationEngine) {
-        await (_active as TarteelRecitationEngine).removeCachedModels();
-        await healthStore.markModelPurged();
-      }
+      await _purgeModelsIfNeeded(_engine);
       await _engine.initialize(onDownloadProgress: onDownloadProgress);
+      _syncLastCoordinate();
       await _engine.prepareTracker(
         surah: _lastSurah,
         ayah: _lastAyah,
@@ -956,12 +741,6 @@ class FallbackRecitationEngine implements RecitationEngine {
     _lastAyah = ayah;
     _engine.setTargetAyah(surah, ayah);
   }
-
-  @override
-  void jumpToWord(int globalWordIndex) => _engine.jumpToWord(globalWordIndex);
-
-  @override
-  void resetTracker() => _engine.resetTracker();
 
   @override
   void resumeTracking(int surah, int ayah) {

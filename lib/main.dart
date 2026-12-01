@@ -29,8 +29,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
-import 'core/engine_health_store.dart';
-import 'core/recitation_engine.dart';
+import 'engine/recitation_engine.dart';
 import 'core/app_state.dart';
 import 'core/highlighting_controller.dart';
 import 'ui/tracking_screen.dart';
@@ -362,7 +361,7 @@ class _OrchestratorState extends State<_Orchestrator>
         (wasOffline || _healthStore.canProbeOnConnectivityRestored)) {
       unawaited(
         _engine.tryRecoverPrimaryInBackground(
-          fromConnectivityRestored: true,
+          fromConnectivityRestored: _healthStore.canProbeOnConnectivityRestored,
           currentAppVersion: _appVersion,
         ),
       );
@@ -385,6 +384,10 @@ class _OrchestratorState extends State<_Orchestrator>
       ignoreSearchPrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم'],
       healthStore: _healthStore,
       isOnlineCheck: _checkHasInternet,
+      currentCoordinate: () => (
+        surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
+        ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
+      ),
       onEngineModeChanged: (usingFallback, reason) {
         _log(
           'ASR',
@@ -965,9 +968,13 @@ class _OrchestratorState extends State<_Orchestrator>
   /// reference metadata are ready before capture.
   Future<bool> _ensureEngineReady() async {
     _cancelEnginePrewarm();
-    if (!_engine.isInitialized) {
-      if (mounted) setState(() => _isEngineLoading = true);
+    if (!_engine.isInitialized || _engine.shouldCheckPrimaryInForeground) {
+      final bool alreadyInitialized = _engine.isInitialized;
+      if (!alreadyInitialized && mounted) {
+        setState(() => _isEngineLoading = true);
+      }
       try {
+        bool startedDownloadProgress = false;
         final ready = await _engine.prepareForCapture(
           currentAppVersion: _appVersion,
           confirmModelDownload: () async {
@@ -976,12 +983,15 @@ class _OrchestratorState extends State<_Orchestrator>
             final accepted = await DialogService.showModelDownload(context);
             if (accepted && mounted) {
               setState(() => _isEngineLoading = true);
-              AppState.instance.startModelDownload();
             }
             return accepted;
           },
           onDownloadProgress: (done, total) {
             if (done <= 0 && total <= 0) return;
+            if (!startedDownloadProgress && done > 0) {
+              startedDownloadProgress = true;
+              AppState.instance.startModelDownload();
+            }
             AppState.instance.updateModelDownloadProgress(
               isDownloading: true,
               progress: total > 0 ? (done / total).clamp(0.0, 1.0) : null,

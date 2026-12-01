@@ -127,6 +127,7 @@ class AppState extends ChangeNotifier {
 
     switch (error.code) {
       case TajweedErrorCode.needsConnection:
+      case TajweedErrorCode.networkNotPermitted:
         icon = Icons.wifi_off_rounded;
         if (error.cause?.needs == TajweedErrorCause.needsLease) {
           arMsg = 'يرجى الاتصال بالإنترنت للتحقق من رخصة المحرك الصوتي';
@@ -137,10 +138,23 @@ class AppState extends ChangeNotifier {
         }
         break;
       case TajweedErrorCode.downloadFailed:
+      case TajweedErrorCode.modelUnavailable:
       case TajweedErrorCode.checksumMismatch:
+      case TajweedErrorCode.modelInvalid:
+      case TajweedErrorCode.signatureInvalid:
+      case TajweedErrorCode.modelMissing:
+      case TajweedErrorCode.modelIncompatible:
         icon = Icons.cloud_off_rounded;
         arMsg = 'تعذر تنزيل نموذج التلاوة • تحقق من الشبكة وحاول ثانية';
         enMsg = 'Could not download speech model • Check connection and retry';
+        break;
+      case TajweedErrorCode.microphoneDenied:
+      case TajweedErrorCode.microphoneUnavailable:
+      case TajweedErrorCode.interrupted:
+      case TajweedErrorCode.sharingUnavailable:
+        icon = Icons.mic_off_rounded;
+        arMsg = 'تعذر الوصول إلى الميكروفون • تحقق من الأذونات أو التطبيقات الأخرى';
+        enMsg = 'Microphone unavailable • Check permission or other audio apps';
         break;
       case TajweedErrorCode.storageFull:
       case TajweedErrorCode.storageFailed:
@@ -151,8 +165,16 @@ class AppState extends ChangeNotifier {
       case TajweedErrorCode.invalidKey:
       case TajweedErrorCode.serverRejected:
         icon = Icons.vpn_key_off_rounded;
-        if (error.message.contains('bootloader') ||
-            error.message.contains('integrity')) {
+        final cause = error.cause;
+        final msgLower = error.message.toLowerCase();
+        final bool isIntegrityOrDeviceBlock = cause?.stage == 'attest' ||
+            cause?.errorCode == 'integrity_failed' ||
+            cause?.errorCode == 'device_rejected' ||
+            msgLower.contains('bootloader') ||
+            msgLower.contains('integrity') ||
+            msgLower.contains('root') ||
+            msgLower.contains('attest');
+        if (isIntegrityOrDeviceBlock) {
           arMsg = 'الجهاز غير مدعوم (محمل الإقلاع مفتوح أو النظام غير موثق)';
           enMsg = 'Device security check failed (unlocked bootloader / custom ROM)';
         } else {

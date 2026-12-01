@@ -11,7 +11,7 @@ import 'recitation_engine.dart';
 /// Isolated legacy fallback engine — the ONLY file in Natlu that imports
 /// `recite_quran`. Emits the same `WordMatchedEvent`, `AutoReanchorEvent`, and
 /// `VoiceSearchResult` streams as [TarteelRecitationEngine].
-class LegacyRecitationEngine implements RecitationEngine {
+class LegacyRecitationEngine extends RecitationEngine {
   final QuranRepository uiRepository;
 
   final rq_legacy.SherpaEngine _sherpa = rq_legacy.SherpaEngine();
@@ -20,7 +20,6 @@ class LegacyRecitationEngine implements RecitationEngine {
   rq_legacy.VoiceSearchController? _search;
 
   TrackerConfig _config;
-  TajweedConfig _tajweedConfig = const TajweedConfig();
   bool _disposed = false;
 
   final _transcriptCtrl = StreamController<({String text, bool isFinal})>.broadcast();
@@ -64,10 +63,6 @@ class LegacyRecitationEngine implements RecitationEngine {
   bool get isInitialized => _sherpa.isInitialized;
   @override
   TajweedSharing? get sharing => null;
-  @override
-  TajweedConfig get tajweedConfig => _tajweedConfig;
-  @override
-  int get targetSurah => _ctrl?.targetSurah ?? 1;
 
   @override
   Stream<({String text, bool isFinal})> get onTranscript => _transcriptCtrl.stream;
@@ -92,6 +87,9 @@ class LegacyRecitationEngine implements RecitationEngine {
     void Function(int done, int total)? onDownloadProgress,
   }) async {
     await _sherpa.initialize();
+    if (!_sherpa.isInitialized) {
+      throw StateError('Offline recite_quran engine failed to initialize.');
+    }
   }
 
   @override
@@ -101,26 +99,33 @@ class LegacyRecitationEngine implements RecitationEngine {
     required TrackerConfig config,
     required bool isTajweed,
   }) async {
+    if (_disposed) return;
     _config = config;
     if (!uiRepository.isLoaded) await uiRepository.loadAsset();
+    if (_disposed) return;
     if (_ctrl == null) {
       final meta = rq_legacy.QuranMetadataService();
       await meta.loadData();
       if (_disposed) return;
-      final repo = rq_legacy.QuranRepository(meta);
-      _repo = repo;
+      if (_ctrl == null) {
+        final repo = rq_legacy.QuranRepository(meta);
+        _repo = repo;
 
-      final ctrl = rq_legacy.HighlightingController(
-        repository: repo,
-        engine: _sherpa,
-        isTajweed: isTajweed,
-        config: _toLegacyConfig(config),
-      );
-      _ctrl = ctrl;
-      _ctrlListener = _emitDiffs;
-      _ayahListener = _emitAyahChange;
-      ctrl.addListener(_ctrlListener!);
-      ctrl.activeAyah.addListener(_ayahListener!);
+        final ctrl = rq_legacy.HighlightingController(
+          repository: repo,
+          engine: _sherpa,
+          isTajweed: isTajweed,
+          config: _toLegacyConfig(config),
+        );
+        _ctrl = ctrl;
+        _ctrlListener = _emitDiffs;
+        _ayahListener = _emitAyahChange;
+        ctrl.addListener(_ctrlListener!);
+        ctrl.activeAyah.addListener(_ayahListener!);
+      } else {
+        _ctrl!.updateConfig(_toLegacyConfig(config));
+        _ctrl!.setTajweedMode(isTajweed);
+      }
 
       if (surah != null && surah > 0) {
         await setTargetSurah(surah);
@@ -179,21 +184,6 @@ class LegacyRecitationEngine implements RecitationEngine {
   }
 
   @override
-  void jumpToWord(int globalWordIndex) {
-    if (!uiRepository.isLoaded) return;
-    final words = uiRepository.getSurahWords(targetSurah);
-    if (globalWordIndex >= 0 && globalWordIndex < words.length) {
-      setTargetAyah(targetSurah, words[globalWordIndex].ayah);
-    }
-  }
-
-  @override
-  void resetTracker() {
-    _lastWordStatus.clear();
-    _ctrl?.reset();
-  }
-
-  @override
   void resumeTracking(int surah, int ayah) {
     _lastEmittedAyah = ayah;
     _lastWordStatus.removeWhere((k, _) {
@@ -213,9 +203,7 @@ class LegacyRecitationEngine implements RecitationEngine {
   }
 
   @override
-  void updateTajweedConfig(TajweedConfig config) {
-    _tajweedConfig = config;
-  }
+  void updateTajweedConfig(TajweedConfig config) {}
 
   @override
   void setTajweedMode(bool active) {
