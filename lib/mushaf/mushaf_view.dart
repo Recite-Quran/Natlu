@@ -44,7 +44,6 @@ class _MushafViewState extends State<MushafView>
   QvpPage? _currentPageObject;
   bool _isLoading = true;
   final FocusNode _focusNode = FocusNode();
-  (int surah, int ayah)? _navigationTargetAyah;
   Timer? _savePositionDebounce;
   int? _lastProgressSurah;
   int? _lastProgressAyah;
@@ -54,6 +53,7 @@ class _MushafViewState extends State<MushafView>
   // Interactive PageController driving train-style horizontal page transitions
   late PageController _pageController;
   bool _isProgrammaticScroll = false;
+  int _programmaticNavEpoch = 0;
 
   void _onScrollEnd() {
     MushafProvider.instance.isPageScrolling.value = false;
@@ -164,13 +164,8 @@ class _MushafViewState extends State<MushafView>
 
     MaglisController.instance.onSyncMushafUI = (page, surah, ayah) {
       if (!mounted) return;
-      _navigationTargetAyah = (surah, ayah);
-      if (QuranMetadata.isValidPage(page)) {
-        if (page != _currentPage) {
-          _goToPage(page);
-        } else {
-          _syncPageSelection(page);
-        }
+      if (QuranMetadata.isValidPage(page) && page != _currentPage) {
+        _goToPage(page);
       }
     };
 
@@ -208,37 +203,8 @@ class _MushafViewState extends State<MushafView>
       _syncAudioOverlayState();
       _checkSpinnerAnimation();
     }
-    if (!oldWidget.isRecording && widget.isRecording) {
-      final active = widget.controller.activeAyah.value;
-      final int targetSurah = widget.controller.recitationCoordinate.$1;
-      if (active == null ||
-          !MushafProvider.instance.isAyahOnPage(
-            pageNumber: _currentPage,
-            surah: targetSurah,
-            ayah: active,
-          )) {
-        final provider = MushafProvider.instance;
-        final first = provider.getFirstAyahOnPage(_currentPage);
-        if (first != null) {
-          provider.isSyncingSurah = true;
-          try {
-            widget.controller.setManualAyah(first.$1, first.$2);
-            AppState.instance.saveLastPosition(first.$1, first.$2);
-          } finally {
-            provider.isSyncingSurah = false;
-          }
-        }
-        if (mounted) {
-          _syncVisuals();
-        }
-      } else {
-        _syncVisuals();
-      }
-      _notifyUnderlayIfRelevant();
-    } else if (oldWidget.isRecording && !widget.isRecording) {
+    if (oldWidget.isRecording != widget.isRecording) {
       _syncVisuals();
-      _notifyUnderlayIfRelevant();
-    } else if (!oldWidget.isRecording && widget.isRecording) {
       _notifyUnderlayIfRelevant();
     }
   }
@@ -443,7 +409,6 @@ class _MushafViewState extends State<MushafView>
     }
     final targetPage = provider.getPageForAyah(surah, ayah);
     if (targetPage == null || targetPage == _currentPage) return;
-    _navigationTargetAyah = (surah, ayah);
     _goToPage(targetPage);
   }
 
@@ -562,54 +527,16 @@ class _MushafViewState extends State<MushafView>
     }
   }
 
-  void _syncPageSelection(int pageNum) {
-    final provider = MushafProvider.instance;
-    if (_navigationTargetAyah != null) {
-      final target = _navigationTargetAyah!;
-      if (provider.isAyahOnPage(
-        pageNumber: pageNum,
-        surah: target.$1,
-        ayah: target.$2,
-      )) {
-        _navigationTargetAyah = null;
-        if (widget.controller.activeAyah.value != target.$2 ||
-            widget.controller.targetSurah != target.$1) {
-          widget.controller.setManualAyah(target.$1, target.$2);
-        }
-        return;
-      }
-    }
-
-    // Manual page turn: the page never rewrites the recitation coordinate —
-    // the coordinate belongs to the session (selection, ASR anchor, audio,
-    // recitation), the page is only the viewport. Swiping away leaves the anchor
-    // in place: the active-ayah band and lead word stay bound to it, and the
-    // moment the live source's next word lands, the newest event wins and
-    // the view follows it. Clearing here used to orphan the anchor — after
-    // swiping back, no coordinate existed to paint, and the highlight only
-    // reappeared once the reciter's first word re-created it.
-
-    // Preserve any existing selected ayah and save the page position.
-    _debouncedSavePosition(pageNum);
-  }
-
   void _stepPage(int dir) {
     final target = QuranMetadata.clampPage(_currentPage + dir);
     if (target == _currentPage) return;
     _savePositionDebounce?.cancel();
-    _navigationTargetAyah = null;
     _goToPage(target);
   }
 
-  void _nextPage() {
-    _navigationTargetAyah = null;
-    _stepPage(1);
-  }
+  void _nextPage() => _stepPage(1);
 
-  void _prevPage() {
-    _navigationTargetAyah = null;
-    _stepPage(-1);
-  }
+  void _prevPage() => _stepPage(-1);
 
   void _goToPage(int page, {bool animated = true}) {
     _savePositionDebounce?.cancel();
@@ -630,6 +557,7 @@ class _MushafViewState extends State<MushafView>
       final currentIndex =
           _pageController.page?.round() ?? _pageController.initialPage;
       if (currentIndex != targetIndex) {
+        final int epoch = ++_programmaticNavEpoch;
         _isProgrammaticScroll = true;
         final distance = (currentIndex - targetIndex).abs();
         if (animated && distance <= 2) {
@@ -640,7 +568,7 @@ class _MushafViewState extends State<MushafView>
                 curve: Curves.easeOutCubic,
               )
               .whenComplete(() {
-                if (mounted) {
+                if (mounted && _programmaticNavEpoch == epoch) {
                   _isProgrammaticScroll = false;
                   _settleOnPage(clamped);
                 }
@@ -673,7 +601,6 @@ class _MushafViewState extends State<MushafView>
 
   void _settleOnPage(int pageNumber) {
     if (!mounted) return;
-    _syncPageSelection(pageNumber);
     _loadCurrentPage(pageNumber);
     _debouncedSavePosition(pageNumber);
   }
@@ -950,6 +877,11 @@ class _MushafViewState extends State<MushafView>
                         child: NotificationListener<ScrollNotification>(
                           onNotification: (notification) {
                             if (notification is ScrollStartNotification) {
+                              if (notification.dragDetails != null &&
+                                  _isProgrammaticScroll) {
+                                _programmaticNavEpoch++;
+                                _isProgrammaticScroll = false;
+                              }
                               MushafProvider.instance.isPageScrolling.value =
                                   true;
                             } else if (notification is ScrollEndNotification) {

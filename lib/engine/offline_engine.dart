@@ -37,6 +37,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   VoidCallback? _searchLoadListener;
 
   int? _lastEmittedAyah;
+  bool _suppressReanchorEvents = false;
   final Map<int, int> _lastWordStatus = {};
   VoiceSearchResult? _currentSearchResult;
 
@@ -166,6 +167,11 @@ class LegacyRecitationEngine extends RecitationEngine {
   }) async {
     final ctrl = _ctrl;
     if (ctrl == null) return;
+    if (ctrl.targetSurah == surah &&
+        preserveOtherSurahStates &&
+        !clearTargetSurah) {
+      return;
+    }
     if (!preserveOtherSurahStates) {
       _lastWordStatus.clear();
     } else if (clearTargetSurah) {
@@ -173,27 +179,52 @@ class LegacyRecitationEngine extends RecitationEngine {
         (k, _) => QuranCoordinate.unpackWordKey(k).$1 == surah,
       );
     }
-    await ctrl.setTargetSurah(
-      surah,
-      preserveOtherSurahStates: preserveOtherSurahStates,
-      clearTargetSurah: clearTargetSurah,
-    );
+    _suppressReanchorEvents = true;
+    try {
+      await ctrl.setTargetSurah(
+        surah,
+        preserveOtherSurahStates: preserveOtherSurahStates,
+        clearTargetSurah: clearTargetSurah,
+      );
+      _lastEmittedAyah = ctrl.activeAyah.value;
+    } finally {
+      _suppressReanchorEvents = false;
+    }
   }
 
   @override
   void setTargetAyah(int surah, int ayah) {
+    final ctrl = _ctrl;
     _lastEmittedAyah = ayah;
-    _ctrl?.setManualAyah(surah, ayah);
+    if (ctrl == null) return;
+    _suppressReanchorEvents = true;
+    try {
+      ctrl.setManualAyah(surah, ayah);
+      _lastEmittedAyah = ctrl.activeAyah.value ?? ayah;
+    } finally {
+      _suppressReanchorEvents = false;
+    }
   }
 
   @override
   void resumeTracking(int surah, int ayah) {
+    final ctrl = _ctrl;
     _lastEmittedAyah = ayah;
     _lastWordStatus.removeWhere((k, _) {
       final (s, a, _) = QuranCoordinate.unpackWordKey(k);
-      return s == surah && a >= ayah;
+      return s > surah || (s == surah && a >= ayah);
     });
-    _ctrl?.resumeTracking();
+    if (ctrl == null) return;
+    _suppressReanchorEvents = true;
+    try {
+      if (ctrl.targetSurah == surah && ctrl.activeAyah.value != ayah) {
+        ctrl.setManualAyah(surah, ayah);
+      }
+      ctrl.resumeTracking();
+      _lastEmittedAyah = ctrl.activeAyah.value ?? ayah;
+    } finally {
+      _suppressReanchorEvents = false;
+    }
   }
 
   @override
@@ -265,6 +296,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   void _emitAyahChange() {
+    if (_suppressReanchorEvents) return;
     final ctrl = _ctrl;
     if (ctrl == null || _reanchorCtrl.isClosed) return;
     final s = ctrl.targetSurah;

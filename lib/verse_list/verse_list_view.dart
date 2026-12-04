@@ -129,6 +129,14 @@ class VerseListViewState extends State<VerseListView>
         if (_scroll.hasClients) {
           _scroll.jumpTo(0);
         }
+        final active = widget.controller.activeAyah.value;
+        if (active != null && active > 1) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _ensureAyahVisibleSmart(active, isManualTap: true);
+            }
+          });
+        }
       }
 
       if (SchedulerBinding.instance.schedulerPhase ==
@@ -432,7 +440,7 @@ class VerseListViewState extends State<VerseListView>
       _scroll.jumpTo(0);
     }
 
-    widget.controller.setTargetSurah(newSurah);
+    widget.controller.setCoordinate(newSurah, null);
     MushafProvider.instance.syncPositionAndPage(newSurah, 1);
     unawaited(QuranTimingService.instance.ensureSurahLoaded(newSurah));
     if (!kIsWeb) {

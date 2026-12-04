@@ -233,7 +233,12 @@ abstract final class QuranInteractionService {
       QuranAudioService.instance.stop();
       controller.clearAudio();
     }
-    controller.setManualAyah(surah, ayah);
+    controller.setCoordinate(
+      surah,
+      ayah,
+      preserveOtherSurahStates: true,
+      clearTargetSurah: false,
+    );
     onTap?.call();
   }
 

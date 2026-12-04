@@ -266,8 +266,9 @@ class _TrackingScreenState extends State<TrackingScreen>
     } else {
       final int targetSurah = _effectiveSurah;
       if (widget.controller.targetSurah != targetSurah) {
-        widget.controller.setTargetSurah(
+        widget.controller.setCoordinate(
           targetSurah,
+          null,
           preserveOtherSurahStates: true,
           clearTargetSurah: false,
         );
@@ -330,12 +331,12 @@ class _TrackingScreenState extends State<TrackingScreen>
           if (!mounted) return;
 
           final targetAyah = ayah ?? 1;
-          widget.controller.setTargetSurah(
+          widget.controller.setCoordinate(
             n,
+            targetAyah,
             preserveOtherSurahStates: true,
             clearTargetSurah: false,
           );
-          widget.controller.setManualAyah(n, targetAyah);
           MushafProvider.instance.syncPositionAndPage(n, targetAyah);
           unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
           unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));

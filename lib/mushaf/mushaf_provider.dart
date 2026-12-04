@@ -55,6 +55,7 @@ class MushafProvider {
   String? _extractedPagesPath;
 
   bool isSyncingSurah = false;
+
   final ValueNotifier<bool> isPageScrolling = ValueNotifier<bool>(false);
   bool get isReady => _isReady;
   QvpEngine get engine => _engine!;
@@ -431,13 +432,31 @@ class MushafProvider {
     return _atlas!.pageRange(pageNumber)?.first.$1;
   }
 
+  static int _compareCoords((int, int) a, (int, int) b) =>
+      a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2);
+
   bool isAyahOnPage({
     required int pageNumber,
     required int surah,
     required int ayah,
   }) {
-    if (!_isReady || _atlas == null) return false;
-    return _atlas!.pageOf(surah, ayah) == pageNumber;
+    if (!_isReady ||
+        !QuranMetadata.isValidPage(pageNumber) ||
+        surah <= 0 ||
+        ayah <= 0) {
+      return false;
+    }
+    final page = _pageCache[pageNumber];
+    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
+      return page.words.any((w) => w.surah == surah && w.ayah == ayah);
+    }
+    final range = _atlas?.pageRange(pageNumber);
+    if (range != null) {
+      final coord = (surah, ayah);
+      return _compareCoords(coord, range.first) >= 0 &&
+          _compareCoords(coord, range.last) <= 0;
+    }
+    return _atlas?.pageOf(surah, ayah) == pageNumber;
   }
 
   int? getPageForAyah(int surah, int ayah) {
@@ -446,9 +465,12 @@ class MushafProvider {
   }
 
   /// Persists the active coordinate and its mapped Mushaf page together, returning the mapped page.
-  int? syncPositionAndPage(int surah, int ayah) {
+  int? syncPositionAndPage(int surah, int ayah, {int? preferredPage}) {
     AppState.instance.saveLastPosition(surah, ayah);
-    final mappedPage = getPageForAyah(surah, ayah);
+    final int? mappedPage = (preferredPage != null &&
+            isAyahOnPage(pageNumber: preferredPage, surah: surah, ayah: ayah))
+        ? preferredPage
+        : getPageForAyah(surah, ayah);
     if (mappedPage != null) {
       AppState.instance.saveMushafPage(mappedPage);
     }

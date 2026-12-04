@@ -460,16 +460,16 @@ class HighlightingController extends ChangeNotifier {
     if (!updateCoordinate) return false;
     bool changed = false;
 
+    final bool coordMoved =
+        (surah != null && surah > 0 && _targetSurah != surah) ||
+        (ayah != null && ayah > 0 && activeAyah.value != ayah);
+
     if (_activeSource != source) {
       _activeSource = source;
       changed = true;
     }
     if (surah != null && surah > 0 && _targetSurah != surah) {
       _targetSurah = surah;
-      changed = true;
-    }
-    if (ayah != null && ayah > 0 && activeAyah.value != ayah) {
-      activeAyah.value = ayah;
       changed = true;
     }
     if (clearLeadWord) {
@@ -482,8 +482,14 @@ class HighlightingController extends ChangeNotifier {
         _leadWordIndex = leadWord;
         changed = true;
       }
-    } else if (source == HighlightSource.asr && _leadWordIndex != null) {
+    } else if (source == HighlightSource.asr &&
+        coordMoved &&
+        _leadWordIndex != null) {
       _leadWordIndex = null;
+      changed = true;
+    }
+    if (ayah != null && ayah > 0 && activeAyah.value != ayah) {
+      activeAyah.value = ayah;
       changed = true;
     }
 
@@ -497,41 +503,23 @@ class HighlightingController extends ChangeNotifier {
 
   // ── Manual Coordinate Selection & Clearing ──
 
-  void setTargetSurah(
-    int surah, {
+  /// Atomically sets the target surah and optional active ayah/lead word in
+  /// one transaction so listeners never observe a half-switched `(newSurah, oldAyah)`.
+  void setCoordinate(
+    int surah,
+    int? ayah, {
+    int? leadWord,
     bool preserveOtherSurahStates = false,
     bool clearTargetSurah = true,
     bool notifyCoordinator = true,
   }) {
-    if (surah <= 0) return;
-    _targetSurah = surah;
+    if (surah <= 0 || (ayah != null && ayah <= 0)) return;
     if (!preserveOtherSurahStates) {
       _store.clearAllExceptSurah(surah);
     }
     if (clearTargetSurah) {
       _store.clearSurah(surah);
     }
-    _leadWordIndex = null;
-    if (notifyCoordinator) {
-      onCoordinateSelected?.call(
-        surah,
-        null,
-        preserveOtherSurahStates: preserveOtherSurahStates,
-        clearTargetSurah: clearTargetSurah,
-      );
-    }
-    _commit();
-  }
-
-  void setManualAyah(
-    int surah,
-    int ayah, {
-    bool notifyCoordinator = true,
-  }) {
-    if (surah <= 0 || ayah <= 0) return;
-    _targetSurah = surah;
-    activeAyah.value = ayah;
-    _leadWordIndex = null;
     _audioSurah = null;
     _audioAyah = null;
     _isAudioPlaying = false;
@@ -540,12 +528,16 @@ class HighlightingController extends ChangeNotifier {
     if (_activeSource == HighlightSource.audio) {
       _activeSource = HighlightSource.none;
     }
+    // Commit surah and leadWord before activeAyah so activeAyah listeners see a consistent tuple.
+    _targetSurah = surah;
+    _leadWordIndex = leadWord;
+    activeAyah.value = ayah;
     if (notifyCoordinator) {
       onCoordinateSelected?.call(
         surah,
         ayah,
-        preserveOtherSurahStates: true,
-        clearTargetSurah: false,
+        preserveOtherSurahStates: preserveOtherSurahStates,
+        clearTargetSurah: clearTargetSurah,
       );
     }
     _commit();
@@ -690,6 +682,7 @@ class HighlightingController extends ChangeNotifier {
     if (activeAyah.value != ayah || targetSurah != surah) return null;
     if (_isRemoteReciting || isAudioActive) return _leadWordIndex;
     if (isRecording) {
+      if (_leadWordIndex != null) return _leadWordIndex;
       for (int i = 0; i < totalWords; i++) {
         if (!isWordRead(ayah, i, surah: surah)) return i;
       }

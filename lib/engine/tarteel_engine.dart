@@ -134,7 +134,10 @@ class TarteelRecitationEngine extends RecitationEngine {
     bool preserveOtherSurahStates = false,
     bool clearTargetSurah = true,
   }) async {
-    if (_scorer.isInitialized) _scorer.setTargetSurah(surah);
+    if (_scorer.isInitialized &&
+        (_scorer.targetSurah != surah || clearTargetSurah)) {
+      _scorer.setTargetSurah(surah);
+    }
   }
 
   @override
@@ -148,11 +151,7 @@ class TarteelRecitationEngine extends RecitationEngine {
 
   @override
   void resumeTracking(int surah, int ayah) {
-    if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.jumpToWord(repository.getAyahStartGlobalIndex(surah, ayah));
-    }
-    _sdk.resetBuffer();
-    _scorer.resetBuffer();
+    setTargetAyah(surah, ayah);
   }
 
   @override

@@ -436,9 +436,13 @@ class _OrchestratorState extends State<_Orchestrator>
 
     MaglisController.instance.onRemoteFloorClaimed = (surah, ayah) {
       if (mounted && _ctrl != null) {
-        _ctrl!.setManualAyah(surah, ayah);
+        _ctrl!.setCoordinate(
+          surah,
+          ayah,
+          preserveOtherSurahStates: true,
+          clearTargetSurah: false,
+        );
         _ctrl!.clearHighlightsForwardFrom(surah, ayah);
-        _ctrl!.globalRevision.value++;
         _stopRecordingForRemoteClaim();
       }
     };
@@ -668,6 +672,19 @@ class _OrchestratorState extends State<_Orchestrator>
         ? _repo.getAyahWordCount(e.surah, e.ayah)
         : 0;
     final bool ayahCompleted = wordCount > 0 && e.wordInAyah >= wordCount - 1;
+    final bool isLastAyahInSurah = QuranMetadata.isLastAyahInSurah(
+      e.surah,
+      e.ayah,
+    );
+    final (int, int)? nextAyah = ayahCompleted && !isLastAyahInSurah
+        ? QuranMetadata.getNextAyah(e.surah, e.ayah)
+        : null;
+
+    final int cursorSurah = nextAyah?.$1 ?? e.surah;
+    final int cursorAyah = nextAyah?.$2 ?? e.ayah;
+    final int? leadWord = nextAyah != null
+        ? 0
+        : (ayahCompleted ? null : e.wordInAyah + 1);
 
     final int prevSurah = _ctrl!.targetSurah;
     final int? prevAyah = _ctrl!.activeAyah.value;
@@ -677,6 +694,10 @@ class _OrchestratorState extends State<_Orchestrator>
         source: HighlightSource.asr,
         surah: e.surah,
         ayah: e.ayah,
+        cursorSurah: cursorSurah,
+        cursorAyah: cursorAyah,
+        leadWord: leadWord,
+        clearLeadWord: ayahCompleted && nextAyah == null,
         words: [
           HighlightWordUpdate(
             wordIndex: e.wordInAyah,
@@ -689,15 +710,15 @@ class _OrchestratorState extends State<_Orchestrator>
       ),
     );
 
-    if ((e.surah != prevSurah || e.ayah != prevAyah) &&
+    if ((cursorSurah != prevSurah || cursorAyah != prevAyah) &&
         !_ctrl!.isAudioActive &&
         !_ctrl!.isRemoteReciting) {
-      AppState.instance.saveLastPosition(e.surah, e.ayah);
+      AppState.instance.saveLastPosition(cursorSurah, cursorAyah);
     }
 
     if (ayahCompleted &&
         _isRecording &&
-        QuranMetadata.isLastAyahInSurah(e.surah, e.ayah) &&
+        isLastAyahInSurah &&
         e.surah < QuranMetadata.maxSurah &&
         _lastAdvancedSurah != e.surah) {
       _lastAdvancedSurah = e.surah;
@@ -722,21 +743,22 @@ class _OrchestratorState extends State<_Orchestrator>
     if (!mounted || _ctrl == null || !_isRecording) return;
     if (!QuranMetadata.isValidSurah(nextSurah)) return;
 
+    _ctrl!.setCoordinate(
+      nextSurah,
+      1,
+      leadWord: 0,
+      preserveOtherSurahStates: true,
+      clearTargetSurah: false,
+      notifyCoordinator: false,
+    );
+    MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
+
     await _engine.setTargetSurah(
       nextSurah,
       preserveOtherSurahStates: true,
       clearTargetSurah: false,
     );
     _engine.setTargetAyah(nextSurah, 1);
-
-    _ctrl!.setTargetSurah(
-      nextSurah,
-      preserveOtherSurahStates: true,
-      clearTargetSurah: false,
-      notifyCoordinator: false,
-    );
-    _ctrl!.setManualAyah(nextSurah, 1, notifyCoordinator: false);
-    MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
   }
 
   @override
@@ -1114,6 +1136,7 @@ class _OrchestratorState extends State<_Orchestrator>
         _engine.resetBuffer();
 
         if (_ctrl != null) {
+          final int prevCtrlSurah = _ctrl!.targetSurah;
           final int currentPage = AppState.instance.currentMushafPage.value;
           final int? activeAyah = _ctrl!.activeAyah.value;
           final int activeSurah = _ctrl!.targetSurah != 0
@@ -1128,8 +1151,7 @@ class _OrchestratorState extends State<_Orchestrator>
               : AppState.instance.lastAyah;
 
           if (AppState.instance.isMushafMode) {
-            // In a Maglis session, if another peer was reciting or an active verse was established,
-            // maintain that exact verse instead of falling back to the first ayah on the page!
+            // In a Maglis session, keep the remote reciter's active verse if on page.
             final maglis = MaglisController.instance;
             if (maglis.inSession &&
                 maglis.remoteAyah > 0 &&
@@ -1160,8 +1182,6 @@ class _OrchestratorState extends State<_Orchestrator>
               selectedAyah = activeAyah;
             }
           } else {
-            // In Verse List mode:
-            // Verses are chosen manually in the active surah. Do not reset to first ayah of Mushaf page!
             selectedSurah = QuranMetadata.isValidSurah(_ctrl!.targetSurah)
                 ? _ctrl!.targetSurah
                 : AppState.instance.lastSurah;
@@ -1172,17 +1192,17 @@ class _OrchestratorState extends State<_Orchestrator>
                       : 1);
           }
 
-          if (_ctrl!.targetSurah != selectedSurah) {
-            _ctrl!.setTargetSurah(
-              selectedSurah,
-              preserveOtherSurahStates: true,
-              clearTargetSurah: false,
-            );
-          }
-          _ctrl!.setManualAyah(selectedSurah, selectedAyah);
+          _ctrl!.setCoordinate(
+            selectedSurah,
+            selectedAyah,
+            preserveOtherSurahStates: true,
+            clearTargetSurah: false,
+            notifyCoordinator: false,
+          );
           final mappedPage = MushafProvider.instance.syncPositionAndPage(
             selectedSurah,
             selectedAyah,
+            preferredPage: AppState.instance.isMushafMode ? currentPage : null,
           );
 
           // Only clear highlighting when the reciter presses the record button:
@@ -1195,9 +1215,15 @@ class _OrchestratorState extends State<_Orchestrator>
           _lastProcessedSurah = null;
           _lastAdvancedSurah = null;
 
-          _ctrl!.globalRevision.value++;
-
           _ctrl!.setRemoteReciting(false);
+          if (prevCtrlSurah != selectedSurah) {
+            await _engine.setTargetSurah(
+              selectedSurah,
+              preserveOtherSurahStates: true,
+              clearTargetSurah: false,
+            );
+            if (!mounted) return;
+          }
           _engine.resumeTracking(selectedSurah, selectedAyah);
           if (MaglisController.instance.inSession) {
             unawaited(
@@ -1258,8 +1284,10 @@ class _OrchestratorState extends State<_Orchestrator>
   void _throttledBroadcastMaglisProgress() {
     if (!MaglisController.instance.isLocalReciting || !_isRecording) return;
     final int? currentAyah = _ctrl?.activeAyah.value;
-    // When ayah transitions or finishes, broadcast immediately to flush completed words without throttle lag
-    if (currentAyah != null && currentAyah != _lastProcessedAyah) {
+    // When ayah or surah transitions, broadcast immediately to flush completed words without throttle lag
+    if (currentAyah != null &&
+        (currentAyah != _lastProcessedAyah ||
+            _ctrl?.targetSurah != _lastProcessedSurah)) {
       _maglisBroadcastThrottle?.cancel();
       _broadcastMaglisProgress();
       return;
@@ -1442,15 +1470,15 @@ class _OrchestratorState extends State<_Orchestrator>
       }
       _engine.clearSearch();
       if (target != null && _ctrl != null) {
-        _ctrl!.setTargetSurah(
+        _ctrl!.setCoordinate(
           target.surah,
+          target.ayah,
           preserveOtherSurahStates: true,
           clearTargetSurah: false,
         );
-        _ctrl!.setManualAyah(target.surah, target.ayah);
         MushafProvider.instance.syncPositionAndPage(target.surah, target.ayah);
       } else {
-        // Fallback: resume previous state if no Ayah was found
+        // Fallback: resume previous state without clearing highlights.
         _engine.resumeTracking(
           _ctrl?.targetSurah ?? AppState.instance.lastSurah,
           _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
