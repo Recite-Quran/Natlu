@@ -855,11 +855,20 @@ class _OrchestratorState extends State<_Orchestrator>
         unawaited(_repo.loadAsset());
       }
       await _healthStore.load(currentAppVersion: _appVersion);
-      if (_engine.isPrimaryConfigured &&
-          !_healthStore.isInCooldown &&
-          !_healthStore.isDownloadDeferred) {
-        unawaited(_syncEngineWithController(surah: initialSurah));
-      }
+      final Future<void> syncFuture = (_engine.isPrimaryConfigured &&
+              !_healthStore.isInCooldown &&
+              !_healthStore.isDownloadDeferred)
+          ? _syncEngineWithController(surah: initialSurah)
+          : Future<void>.value();
+      unawaited(
+        syncFuture.whenComplete(() {
+          if (mounted) {
+            unawaited(
+              _engine.warmUpInBackground(currentAppVersion: _appVersion),
+            );
+          }
+        }),
+      );
 
       if (mounted) setState(() => _isInit = false);
       MaglisLinkService.instance.isAppReady = true;
@@ -918,20 +927,7 @@ class _OrchestratorState extends State<_Orchestrator>
   }
 
   Future<bool> _ensureEngineReady() async {
-    bool startedDownloadProgress = false;
-    void handleDownloadProgress(int done, int total) {
-      if (done <= 0 && total <= 0) return;
-      if (!startedDownloadProgress && done > 0) {
-        startedDownloadProgress = true;
-        AppState.instance.startModelDownload();
-      }
-      AppState.instance.updateModelDownloadProgress(
-        isDownloading: true,
-        progress: total > 0 ? (done / total).clamp(0.0, 1.0) : null,
-        loadedBytes: done,
-        totalBytes: total,
-      );
-    }
+    final progressTracker = ModelDownloadProgressTracker();
 
     if (!_engine.isInitialized) {
       if (mounted) {
@@ -941,24 +937,22 @@ class _OrchestratorState extends State<_Orchestrator>
         final ready = await _engine.prepareForCapture(
           currentAppVersion: _appVersion,
           confirmModelDownload: _confirmPrimaryModelDownload,
-          onDownloadProgress: handleDownloadProgress,
+          onDownloadProgress: progressTracker.onProgress,
         );
-        AppState.instance.resetModelDownload();
         if (!ready) return false;
       } on TajweedError catch (e, stack) {
         _log(
           'SDK',
           '❌ Quran Lab SDK initialization failed (${e.code}): ${e.message} | fix: ${e.fix}\n$stack',
         );
-        AppState.instance.resetModelDownload();
         AppState.instance.showSdkErrorBanner(e);
         return false;
       } catch (e, stack) {
         _log('SDK', '❌ Engine initialization failed: $e\n$stack');
-        AppState.instance.resetModelDownload();
         AppState.instance.showEngineSetupErrorBanner();
         return false;
       } finally {
+        AppState.instance.resetModelDownload();
         if (mounted) {
           setState(() => _isEngineLoading = false);
         }
@@ -969,7 +963,7 @@ class _OrchestratorState extends State<_Orchestrator>
         await _engine.offerUncachedPrimaryUpgradeIfEligible(
           currentAppVersion: _appVersion,
           confirmModelDownload: _confirmPrimaryModelDownload,
-          onDownloadProgress: handleDownloadProgress,
+          onDownloadProgress: progressTracker.onProgress,
         );
       } catch (e, stack) {
         _log('SDK', '⚠️ Primary upgrade check safely fell back: $e\n$stack');
