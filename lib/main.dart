@@ -289,7 +289,6 @@ class _OrchestratorState extends State<_Orchestrator>
   StreamSubscription<AutoReanchorEvent>? _reanchorSub;
   StreamSubscription<PageAnchorEvent>? _pageAnchorSub;
   StreamSubscription<Object>? _engineErrorSub;
-  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
   HighlightingController? _ctrl;
   int? _lastAdvancedSurah;
@@ -394,19 +393,6 @@ class _OrchestratorState extends State<_Orchestrator>
       } else {
         AppState.instance.showEngineSetupErrorBanner();
       }
-    });
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      if (!mounted || !_engine.isUsingFallback) return;
-      if (!results.any((r) => r != ConnectivityResult.none)) return;
-      if (_isRecording || _isVoiceSearching || _isToggling || _isEngineLoading) {
-        return;
-      }
-      unawaited(
-        _engine.tryRecoverPrimaryInBackground(
-          fromConnectivityRestored: true,
-          currentAppVersion: _appVersion,
-        ),
-      );
     });
     _voiceSearchLoadingSub = _engine.onSearchLoadingChanged.listen((loading) {
       _voiceSearchLoadingNotifier.value = loading;
@@ -1006,7 +992,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _reanchorSub?.cancel();
     _pageAnchorSub?.cancel();
     _engineErrorSub?.cancel();
-    _connectivitySub?.cancel();
     _voiceSearchLoadingNotifier.dispose();
     _voiceSearchResultNotifier.dispose();
     _transcriptionSub?.cancel();
@@ -1869,7 +1854,6 @@ class _OrchestratorState extends State<_Orchestrator>
     return TrackingScreen(
       controller: _ctrl!,
       repository: _repo,
-      sharing: _engine.sharing,
       isRecording: _isRecording,
       isLoadingEngine: _isEngineLoading,
       isVoiceSearching: _isVoiceSearching,
@@ -1886,6 +1870,17 @@ class _OrchestratorState extends State<_Orchestrator>
       onClearBuffer: () {
         _engine.resetBuffer();
         _audio.clearBuffer();
+      },
+      // TEMP: Remove after testing
+      onTempToggleEngine: () async {
+        if (_isToggling || _isEngineLoading) return;
+        if (_isRecording) await _toggleRecord();
+        if (_isVoiceSearching) _toggleVoiceSearch();
+        try {
+          await _engine.tempToggleEngine();
+        } catch (e) {
+          _log('ASR', '⚠️ Temp engine toggle failed: $e');
+        }
       },
     );
   }

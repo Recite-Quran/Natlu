@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:quran_tarteel/quran_tarteel.dart' show TajweedSharing;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../audio/quran_download_service.dart';
@@ -225,47 +224,12 @@ class QuranDownloadTile extends StatelessWidget {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 2. TAJWEED RULES TILE
-// ══════════════════════════════════════════════════════════════════════════════
-
-class TajweedRulesTile extends StatelessWidget {
-  final ThemeColors c;
-  final bool isAr;
-
-  const TajweedRulesTile({
-    super.key,
-    required this.c,
-    required this.isAr,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingTile(
-      icon: Icons.record_voice_over_rounded,
-      title: isAr ? 'أحكام التجويد' : 'Tajweed Rules',
-      c: c,
-      onTap: () {
-        Navigator.of(context).pop();
-        DialogService.showTajweedSettings(context);
-      },
-      trailing: Icon(
-        Icons.arrow_forward_ios_rounded,
-        size: 15,
-        color: c.muted,
-      ),
-    );
-  }
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// 3. SETTINGS MODAL BOTTOM SHEET
+// 2. SETTINGS MODAL BOTTOM SHEET
 // ══════════════════════════════════════════════════════════════════════════════
 
 /// Settings modal bottom sheet with modern styling and responsive reactivity.
 class SettingsSheet extends StatelessWidget {
-  final TajweedSharing? sharing;
-
-  const SettingsSheet({super.key, this.sharing});
+  const SettingsSheet({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -377,35 +341,10 @@ class SettingsSheet extends StatelessWidget {
                       ),
                       SettingDivider(c: c),
 
-                      // 3. Tajweed Rules
-                      TajweedRulesTile(
-                        c: c,
-                        isAr: isAr,
-                      ),
-                      SettingDivider(c: c),
-
-                      // 4. Offline Audio & Timing Download
+                      // 3. Offline Audio & Timing Download
                       QuranDownloadTile(c: c, isAr: isAr, isDark: isDark),
 
-                      if (sharing case final sharing?) ...[
-                        SettingDivider(c: c),
-                        SettingTile(
-                          icon: Icons.volunteer_activism_rounded,
-                          title: isAr ? 'مشاركة التلاوة' : 'Recitation Sharing',
-                          c: c,
-                          trailing: Icon(
-                            Icons.arrow_forward_ios_rounded,
-                            size: 15,
-                            color: c.muted,
-                          ),
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            sharing.openSettings();
-                          },
-                        ),
-                      ],
-
-                      // 5. Sliders in reading mode
+                      // 4. Sliders in reading mode
                       if (!app.isMushafMode) ...[
                         SettingDivider(c: c),
                         FontSliderTile(c: c, app: app, isAr: isAr),

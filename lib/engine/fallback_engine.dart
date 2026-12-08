@@ -557,6 +557,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     // models recover in background without delaying Mic start.
     final cached = await isPrimaryModelCached();
     if (_disposed ||
+        _tempManualFallback ||
         !_usingFallback ||
         cached ||
         _sessionPrimaryUnusable ||
@@ -922,6 +923,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// not in critical/permanent cooldown, model not known uncached).
   Future<bool> tryRecoverPrimaryAfterCapture({String? currentAppVersion}) {
     if (_disposed ||
+        _tempManualFallback ||
         !_usingFallback ||
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||
@@ -944,6 +946,25 @@ class FallbackRecitationEngine extends RecitationEngine {
     );
   }
 
+  // TEMP: Remove after testing
+  bool _tempManualFallback = false;
+
+  Future<void> tempToggleEngine() async {
+    if (_disposed) return;
+    if (_usingFallback) {
+      _tempManualFallback = false;
+      _sessionPrimaryUnusable = false;
+      _userDeferredDownloadThisSession = false;
+      final primary = _primaryFactory(_lastConfig, _lastTajweed);
+      await primary.initialize();
+      await _promoteEngine(primary, fromBackgroundProbe: false);
+    } else {
+      _tempManualFallback = true;
+      _userDeferredDownloadThisSession = true;
+      await _activateFallbackAndInit(reason: 'manual_test_toggle');
+    }
+  }
+
   /// Probes whether Primary can be restored while currently on Fallback.
   /// Never blocks recording and never downloads 56 MB unprompted in background:
   /// - If the SDK model is cached on disk, opens it to verify/renew the lease.
@@ -955,6 +976,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     String? currentAppVersion,
   }) {
     if (_disposed ||
+        _tempManualFallback ||
         !_usingFallback ||
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||

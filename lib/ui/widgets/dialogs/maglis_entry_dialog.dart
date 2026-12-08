@@ -7,7 +7,6 @@ import '../../../core/maglis_link_service.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../../maglis/maglis_controller.dart';
 import '../../../maglis/maglis_core.dart';
-import '../../../maglis/maglis_network.dart';
 import 'app_guide_dialogs.dart';
 import 'dialog_base.dart';
 import '../../../mushaf/mushaf_provider.dart';
@@ -121,25 +120,6 @@ class _MaglisEntryDialogState extends State<MaglisEntryDialog> {
         _isCreating = true;
       }
     });
-
-    // 1. Pre-flight connectivity check (handles stale OS plugin state via live relay probe)
-    final hasConnection = await MaglisNetworkEngine.hasActiveConnection();
-    if (!mounted) return;
-    if (!hasConnection) {
-      setState(() {
-        _isJoining = false;
-        _isCreating = false;
-      });
-      app.showBanner(AppBannerInfo(
-        id: 'maglis_offline',
-        messageAr: 'لا يوجد اتصال بالإنترنت. يرجى الاتصال بالشبكة للمتابعة',
-        messageEn: 'No internet connection. Please connect to continue',
-        icon: Icons.wifi_off_rounded,
-        isWarning: true,
-        customDuration: const Duration(seconds: 4),
-      ));
-      return;
-    }
 
     final int effectivePage =
         MushafProvider.instance.getPageForAyah(app.lastSurah, app.lastAyah) ??

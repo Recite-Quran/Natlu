@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
-    show ReciterError, TajweedSharing, VoiceSearchResult;
+    show ReciterError, VoiceSearchResult;
 import '../../../audio/quran_audio_service.dart';
 import '../../../core/app_state.dart';
 import '../../../core/highlighting_controller.dart';
@@ -146,17 +146,14 @@ abstract final class DialogService {
   }
 
   /// Opens the app settings modal bottom sheet.
-  static Future<void> showSettings(
-    BuildContext context, {
-    TajweedSharing? sharing,
-  }) {
+  static Future<void> showSettings(BuildContext context) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       barrierColor: barrierColor,
       elevation: 0,
-      builder: (_) => SettingsSheet(sharing: sharing),
+      builder: (_) => const SettingsSheet(),
     );
   }
 

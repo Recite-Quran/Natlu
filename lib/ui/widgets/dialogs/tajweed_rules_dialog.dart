@@ -31,43 +31,61 @@ class TajweedRulesDialog extends StatefulWidget {
 class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   late TajweedConfig _config;
 
-  static const List<({String key, String ar, String en, bool supportedOnFallback})>
-      _rules = [
+  static const List<({
+    String key,
+    String ar,
+    String en,
+    String? noticeAr,
+    String? noticeEn,
+    bool supportedOnFallback,
+  })> _rules = [
     (
       key: 'checkTashkeel',
       ar: 'التشكيل والحركات',
       en: 'Tashkeel (Diacritics)',
-      supportedOnFallback: true,
-    ),
-    (
-      key: 'checkLetterSwap',
-      ar: 'مخارج الحروف',
-      en: 'Makharij & Letters',
+      noticeAr: null,
+      noticeEn: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkMadd',
       ar: 'المدود',
       en: 'Madd (Elongations)',
+      noticeAr: null,
+      noticeEn: null,
+      supportedOnFallback: true,
+    ),
+    (
+      key: 'checkShaddah',
+      ar: 'الشدة',
+      en: 'Shaddah (Gemination)',
+      noticeAr: null,
+      noticeEn: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkGhunnah',
       ar: 'الغنة',
       en: 'Ghunnah (Nasalization)',
+      noticeAr: null,
+      noticeEn: null,
+      supportedOnFallback: true,
+    ),
+    (
+      key: 'checkLetterSwap',
+      ar: 'مخارج الحروف',
+      en: 'Makharij & Letters',
+      noticeAr: null,
+      noticeEn: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkQalqalah',
       ar: 'القلقلة',
       en: 'Qalqalah (Echo)',
+      noticeAr: 'تُفعّل في التلاوة البطيئة فقط',
+      noticeEn: 'Enable in slow recitation only',
       supportedOnFallback: false,
-    ),
-    (
-      key: 'checkShaddah',
-      ar: 'الشدة',
-      en: 'Shaddah (Gemination)',
-      supportedOnFallback: true,
     ),
   ];
 
@@ -77,12 +95,18 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     _config = AppState.instance.tajweedConfig;
   }
 
-  static List<({String key, String ar, String en, bool supportedOnFallback})>
-      _visibleRulesFor(bool isUsingFallback) => isUsingFallback
-          ? _rules
-              .where((r) => r.supportedOnFallback)
-              .toList(growable: false)
-          : _rules;
+  static List<({
+    String key,
+    String ar,
+    String en,
+    String? noticeAr,
+    String? noticeEn,
+    bool supportedOnFallback,
+  })> _visibleRulesFor(bool isUsingFallback) => isUsingFallback
+      ? _rules
+          .where((r) => r.supportedOnFallback)
+          .toList(growable: false)
+      : _rules;
 
   bool _isChecked(String key) => switch (key) {
         'checkMadd' => _config.checkMadd,
@@ -109,7 +133,14 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   }
 
   bool _allSelectedFor(
-    List<({String key, String ar, String en, bool supportedOnFallback})> rules,
+    List<({
+      String key,
+      String ar,
+      String en,
+      String? noticeAr,
+      String? noticeEn,
+      bool supportedOnFallback,
+    })> rules,
   ) =>
       rules.every((r) => _isChecked(r.key));
 
@@ -251,6 +282,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                       children: List.generate(visibleRules.length, (idx) {
                         final rule = visibleRules[idx];
                         final isSel = _isChecked(rule.key);
+                        final notice = isAr ? rule.noticeAr : rule.noticeEn;
 
                         return Material(
                           color: Colors.transparent,
@@ -288,16 +320,37 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                                   ),
                                   const SizedBox(width: 14),
                                   Expanded(
-                                    child: Text(
-                                      isAr ? rule.ar : rule.en,
-                                      style: TextStyle(
-                                        fontFamily: 'cairo',
-                                        color: isSel ? c.text : c.textSecondary,
-                                        fontSize: 14.5,
-                                        fontWeight: isSel
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          isAr ? rule.ar : rule.en,
+                                          style: TextStyle(
+                                            fontFamily: 'cairo',
+                                            color: isSel
+                                                ? c.text
+                                                : c.textSecondary,
+                                            fontSize: 14.5,
+                                            fontWeight: isSel
+                                                ? FontWeight.w600
+                                                : FontWeight.w500,
+                                          ),
+                                        ),
+                                        if (notice != null) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            notice,
+                                            style: TextStyle(
+                                              fontFamily: 'cairo',
+                                              color: c.muted,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w400,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ),
                                 ],

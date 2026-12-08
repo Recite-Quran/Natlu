@@ -21,7 +21,6 @@ import '../maglis/maglis_controller.dart';
 class TrackingScreen extends StatefulWidget {
   final HighlightingController controller;
   final QuranRepository repository;
-  final TajweedSharing? sharing;
   final bool isRecording;
   final bool isVoiceSearching;
   final String voiceSearchText;
@@ -34,12 +33,12 @@ class TrackingScreen extends StatefulWidget {
   final void Function(int surah, int ayah)? onSelectVoiceCandidate;
   final ValueChanged<bool>? onVoiceSearchHoldChanged;
   final VoidCallback onClearBuffer;
+  final VoidCallback? onTempToggleEngine; // TEMP: Remove after testing
 
   const TrackingScreen({
     super.key,
     required this.controller,
     required this.repository,
-    this.sharing,
     required this.isRecording,
     required this.isVoiceSearching,
     this.voiceSearchText = '',
@@ -52,6 +51,7 @@ class TrackingScreen extends StatefulWidget {
     this.isLoadingEngine = false,
     this.isVoiceSearchLoading,
     required this.onClearBuffer,
+    this.onTempToggleEngine, // TEMP: Remove after testing
   });
 
   @override
@@ -370,7 +370,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   void _showSettingsDialog() {
-    DialogService.showSettings(context, sharing: widget.sharing);
+    DialogService.showSettings(context);
   }
 
   void _showSpeedSelectionDialog() {
@@ -522,6 +522,38 @@ class _TrackingScreenState extends State<TrackingScreen>
 
                     // Floating Download Progress Pill (appears when download dialog is minimized)
                     _buildMinimizedDownloadPill(c, app, bottom),
+
+                    // TEMP: Engine toggle pill for testing (remove later)
+                    if (widget.onTempToggleEngine != null)
+                      Positioned(
+                        top: MediaQuery.paddingOf(context).top + 8,
+                        right: 12,
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: app.isUsingFallbackNotifier,
+                          builder: (context, isFallback, _) => GestureDetector(
+                            onTap: widget.onTempToggleEngine,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (isFallback ? Colors.orange : Colors.green)
+                                    .withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                isFallback ? 'Fallback' : 'Primary',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 );
               },

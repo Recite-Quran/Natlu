@@ -56,70 +56,6 @@ class MaglisNetworkEngine {
   static bool hasConnectivityResult(List<ConnectivityResult> results) =>
       results.any((r) => r != ConnectivityResult.none);
 
-  /// Verifies actual network reachability before starting a Maglis session.
-  ///
-  /// Uses [Connectivity.checkConnectivity] as a fast path, and falls back to a
-  /// live TCP reachability probe against configured Maglis relays when the OS
-  /// plugin reports `none` (avoiding false offline lockouts from stale state).
-  static Future<bool> hasActiveConnection({
-    List<String>? relaysOverride,
-    Duration probeTimeout = const Duration(milliseconds: 1500),
-  }) async {
-    if (kIsWeb) return true;
-    try {
-      final connectivity = await Connectivity().checkConnectivity();
-      if (hasConnectivityResult(connectivity)) {
-        return true;
-      }
-    } catch (_) {
-      // Fall through to live socket probe if platform plugin fails.
-    }
-    return probeRelayReachability(
-      relaysOverride: relaysOverride,
-      timeout: probeTimeout,
-    );
-  }
-
-  /// Races short TCP handshakes against configured relay hosts to confirm real
-  /// connectivity without trusting cached interface status alone.
-  @visibleForTesting
-  static Future<bool> probeRelayReachability({
-    List<String>? relaysOverride,
-    Duration timeout = const Duration(milliseconds: 1500),
-  }) async {
-    if (kIsWeb) return true;
-    final relays = relaysOverride ?? MaglisConfigManager.roomRelaysForCode('00000');
-    final targets = <(String host, int port)>[];
-    for (final raw in relays.take(3)) {
-      final uri = Uri.tryParse(raw);
-      if (uri == null || uri.host.isEmpty) continue;
-      final port = uri.hasPort
-          ? uri.port
-          : ((uri.scheme == 'wss' || uri.scheme == 'https') ? 443 : 80);
-      targets.add((uri.host, port));
-    }
-    if (targets.isEmpty) return false;
-
-    final completer = Completer<bool>();
-    var remaining = targets.length;
-
-    for (final (host, port) in targets) {
-      Socket.connect(host, port, timeout: timeout).then((socket) {
-        socket.destroy();
-        if (!completer.isCompleted) {
-          completer.complete(true);
-        }
-      }).catchError((_) {
-        remaining--;
-        if (remaining <= 0 && !completer.isCompleted) {
-          completer.complete(false);
-        }
-      });
-    }
-
-    return completer.future;
-  }
-
   final String roomCode;
   final String localPeerId;
   bool _isHost;
@@ -313,14 +249,6 @@ class MaglisNetworkEngine {
   }
 
   Future<void> start({String? inputDeviceId}) async {
-    // 1. Pre-flight connectivity check (handles stale OS plugin state via live probe)
-    if (!kIsWeb) {
-      final hasConnection = await hasActiveConnection();
-      if (!hasConnection) {
-        throw const SocketException('No active internet connection');
-      }
-    }
-
     unawaited(MaglisConfigManager.syncRemoteConfig());
     await MaglisPlatform.initAudio();
     unawaited(MaglisPlatform.startBackgroundCallService());
