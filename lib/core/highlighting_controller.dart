@@ -1,17 +1,21 @@
 import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
-    show QuranCoordinate, ReciterError;
+    show
+        AutoReanchorEvent,
+        QuranCoordinate,
+        ReciterError,
+        WordEvaluationVerdict,
+        WordMatchedEvent;
 
 /// Producer driving active highlighting and cursor progress.
 enum HighlightSource { none, asr, audio, maglis }
 
-/// Word-level highlight verdict.
+/// Word-level highlight verdict used by packet-based producers (Audio & Maglis).
 enum HighlightVerdict {
   none(0),
   green(1),
   yellow(2),
-  red(3),
-  neutral(4);
+  red(3);
 
   final int code;
   const HighlightVerdict(this.code);
@@ -21,8 +25,16 @@ enum HighlightVerdict {
       1 => HighlightVerdict.green,
       2 => HighlightVerdict.yellow,
       3 => HighlightVerdict.red,
-      4 => HighlightVerdict.neutral,
       _ => HighlightVerdict.none,
+    };
+  }
+
+  WordEvaluationVerdict? toEvaluationVerdict() {
+    return switch (this) {
+      HighlightVerdict.green => WordEvaluationVerdict.correct,
+      HighlightVerdict.yellow => WordEvaluationVerdict.tajweedWarning,
+      HighlightVerdict.red => WordEvaluationVerdict.skipped,
+      HighlightVerdict.none => null,
     };
   }
 }
@@ -40,7 +52,7 @@ class HighlightWordUpdate {
   });
 }
 
-/// Unified highlight packet ingested identically from ASR, Audio Playback, and Maglis.
+/// Unified highlight packet ingested from Audio Playback and Maglis.
 class HighlightPacket {
   final HighlightSource source;
   final int? surah;
@@ -77,35 +89,46 @@ class HighlightPacket {
   });
 }
 
-/// High-performance flat O(1) bit-packed key store for Quran word highlight states
-/// (1: Green, 2: Yellow, 3: Red, 4: Neutral) and Tajweed recitation errors.
+/// High-performance flat O(1) bit-packed key store for Quran word verdicts
+/// directly backed by `quran_tarteel`'s [WordEvaluationVerdict] and
+/// Tajweed [ReciterError]s.
 /// Serves as the single source of truth for all producers (Local ASR, Remote Maglis, and Audio Playback).
 class HighlightStore {
-  final Map<int, int> _states = {};
+  final Map<int, WordEvaluationVerdict> _verdicts = {};
   final Map<int, List<ReciterError>> _errors = {};
   final Map<int, Set<int>> _completedAyahs = {};
   final Map<int, int> _ayahHighlightCounts = {};
 
-  // ── Writes ──
+  static int _codeOfVerdict(WordEvaluationVerdict? verdict) {
+    return switch (verdict) {
+      WordEvaluationVerdict.correct => 1,
+      WordEvaluationVerdict.tajweedWarning => 2,
+      WordEvaluationVerdict.skipped => 3,
+      null => 0,
+    };
+  }
 
-  bool setWordStatus(
+  // ── Direct WordEvaluationVerdict Writes ──
+
+  bool setWordVerdict(
     int surah,
     int ayah,
     int wordIndex,
-    int status, [
+    WordEvaluationVerdict? verdict, [
     List<ReciterError>? errors,
   ]) {
     if (surah <= 0 || ayah <= 0 || wordIndex < 0) return false;
     final key = QuranCoordinate.packWordKey(surah, ayah, wordIndex);
     final ayahKey = QuranCoordinate.packAyahKey(surah, ayah);
-    final prev = _states[key];
-    bool changed = prev != status;
+    final prevVerdict = _verdicts[key];
+    final bool hadAny = prevVerdict != null;
+    final bool hasNew = verdict != null;
 
-    if (prev == null || prev == 0) {
-      if (status > 0) {
-        _ayahHighlightCounts[ayahKey] = (_ayahHighlightCounts[ayahKey] ?? 0) + 1;
-      }
-    } else if (status == 0) {
+    bool changed = prevVerdict != verdict;
+
+    if (!hadAny && hasNew) {
+      _ayahHighlightCounts[ayahKey] = (_ayahHighlightCounts[ayahKey] ?? 0) + 1;
+    } else if (hadAny && !hasNew) {
       final nextCount = (_ayahHighlightCounts[ayahKey] ?? 1) - 1;
       if (nextCount <= 0) {
         _ayahHighlightCounts.remove(ayahKey);
@@ -114,17 +137,19 @@ class HighlightStore {
       }
     }
 
-    if (status == 0) {
-      _states.remove(key);
+    if (verdict == null) {
+      _verdicts.remove(key);
     } else {
-      _states[key] = status;
+      _verdicts[key] = verdict;
     }
 
-    if (errors != null && errors.isNotEmpty && status == 2) {
+    if (verdict == WordEvaluationVerdict.tajweedWarning &&
+        errors != null &&
+        errors.isNotEmpty) {
       _errors[key] = errors;
       changed = true;
-    } else if (status != 2 || prev != 2) {
-      if (_errors.remove(key) != null) changed = true;
+    } else if (_errors.remove(key) != null) {
+      changed = true;
     }
     return changed;
   }
@@ -136,47 +161,30 @@ class HighlightStore {
     HighlightVerdict verdict, [
     List<ReciterError>? errors,
   ]) =>
-      setWordStatus(surah, ayah, wordIndex, verdict.code, errors);
-
-  void markGreen(int surah, int ayah, int wordIndex) =>
-      setWordStatus(surah, ayah, wordIndex, 1);
-
-  void markYellow(
-    int surah,
-    int ayah,
-    int wordIndex, [
-    List<ReciterError>? errors,
-  ]) =>
-      setWordStatus(surah, ayah, wordIndex, 2, errors);
-
-  void markRed(int surah, int ayah, int wordIndex) =>
-      setWordStatus(surah, ayah, wordIndex, 3);
-
-  void markNeutral(int surah, int ayah, int wordIndex) =>
-      setWordStatus(surah, ayah, wordIndex, 4);
+      setWordVerdict(
+        surah,
+        ayah,
+        wordIndex,
+        verdict.toEvaluationVerdict(),
+        errors,
+      );
 
   bool markAyahCompleted(int surah, int ayah) =>
       (_completedAyahs[surah] ??= {}).add(ayah);
 
   // ── Reads ──
 
-  int getWordStatus(int surah, int ayah, int wordIndex) =>
-      _states[QuranCoordinate.packWordKey(surah, ayah, wordIndex)] ?? 0;
-
-  bool isGreen(int surah, int ayah, int wordIndex) =>
-      getWordStatus(surah, ayah, wordIndex) == 1;
+  WordEvaluationVerdict? wordVerdict(int surah, int ayah, int wordIndex) {
+    if (surah <= 0 || ayah <= 0 || wordIndex < 0) return null;
+    return _verdicts[QuranCoordinate.packWordKey(surah, ayah, wordIndex)];
+  }
 
   bool isYellow(int surah, int ayah, int wordIndex) =>
-      getWordStatus(surah, ayah, wordIndex) == 2;
-
-  bool isRed(int surah, int ayah, int wordIndex) =>
-      getWordStatus(surah, ayah, wordIndex) == 3;
-
-  bool isNeutral(int surah, int ayah, int wordIndex) =>
-      getWordStatus(surah, ayah, wordIndex) == 4;
+      wordVerdict(surah, ayah, wordIndex) ==
+      WordEvaluationVerdict.tajweedWarning;
 
   bool isRead(int surah, int ayah, int wordIndex) =>
-      getWordStatus(surah, ayah, wordIndex) > 0;
+      wordVerdict(surah, ayah, wordIndex) != null;
 
   List<ReciterError>? errorsFor(int surah, int ayah, int wordIndex) {
     if (!isYellow(surah, ayah, wordIndex)) return null;
@@ -189,13 +197,11 @@ class HighlightStore {
   bool hasAyahHighlights(int surah, int ayah) =>
       (_ayahHighlightCounts[QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) > 0;
 
-  bool get hasHighlights => _states.isNotEmpty;
-
   /// Builds radix-16 snapshot map for network synchronization.
   Map<String, int> buildSnapshotMap() {
     final map = <String, int>{};
-    for (final e in _states.entries) {
-      map[e.key.toRadixString(16)] = e.value;
+    for (final e in _verdicts.entries) {
+      map[e.key.toRadixString(16)] = _codeOfVerdict(e.value);
     }
     return map;
   }
@@ -203,14 +209,14 @@ class HighlightStore {
   // ── Clearing ──
 
   void clearAll() {
-    _states.clear();
+    _verdicts.clear();
     _errors.clear();
     _completedAyahs.clear();
     _ayahHighlightCounts.clear();
   }
 
   void clearSurah(int surah) {
-    _states.removeWhere(
+    _verdicts.removeWhere(
       (key, _) => QuranCoordinate.unpackWordKey(key).$1 == surah,
     );
     _errors.removeWhere(
@@ -223,7 +229,7 @@ class HighlightStore {
   }
 
   void clearAllExceptSurah(int keepSurah) {
-    _states.removeWhere(
+    _verdicts.removeWhere(
       (key, _) => QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
     );
     _errors.removeWhere(
@@ -235,10 +241,11 @@ class HighlightStore {
     );
   }
 
-  void clearSurahFromAyah(int surah, int startAyah) {
+  bool clearSurahFromAyah(int surah, int startAyah) {
+    final int prevWords = _verdicts.length;
     _completedAyahs[surah]?.removeWhere((ayah) => ayah >= startAyah);
     _completedAyahs.removeWhere((s, _) => s > surah);
-    _states.removeWhere((key, _) {
+    _verdicts.removeWhere((key, _) {
       final (s, a, _) = QuranCoordinate.unpackWordKey(key);
       return s > surah || (s == surah && a >= startAyah);
     });
@@ -250,11 +257,13 @@ class HighlightStore {
       final (s, a) = QuranCoordinate.unpackAyahKey(key);
       return s > surah || (s == surah && a >= startAyah);
     });
+    return _verdicts.length != prevWords;
   }
 }
 
-/// Isolated, packet-driven highlighting controller shared by ASR, Audio Playback,
-/// and Maglis. Holds no engine, audio player, dialog, or app-state references.
+/// Isolated highlighting controller shared by ASR (direct `quran_tarteel`
+/// responses), Audio Playback, and Maglis. Holds no engine, audio player,
+/// dialog, or app-state references.
 class HighlightingController extends ChangeNotifier {
   final HighlightStore _store = HighlightStore();
 
@@ -292,7 +301,119 @@ class HighlightingController extends ChangeNotifier {
     super.dispose();
   }
 
-  // ── Unified Packet Ingestion (ASR + Audio + Maglis) ──
+  // ── Direct quran_tarteel Response Ingestion ──
+
+  void applyWordEvaluated(
+    WordMatchedEvent event, {
+    int ayahWordCount = 0,
+    (int surah, int ayah)? nextAyah,
+  }) {
+    if (event.surah <= 0 || event.ayah <= 0 || event.wordInAyah < 0) return;
+
+    bool changed = _store.setWordVerdict(
+      event.surah,
+      event.ayah,
+      event.wordInAyah,
+      event.verdict,
+      event.tajweedErrors,
+    );
+
+    final bool ayahDone =
+        ayahWordCount > 0 && event.wordInAyah >= ayahWordCount - 1;
+    if (ayahDone) {
+      if (_store.markAyahCompleted(event.surah, event.ayah)) {
+        changed = true;
+      }
+    }
+
+    if (!isAudioActive && !_isRemoteReciting) {
+      final int cursorSurah = ayahDone && nextAyah != null
+          ? nextAyah.$1
+          : event.surah;
+      final int cursorAyah = ayahDone && nextAyah != null
+          ? nextAyah.$2
+          : event.ayah;
+      final int? nextLead = ayahDone
+          ? (nextAyah != null ? 0 : null)
+          : event.wordInAyah + 1;
+
+      changed = _applyCoordinate(
+            surah: cursorSurah,
+            ayah: cursorAyah,
+            leadWord: nextLead,
+            clearLeadWord: ayahDone && nextAyah == null,
+            source: HighlightSource.asr,
+            updateCoordinate: true,
+          ) ||
+          changed;
+    }
+
+    if (changed) _commit();
+  }
+
+  void applyAutoReanchored(AutoReanchorEvent event) {
+    if (event.surah <= 0 || event.ayah <= 0) return;
+    if (isAudioActive || _isRemoteReciting) return;
+    if (_applyCoordinate(
+      surah: event.surah,
+      ayah: event.ayah,
+      leadWord: event.wordInAyah >= 0 ? event.wordInAyah : 0,
+      clearLeadWord: false,
+      source: HighlightSource.asr,
+      updateCoordinate: true,
+    )) {
+      _commit();
+    }
+  }
+
+  void applyPageAnchor({
+    required int surah,
+    required int ayah,
+    required int wordInAyah,
+    bool clearForward = false,
+  }) {
+    if (surah <= 0 || ayah <= 0) return;
+    bool changed = false;
+    if (clearForward) {
+      changed = _store.clearSurahFromAyah(surah, ayah);
+    }
+    if (!isAudioActive && !_isRemoteReciting) {
+      changed = _applyCoordinate(
+            surah: surah,
+            ayah: ayah,
+            leadWord: wordInAyah >= 0 ? wordInAyah : 0,
+            clearLeadWord: false,
+            source: HighlightSource.asr,
+            updateCoordinate: true,
+          ) ||
+          changed;
+    }
+    if (changed) _commit();
+  }
+
+  /// Clears highlights from `(surah, ayah)` forward and positions the recording
+  /// cursor at word 0 of that ayah.
+  void startRecordingAt(int surah, int ayah) {
+    if (surah <= 0 || ayah <= 0) return;
+    final cleared = _store.clearSurahFromAyah(surah, ayah);
+    _audioSurah = null;
+    _audioAyah = null;
+    _isAudioPlaying = false;
+    _isAudioBuffering = false;
+    _isAudioPaused = false;
+    _isRemoteReciting = false;
+    final moved = _applyCoordinate(
+      surah: surah,
+      ayah: ayah,
+      leadWord: 0,
+      clearLeadWord: false,
+      source: HighlightSource.asr,
+      updateCoordinate: true,
+    );
+    if (cleared || moved) _commit();
+  }
+
+  // ── Unified Packet Ingestion (Audio + Maglis) ──
 
   void applyPacket(HighlightPacket packet) {
     bool changed = false;
@@ -418,7 +539,7 @@ class HighlightingController extends ChangeNotifier {
 
     if (cumulative != null && cumulative.isNotEmpty) {
       cumulative.forEach((k, v) {
-        if (v < 1 || v > 4) return;
+        if (v < 1 || v > 3) return;
         final verdict = HighlightVerdict.fromCode(v);
         final parsed = int.tryParse(k, radix: 16);
         if (parsed != null) {
@@ -462,7 +583,7 @@ class HighlightingController extends ChangeNotifier {
 
     final bool coordMoved =
         (surah != null && surah > 0 && _targetSurah != surah) ||
-        (ayah != null && ayah > 0 && activeAyah.value != ayah);
+        (ayah != null && activeAyah.value != ayah);
 
     if (_activeSource != source) {
       _activeSource = source;
@@ -488,7 +609,7 @@ class HighlightingController extends ChangeNotifier {
       _leadWordIndex = null;
       changed = true;
     }
-    if (ayah != null && ayah > 0 && activeAyah.value != ayah) {
+    if (ayah != activeAyah.value && (ayah == null || ayah > 0)) {
       activeAyah.value = ayah;
       changed = true;
     }
@@ -502,6 +623,23 @@ class HighlightingController extends ChangeNotifier {
   }
 
   // ── Manual Coordinate Selection & Clearing ──
+
+  /// Moves the active coordinate without ever clearing any word colors.
+  void selectCoordinate(
+    int surah,
+    int? ayah, {
+    int? leadWord,
+    bool notifyCoordinator = true,
+  }) {
+    setCoordinate(
+      surah,
+      ayah,
+      leadWord: leadWord,
+      preserveOtherSurahStates: true,
+      clearTargetSurah: false,
+      notifyCoordinator: notifyCoordinator,
+    );
+  }
 
   /// Atomically sets the target surah and optional active ayah/lead word in
   /// one transaction so listeners never observe a half-switched `(newSurah, oldAyah)`.
@@ -573,17 +711,6 @@ class HighlightingController extends ChangeNotifier {
     }
   }
 
-  void clearHighlightsFromAyah(int startAyah, {int? surah}) {
-    final s = surah ?? targetSurah;
-    _store.clearSurahFromAyah(s, startAyah);
-    _commit();
-  }
-
-  void clearHighlightsForSurah(int surah) {
-    _store.clearSurah(surah);
-    _commit();
-  }
-
   void clearHighlightsForwardFrom(int surah, int startAyah) {
     _store.clearSurahFromAyah(surah, startAyah);
     for (int s = surah + 1; s <= 114; s++) {
@@ -602,8 +729,10 @@ class HighlightingController extends ChangeNotifier {
 
   // ── Queries ──
 
-  HighlightStore get highlightStore => _store;
+  Map<String, int> buildSnapshotMap() => _store.buildSnapshotMap();
   int get targetSurah => _targetSurah != 0 ? _targetSurah : 1;
+  int? get leadWord => _leadWordIndex;
+
   HighlightSource get activeSource {
     if (_isRemoteReciting) return HighlightSource.maglis;
     if (isAudioActive) return HighlightSource.audio;
@@ -645,28 +774,17 @@ class HighlightingController extends ChangeNotifier {
   bool isAyahActive(int surah, int ayah) =>
       activeAyah.value == ayah && targetSurah == surah;
 
-  bool isWordGreen(int ayah, int wordIndex, {int? surah}) =>
-      _store.isGreen(surah ?? targetSurah, ayah, wordIndex);
+  WordEvaluationVerdict? wordVerdict(int surah, int ayah, int wordIndex) =>
+      _store.wordVerdict(surah, ayah, wordIndex);
+
+  List<ReciterError>? wordErrors(int surah, int ayah, int wordIndex) =>
+      _store.errorsFor(surah, ayah, wordIndex);
 
   bool isWordYellow(int ayah, int wordIndex, {int? surah}) =>
       _store.isYellow(surah ?? targetSurah, ayah, wordIndex);
 
-  bool isWordRed(int ayah, int wordIndex, {int? surah}) =>
-      _store.isRed(surah ?? targetSurah, ayah, wordIndex);
-
-  bool isWordNeutral(int ayah, int wordIndex, {int? surah}) =>
-      _store.isNeutral(surah ?? targetSurah, ayah, wordIndex);
-
   bool isWordRead(int ayah, int wordIndex, {int? surah}) =>
       _store.isRead(surah ?? targetSurah, ayah, wordIndex);
-
-  int? getWordStatus(int ayah, int wordIndex, {int? surah}) {
-    final st = _store.getWordStatus(surah ?? targetSurah, ayah, wordIndex);
-    return st > 0 ? st : null;
-  }
-
-  List<ReciterError>? getWordErrors(int ayah, int wordIndex, {int? surah}) =>
-      _store.errorsFor(surah ?? targetSurah, ayah, wordIndex);
 
   Set<int> completedAyahsFor(int surah) => _store.completedAyahsFor(surah);
   Set<int> get completedAyahs => _store.completedAyahsFor(targetSurah);
@@ -676,7 +794,7 @@ class HighlightingController extends ChangeNotifier {
   int? getLeadWordIndex({
     required int surah,
     required int ayah,
-    required int totalWords,
+    int totalWords = 999,
     bool isRecording = false,
   }) {
     if (activeAyah.value != ayah || targetSurah != surah) return null;
@@ -702,16 +820,16 @@ class HighlightingController extends ChangeNotifier {
     final redWords = <int>[];
     Map<int, List<ReciterError>>? wordErrors;
     for (int w0 = 0; w0 < wordCount; w0++) {
-      final st = _store.getWordStatus(surah, ayah, w0);
-      if (st == 1) {
+      final verdict = _store.wordVerdict(surah, ayah, w0);
+      if (verdict == WordEvaluationVerdict.correct) {
         greenWords.add(w0);
-      } else if (st == 2) {
+      } else if (verdict == WordEvaluationVerdict.tajweedWarning) {
         yellowWords.add(w0);
         final errs = _store.errorsFor(surah, ayah, w0);
         if (errs != null && errs.isNotEmpty) {
           (wordErrors ??= {})[w0] = errs;
         }
-      } else if (st == 3) {
+      } else if (verdict == WordEvaluationVerdict.skipped) {
         redWords.add(w0);
       }
     }

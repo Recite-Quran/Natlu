@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show AyahSearchMatch, VoiceSearchResult;
 import '../../../core/app_state.dart';
@@ -72,6 +73,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
   bool _hasSelected = false;
   bool _isCountdownPaused = false;
   int _activeGraceSeconds = 4;
+  bool _reduceMotion = false;
 
   /// Balanced grace countdown duration based on the number of candidate Ayahs:
   /// - 1 Ayah: 3s
@@ -94,7 +96,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     _pulseCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
+    );
 
     _activeGraceSeconds = _calculateGraceSeconds(
       widget.searchResultNotifier?.value?.candidates.length ?? 2,
@@ -111,6 +113,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
     _currentResult = widget.searchResultNotifier?.value;
     widget.searchResultNotifier?.addListener(_onSearchResultChanged);
+    widget.isLoading?.addListener(_syncPulse);
 
     if (_currentResult != null && _currentResult!.candidates.isNotEmpty) {
       if (_currentResult!.isUnique && _currentResult!.topMatch != null) {
@@ -128,17 +131,60 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     }
   }
 
+  /// Runs the ambient pulse only when visible, active, and motion is allowed.
+  void _syncPulse() {
+    final bool isLoading = widget.isLoading?.value ?? false;
+    final bool shouldRun = !_reduceMotion && !_isCountdownPaused && !isLoading;
+    if (shouldRun) {
+      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
+    } else if (_pulseCtrl.isAnimating) {
+      _pulseCtrl.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _syncPulse();
+  }
+
   @override
   void dispose() {
+    widget.isLoading?.removeListener(_syncPulse);
     widget.searchResultNotifier?.removeListener(_onSearchResultChanged);
     _pulseCtrl.dispose();
     _countdownCtrl.dispose();
     super.dispose();
   }
 
+  /// Drops unchanged partial ASR snapshots so the dialog never rebuilds redundantly.
+  bool _sameResult(VoiceSearchResult? a, VoiceSearchResult? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    if (a.isUnique != b.isUnique ||
+        a.candidates.length != b.candidates.length) {
+      return false;
+    }
+    for (var i = 0; i < a.candidates.length; i++) {
+      final x = a.candidates[i];
+      final y = b.candidates[i];
+      if (x.surah != y.surah ||
+          x.ayah != y.ayah ||
+          x.startAyah != y.startAyah ||
+          x.endAyah != y.endAyah ||
+          x.startWordIdx != y.startWordIdx ||
+          x.endWordIdx != y.endWordIdx) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void _onSearchResultChanged() {
     if (!mounted || _hasSelected || _isCountdownPaused) return;
     final res = widget.searchResultNotifier?.value;
+    if (_sameResult(res, _currentResult)) return;
     setState(() => _currentResult = res);
 
     if (res != null && res.candidates.isNotEmpty) {
@@ -178,20 +224,19 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
   void _togglePauseCountdown() {
     if (!mounted || _hasSelected) return;
+    bool jumpNow = false;
     setState(() {
       _isCountdownPaused = !_isCountdownPaused;
       if (_isCountdownPaused) {
         _countdownCtrl.stop();
-        _pulseCtrl.stop();
+      } else if (_countdownCtrl.value < 1.0) {
+        _countdownCtrl.forward();
       } else {
-        _pulseCtrl.repeat(reverse: true);
-        if (_countdownCtrl.value < 1.0) {
-          _countdownCtrl.forward();
-        } else {
-          _autoNavigateToTopMatch();
-        }
+        jumpNow = true;
       }
     });
+    _syncPulse();
+    if (jumpNow) _autoNavigateToTopMatch();
     widget.onHoldChanged?.call(_isCountdownPaused);
   }
 
@@ -232,34 +277,43 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     final isDark = app.isDarkMode;
     final size = MediaQuery.sizeOf(context);
 
-    return RepaintBoundary(
-      child: Dialog(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        insetPadding: DialogTokens.dialogInsetPadding,
-        child: Container(
-          constraints: BoxConstraints(
-            maxWidth: 480,
-            maxHeight: size.height * 0.82,
-          ),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(DialogTokens.dialogRadius),
-            border: Border.fromBorderSide(DialogTokens.borderSide(c, isDark)),
-            boxShadow: DialogTokens.dialogShadow(isDark),
-          ),
-          child: Directionality(
-            textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
-              child: widget.isLoading != null
-                  ? ValueListenableBuilder<bool>(
-                      valueListenable: widget.isLoading!,
-                      builder: (_, loading, __) => loading
-                          ? _buildLoadingState(c, isAr)
-                          : _buildContent(c, isAr),
-                    )
-                  : _buildContent(c, isAr),
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): _cancelSearch,
+      },
+      child: Focus(
+        autofocus: true,
+        child: RepaintBoundary(
+          child: Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            insetPadding: DialogTokens.dialogInsetPadding,
+            child: Container(
+              constraints: BoxConstraints(
+                maxWidth: 480,
+                maxHeight: size.height * 0.82,
+              ),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(DialogTokens.dialogRadius),
+                border: Border.fromBorderSide(DialogTokens.borderSide(c, isDark)),
+                boxShadow: DialogTokens.dialogShadow(isDark),
+              ),
+              child: Directionality(
+                textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
+                  child: widget.isLoading != null
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: widget.isLoading!,
+                          builder: (_, loading, __) => loading
+                              ? _buildLoadingState(c, isAr)
+                              : _buildContent(c, isAr),
+                        )
+                      : _buildContent(c, isAr),
+                ),
+              ),
             ),
           ),
         ),

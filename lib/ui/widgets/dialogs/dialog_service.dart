@@ -265,9 +265,7 @@ abstract final class QuranInteractionService {
     );
     final errors =
         overrideErrors ??
-        (isYellow
-            ? controller.getWordErrors(ayah, wordIndex, surah: surah)
-            : null);
+        (isYellow ? controller.wordErrors(surah, ayah, wordIndex) : null);
     final bool hasYellowError = errors != null && errors.isNotEmpty;
 
     if (hasYellowError) {

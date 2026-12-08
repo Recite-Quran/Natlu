@@ -73,6 +73,7 @@ class MaglisRoomDiscovery {
       }
 
       final completer = Completer<MaglisJoinResult>();
+      bool anyRelayConnected = false;
 
       // Concurrent hedged race: probe top relays in parallel
       final futures = targetRelays.map((url) async {
@@ -86,6 +87,7 @@ class MaglisRoomDiscovery {
           cancelSignal: cancelSignal.future,
           privHex: privHex,
           pubHex: pubHex,
+          onRelayConnected: () => anyRelayConnected = true,
         );
         if (result != null && !completer.isCompleted) {
           if (_discoveredRelayCache.length > 64 &&
@@ -103,7 +105,11 @@ class MaglisRoomDiscovery {
       // Overall race timeout: 7500ms
       overallTimeoutTimer = Timer(const Duration(milliseconds: 7500), () {
         if (!completer.isCompleted) {
-          completer.complete(MaglisJoinResult.notFound);
+          completer.complete(
+            anyRelayConnected
+                ? MaglisJoinResult.notFound
+                : MaglisJoinResult.error,
+          );
         }
         if (!cancelSignal.isCompleted) {
           cancelSignal.complete();
@@ -112,7 +118,11 @@ class MaglisRoomDiscovery {
 
       unawaited(Future.wait(futures).then((_) {
         if (!completer.isCompleted) {
-          completer.complete(MaglisJoinResult.notFound);
+          completer.complete(
+            anyRelayConnected
+                ? MaglisJoinResult.notFound
+                : MaglisJoinResult.error,
+          );
         }
         if (!cancelSignal.isCompleted) {
           cancelSignal.complete();
@@ -122,7 +132,7 @@ class MaglisRoomDiscovery {
       return await completer.future;
     } catch (e) {
       debugPrint('[MaglisRoomDiscovery] verifyRoomJoinable error: $e');
-      return MaglisJoinResult.notFound;
+      return MaglisJoinResult.error;
     } finally {
       overallTimeoutTimer?.cancel();
       if (!cancelSignal.isCompleted) {
@@ -141,6 +151,7 @@ class MaglisRoomDiscovery {
     required Future<void> cancelSignal,
     String? privHex,
     String? pubHex,
+    VoidCallback? onRelayConnected,
   }) async {
     WebSocketChannel? ws;
     StreamSubscription? sub;
@@ -166,6 +177,7 @@ class MaglisRoomDiscovery {
         cancelSignal.then((_) => false),
       ]);
       if (!readyResult || completer.isCompleted) return null;
+      onRelayConnected?.call();
 
       final probeStartSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 

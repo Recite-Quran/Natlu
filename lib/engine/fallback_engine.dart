@@ -38,6 +38,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   final void Function(bool usingFallback, Object? reason)? onEngineModeChanged;
   final void Function(Object reason)? onCaptureStoppedForFallback;
   final bool Function()? isCaptureActive;
+  final bool Function()? isMicStreaming;
   final ({int surah, int ayah}) Function()? currentCoordinate;
 
   late TrackerConfig _lastConfig;
@@ -61,11 +62,15 @@ class FallbackRecitationEngine extends RecitationEngine {
   Future<bool>? _probeFuture;
   Future<bool>? _activePrepareFuture;
   int _prepareDepth = 0;
+  int _foregroundUpgradeDepth = 0;
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
   final _wordCtrl = StreamController<WordMatchedEvent>.broadcast();
   final _reanchorCtrl = StreamController<AutoReanchorEvent>.broadcast();
+  final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
+    sync: true,
+  );
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
@@ -88,6 +93,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     this.onEngineModeChanged,
     this.onCaptureStoppedForFallback,
     this.isCaptureActive,
+    this.isMicStreaming,
     this.currentCoordinate,
   })  : _lastConfig = initialConfig,
         _lastTajweed = initialTajweed,
@@ -120,6 +126,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   bool get isUsingFallback => _usingFallback;
   bool get _isCaptureCurrentlyActive =>
       _inVoiceSearch || (isCaptureActive?.call() ?? false);
+  bool get _isAudioCaptureActive =>
+      _inVoiceSearch || (isMicStreaming?.call() ?? _isCaptureCurrentlyActive);
   bool get shouldCheckPrimaryInForeground =>
       _usingFallback &&
       isPrimaryConfigured &&
@@ -131,9 +139,24 @@ class FallbackRecitationEngine extends RecitationEngine {
       _knownPrimaryCached != false &&
       healthStore.canAttemptPrimary;
 
-  static bool _isSetupFallbackError(Object error) =>
-      EngineHealthStore.classify(error) !=
-      SdkFailureCategory.nonSdkHardwareOrPermission;
+  bool get _canAttemptForegroundPrimaryUpgrade =>
+      _usingFallback &&
+      isPrimaryConfigured &&
+      !_sessionPrimaryUnusable &&
+      !_isAudioCaptureActive &&
+      !_userDeferredDownloadThisSession &&
+      !healthStore.isDownloadDeferred &&
+      !healthStore.needsModelPurge &&
+      healthStore.canAttemptPrimary;
+
+  static bool _isSetupFallbackError(Object error) {
+    if (error is QuranTarteelException &&
+        error.code == QuranTarteelErrorCode.disposed) {
+      return false;
+    }
+    return EngineHealthStore.classify(error) !=
+        SdkFailureCategory.nonSdkHardwareOrPermission;
+  }
 
   Future<void> _recordSetupFailure(Object error) async {
     if (error is TajweedError &&
@@ -166,7 +189,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   bool get _isPreparingOrCapturing =>
-      _prepareDepth > 0 || _isCaptureCurrentlyActive;
+      _prepareDepth > 0 ||
+      _foregroundUpgradeDepth > 0 ||
+      _isCaptureCurrentlyActive;
 
   void _syncLastCoordinate() {
     final coord = currentCoordinate?.call();
@@ -191,6 +216,9 @@ class FallbackRecitationEngine extends RecitationEngine {
       }),
       engine.onAutoReanchored.listen((e) {
         if (!_reanchorCtrl.isClosed) _reanchorCtrl.add(e);
+      }),
+      engine.onPageAnchored.listen((e) {
+        if (!_pageAnchorCtrl.isClosed) _pageAnchorCtrl.add(e);
       }),
       engine.onSearchLoadingChanged.listen((e) {
         if (!_searchLoadingCtrl.isClosed) _searchLoadingCtrl.add(e);
@@ -219,6 +247,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   @override
   Stream<AutoReanchorEvent> get onAutoReanchored => _reanchorCtrl.stream;
   @override
+  Stream<PageAnchorEvent> get onPageAnchored => _pageAnchorCtrl.stream;
+  @override
   Stream<bool> get onSearchLoadingChanged => _searchLoadingCtrl.stream;
   @override
   Stream<VoiceSearchResult?> get onSearchResult => _searchResultCtrl.stream;
@@ -226,6 +256,20 @@ class FallbackRecitationEngine extends RecitationEngine {
   Stream<Object> get onEngineError => _errorCtrl.stream;
   @override
   VoiceSearchResult? get currentSearchResult => _active?.currentSearchResult;
+
+  @override
+  bool get isPageAnchorArmed => _active?.isPageAnchorArmed ?? false;
+  @override
+  void armPageAnchor(PageAnchorScope scope) => _active?.armPageAnchor(scope);
+  @override
+  void updateActivePageScope(PageAnchorScope? scope) =>
+      _active?.updateActivePageScope(scope);
+  @override
+  void cancelPageAnchor() => _active?.cancelPageAnchor();
+  @override
+  Future<({String decodedText, String diagnosisJson})?>
+      runDebugSampleClipAndDiagnose() =>
+          _active?.runDebugSampleClipAndDiagnose() ?? Future.value(null);
 
   Future<T> _enqueueSwitch<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -488,7 +532,9 @@ class FallbackRecitationEngine extends RecitationEngine {
         !isPrimaryConfigured ||
         _sessionPrimaryUnusable ||
         !_usingFallback ||
-        _isPreparingOrCapturing ||
+        _isAudioCaptureActive ||
+        _prepareDepth > 0 ||
+        _foregroundUpgradeDepth > 0 ||
         _probeFuture != null ||
         _knownPrimaryCached == true ||
         _offeredUncachedUpgradeThisSession ||
@@ -633,7 +679,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       await _refreshNetworkCooldownIfOnline();
       if (_disposed) return false;
 
-      if (shouldCheckPrimaryInForeground && await isOnlineCheck()) {
+      if (_canAttemptForegroundPrimaryUpgrade && await isOnlineCheck()) {
         if (_disposed) return false;
         final promoted = await _tryUpgradeFallbackToPrimaryInForeground(
           confirmModelDownload: trackedConfirm,
@@ -767,6 +813,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
 
     _downloadCancelRequested = false;
+    _foregroundUpgradeDepth++;
     final completer = Completer<bool>();
     _probeFuture = completer.future;
     final candidate = _primaryFactory(_lastConfig, _lastTajweed);
@@ -781,9 +828,10 @@ class FallbackRecitationEngine extends RecitationEngine {
         if (!completer.isCompleted) completer.complete(false);
         return false;
       }
-      await _promoteEngine(candidate);
-      if (!completer.isCompleted) completer.complete(true);
-      return true;
+      await _promoteEngine(candidate, fromBackgroundProbe: false);
+      final upgraded = !_disposed && !_usingFallback;
+      if (!completer.isCompleted) completer.complete(upgraded);
+      return upgraded;
     } catch (e) {
       if (!_disposed &&
           !_downloadCancelRequested &&
@@ -794,6 +842,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (!completer.isCompleted) completer.complete(false);
       return false;
     } finally {
+      _foregroundUpgradeDepth--;
       _probeFuture = null;
     }
   }
@@ -999,7 +1048,7 @@ class FallbackRecitationEngine extends RecitationEngine {
             return;
           }
 
-          await _promoteEngine(probe);
+          await _promoteEngine(probe, fromBackgroundProbe: true);
           completer.complete(!_usingFallback);
         } catch (e) {
           if (_isSetupFallbackError(e)) {
@@ -1018,9 +1067,15 @@ class FallbackRecitationEngine extends RecitationEngine {
     return completer.future;
   }
 
-  Future<void> _promoteEngine(RecitationEngine primary) async {
+  Future<void> _promoteEngine(
+    RecitationEngine primary, {
+    required bool fromBackgroundProbe,
+  }) async {
+    bool isBlocked() => fromBackgroundProbe
+        ? _isPreparingOrCapturing
+        : (_downloadCancelRequested || _isAudioCaptureActive);
     await _enqueueSwitch(() async {
-      if (_disposed || _isPreparingOrCapturing) {
+      if (_disposed || isBlocked()) {
         unawaited(_destroyEngineCleanly(primary));
         return;
       }
@@ -1033,7 +1088,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         config: _lastConfig,
         isTajweed: _lastTajweed,
       );
-      if (_disposed || _isPreparingOrCapturing) {
+      if (_disposed || isBlocked()) {
         unawaited(_destroyEngineCleanly(primary));
         return;
       }
@@ -1081,6 +1136,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       return cached;
     } catch (e) {
       if (_disposed || _usingFallback) return true;
+      if (!_isSetupFallbackError(e)) rethrow;
       await _recordSetupFailure(e);
       debugPrint(
         '[RecitationEngine] Primary cache check failed ($e), switching to recite_quran.',
@@ -1192,6 +1248,14 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   @override
   void flushThenReset() => _engine.flushThenReset();
+
+  @override
+  void setTarget({required int surah, int? ayah}) {
+    if (surah < 1 || surah > 114) return;
+    _lastSurah = surah;
+    if (ayah != null && ayah > 0) _lastAyah = ayah;
+    _engine.setTarget(surah: surah, ayah: ayah);
+  }
 
   @override
   Future<void> setTargetSurah(
@@ -1312,6 +1376,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     unawaited(_transcriptCtrl.close());
     unawaited(_wordCtrl.close());
     unawaited(_reanchorCtrl.close());
+    unawaited(_pageAnchorCtrl.close());
     unawaited(_searchLoadingCtrl.close());
     unawaited(_searchResultCtrl.close());
     unawaited(_errorCtrl.close());

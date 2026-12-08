@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/app_state.dart';
@@ -8,6 +7,7 @@ import '../../../core/maglis_link_service.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../../maglis/maglis_controller.dart';
 import '../../../maglis/maglis_core.dart';
+import '../../../maglis/maglis_network.dart';
 import 'app_guide_dialogs.dart';
 import 'dialog_base.dart';
 import '../../../mushaf/mushaf_provider.dart';
@@ -111,12 +111,25 @@ class _MaglisEntryDialogState extends State<MaglisEntryDialog> {
     final app = AppState.instance;
     final codeAr = formatMaglisCode(trimmed, isArabic: true);
     final codeEn = formatMaglisCode(trimmed, isArabic: false);
+    final isJoinFlow = _selectedTab == 0;
 
-    // 1. Mandatory Connectivity Pre-flight (noscall / livekit pattern)
-    final connectivity = await Connectivity().checkConnectivity();
-    final hasConnection = connectivity.isNotEmpty &&
-        !connectivity.contains(ConnectivityResult.none);
+    _focusNode.unfocus();
+    setState(() {
+      if (isJoinFlow) {
+        _isJoining = true;
+      } else {
+        _isCreating = true;
+      }
+    });
+
+    // 1. Pre-flight connectivity check (handles stale OS plugin state via live relay probe)
+    final hasConnection = await MaglisNetworkEngine.hasActiveConnection();
+    if (!mounted) return;
     if (!hasConnection) {
+      setState(() {
+        _isJoining = false;
+        _isCreating = false;
+      });
       app.showBanner(AppBannerInfo(
         id: 'maglis_offline',
         messageAr: 'لا يوجد اتصال بالإنترنت. يرجى الاتصال بالشبكة للمتابعة',
@@ -132,11 +145,8 @@ class _MaglisEntryDialogState extends State<MaglisEntryDialog> {
         MushafProvider.instance.getPageForAyah(app.lastSurah, app.lastAyah) ??
             app.currentMushafPage.value;
 
-    if (_selectedTab == 0) {
+    if (isJoinFlow) {
       // ── JOINING EXISTING MAGLIS: Verify existence & capacity first! ──
-      _focusNode.unfocus();
-      setState(() => _isJoining = true);
-
       try {
         final result = await MaglisController.instance.verifyAndJoinRoom(
           code: trimmed,
@@ -167,6 +177,17 @@ class _MaglisEntryDialogState extends State<MaglisEntryDialog> {
             isWarning: true,
             customDuration: const Duration(seconds: 4),
           ));
+        } else if (result == MaglisJoinResult.error) {
+          app.showBanner(AppBannerInfo(
+            id: 'maglis_error',
+            messageAr:
+                'تعذر الاتصال بخوادم المجلس. تحقق من الإنترنت وإذن الميكروفون',
+            messageEn:
+                'Could not connect to Maglis. Check network and mic permissions',
+            icon: Icons.error_outline_rounded,
+            isWarning: true,
+            customDuration: const Duration(seconds: 4),
+          ));
         } else {
           app.showBanner(AppBannerInfo(
             id: 'maglis_not_found',
@@ -181,19 +202,18 @@ class _MaglisEntryDialogState extends State<MaglisEntryDialog> {
       } catch (_) {
         if (mounted) setState(() => _isJoining = false);
         app.showBanner(AppBannerInfo(
-          id: 'maglis_not_found',
-          messageAr: 'رمز المجلس \u202A$codeAr\u202C غير موجود أو تعذر الاتصال',
-          messageEn: 'Maglis $codeEn does not exist or network error',
-          icon: Icons.search_off_rounded,
+          id: 'maglis_error',
+          messageAr:
+              'تعذر الاتصال بخوادم المجلس. تحقق من الإنترنت وإذن الميكروفون',
+          messageEn:
+              'Could not connect to Maglis. Check network and mic permissions',
+          icon: Icons.error_outline_rounded,
           isWarning: true,
           customDuration: const Duration(seconds: 4),
         ));
       }
     } else {
       // ── MAKING A NEW MAGLIS AS HOST: Verified Relay Start ──
-      _focusNode.unfocus();
-      setState(() => _isCreating = true);
-
       try {
         final success = await MaglisController.instance.startSession(
           code: trimmed,

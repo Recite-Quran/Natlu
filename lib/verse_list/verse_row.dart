@@ -5,7 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:quran_tarteel/quran_tarteel.dart' show QuranVerse;
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show QuranVerse, WordEvaluationVerdict;
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
@@ -940,11 +941,13 @@ class _ActiveWordHighlightPainter extends CustomPainter {
     final layout = getWordLayout(size.width);
     if (layout == null) return;
 
-    int getHighlightState(int i) {
-      final s = controller.getWordStatus(ayah, i, surah: surah);
-      if (s == null || s == 4) return 0;
-      return s; // 1: green, 2: yellow, 3: red
-    }
+    int getHighlightState(int i) =>
+        switch (controller.wordVerdict(surah, ayah, i)) {
+          WordEvaluationVerdict.correct => 1,
+          WordEvaluationVerdict.tajweedWarning => 2,
+          WordEvaluationVerdict.skipped => 3,
+          null => 0,
+        };
 
     final palette = QuranHighlightPalette.fromTheme(
       colors: app.colors,

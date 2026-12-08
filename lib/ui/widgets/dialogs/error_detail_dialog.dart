@@ -1128,6 +1128,8 @@ class _QvpWordPainter extends CustomPainter {
     required this.color,
   });
 
+  static final Paint _wordPaint = Paint()..isAntiAlias = true;
+
   @override
   void paint(Canvas canvas, Size size) {
     final double wordW = word.x1 - word.x0;
@@ -1142,13 +1144,11 @@ class _QvpWordPainter extends CustomPainter {
     canvas.translate(dx, dy);
     canvas.scale(scale);
 
-    final paint = Paint()
-      ..color = color
-      ..isAntiAlias = true;
+    _wordPaint.color = color;
 
     for (int i = 0; i < word.nPaths; i++) {
       final p = page.path(word.firstPath + i);
-      canvas.drawPath(p, paint);
+      canvas.drawPath(p, _wordPaint);
     }
     canvas.restore();
   }

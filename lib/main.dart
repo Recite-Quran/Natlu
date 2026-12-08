@@ -251,6 +251,7 @@ class _OrchestratorState extends State<_Orchestrator>
   static const String _quranLabKeyWeb = String.fromEnvironment(
     'QURANLAB_KEY_WEB',
   );
+  static const bool _quranLabSample = bool.fromEnvironment('QURANLAB_SAMPLE');
 
   static String get _quranLabKey {
     if (PlatformCapabilities.isWindows && _quranLabKeyDesktop.isNotEmpty) {
@@ -286,10 +287,13 @@ class _OrchestratorState extends State<_Orchestrator>
   StreamSubscription<VoiceSearchResult?>? _voiceSearchResultSub;
   StreamSubscription<WordMatchedEvent>? _wordEvalSub;
   StreamSubscription<AutoReanchorEvent>? _reanchorSub;
+  StreamSubscription<PageAnchorEvent>? _pageAnchorSub;
   StreamSubscription<Object>? _engineErrorSub;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
   HighlightingController? _ctrl;
   int? _lastAdvancedSurah;
+  bool _clearOnFirstPageAnchor = false;
 
   bool _isInit = true;
   bool _isRecording = false;
@@ -300,6 +304,7 @@ class _OrchestratorState extends State<_Orchestrator>
   bool _isCancellingEngineDownload = false;
   bool _isVoiceSearching = false;
   bool _isVoiceSearchPaused = false;
+  bool _voiceSearchCancelRequested = false;
   final ValueNotifier<String> _voiceSearchAsrNotifier = ValueNotifier('');
   String get _voiceSearchAsrText => _voiceSearchAsrNotifier.value;
   StreamSubscription? _transcriptionSub;
@@ -330,7 +335,7 @@ class _OrchestratorState extends State<_Orchestrator>
   Future<bool> _checkHasInternet() async {
     try {
       final results = await Connectivity().checkConnectivity();
-      return results.isNotEmpty && !results.contains(ConnectivityResult.none);
+      return results.any((r) => r != ConnectivityResult.none);
     } catch (_) {
       return true;
     }
@@ -354,6 +359,7 @@ class _OrchestratorState extends State<_Orchestrator>
       isOnlineCheck: _checkHasInternet,
       isCaptureActive: () =>
           _isRecording || _isVoiceSearching || _isToggling || _isEngineLoading,
+      isMicStreaming: () => _isRecording || _isVoiceSearching,
       currentCoordinate: () => (
         surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
         ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
@@ -376,12 +382,31 @@ class _OrchestratorState extends State<_Orchestrator>
     AppState.instance.setUsingFallback(_engine.isUsingFallback);
     _engineErrorSub = _engine.onEngineError.listen((err) {
       if (!mounted) return;
+      if (EngineHealthStore.isBenignLifecycle(err)) {
+        return;
+      }
       _resetActiveCaptureOnEngineError();
       if (err is TajweedError) {
+        if (_isCorruptModelError(err)) {
+          unawaited(_engine.removeCachedModels());
+        }
         AppState.instance.showSdkErrorBanner(err);
       } else {
         AppState.instance.showEngineSetupErrorBanner();
       }
+    });
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+      if (!mounted || !_engine.isUsingFallback) return;
+      if (!results.any((r) => r != ConnectivityResult.none)) return;
+      if (_isRecording || _isVoiceSearching || _isToggling || _isEngineLoading) {
+        return;
+      }
+      unawaited(
+        _engine.tryRecoverPrimaryInBackground(
+          fromConnectivityRestored: true,
+          currentAppVersion: _appVersion,
+        ),
+      );
     });
     _voiceSearchLoadingSub = _engine.onSearchLoadingChanged.listen((loading) {
       _voiceSearchLoadingNotifier.value = loading;
@@ -391,6 +416,10 @@ class _OrchestratorState extends State<_Orchestrator>
     });
     _wordEvalSub = _engine.onWordEvaluated.listen(_onAsrWordEvaluated);
     _reanchorSub = _engine.onAutoReanchored.listen(_onAsrAutoReanchored);
+    _pageAnchorSub = _engine.onPageAnchored.listen(_onPageAnchored);
+    AppState.instance.currentMushafPage.addListener(
+      _onPageChangedWhileRecording,
+    );
     AppState.instance.tajweedConfigNotifier.addListener(
       _onTajweedConfigChanged,
     );
@@ -427,7 +456,7 @@ class _OrchestratorState extends State<_Orchestrator>
     );
 
     MaglisController.instance.onGetSnapshotCumulativeMap = () {
-      return _ctrl?.highlightStore.buildSnapshotMap() ?? {};
+      return _ctrl?.buildSnapshotMap() ?? {};
     };
 
     MaglisController.instance.onRemoteRecitationProgress = (packet) {
@@ -550,6 +579,15 @@ class _OrchestratorState extends State<_Orchestrator>
 
     if (state == AppLifecycleState.resumed) {
       _isBackgrounded = false;
+      if (_engine.isUsingFallback && !_isRecording && !_isVoiceSearching) {
+        unawaited(
+          _engine.tryRecoverPrimaryInBackground(
+            fromConnectivityRestored:
+                _engine.healthStore.canProbeOnConnectivityRestored,
+            currentAppVersion: _appVersion,
+          ),
+        );
+      }
       _maglisIdleTimer?.cancel();
       _maglisIdleTimer = null;
       bool leftSoloTimeout = false;
@@ -646,11 +684,19 @@ class _OrchestratorState extends State<_Orchestrator>
     _engine.updateConfig(AppState.instance.trackerConfig);
   }
 
-  Future<void> _syncEngineWithController({int? surah}) {
-    final int targetSurah =
-        surah ?? (_ctrl?.targetSurah ?? AppState.instance.lastSurah);
-    final int targetAyah =
-        _ctrl?.activeAyah.value ?? AppState.instance.lastAyah;
+  Future<void> _syncEngineWithController({int? surah, bool syncTarget = true}) {
+    final int? targetSurah = syncTarget
+        ? QuranMetadata.clampSurah(
+            surah ??
+                (_ctrl != null && _ctrl!.targetSurah != 0
+                    ? _ctrl!.targetSurah
+                    : AppState.instance.lastSurah),
+          )
+        : null;
+    final int? targetAyah =
+        syncTarget && _ctrl != null && _ctrl!.targetSurah == targetSurah
+            ? (_ctrl!.activeAyah.value ?? AppState.instance.lastAyah)
+            : null;
     return _engine.prepareTracker(
       surah: targetSurah,
       ayah: targetAyah,
@@ -661,12 +707,6 @@ class _OrchestratorState extends State<_Orchestrator>
 
   void _onAsrWordEvaluated(WordMatchedEvent e) {
     if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
-
-    final HighlightVerdict verdict = switch (e.verdict) {
-      WordEvaluationVerdict.skipped => HighlightVerdict.red,
-      WordEvaluationVerdict.tajweedWarning => HighlightVerdict.yellow,
-      WordEvaluationVerdict.correct => HighlightVerdict.green,
-    };
 
     final int wordCount = _repo.isLoaded
         ? _repo.getAyahWordCount(e.surah, e.ayah)
@@ -680,40 +720,21 @@ class _OrchestratorState extends State<_Orchestrator>
         ? QuranMetadata.getNextAyah(e.surah, e.ayah)
         : null;
 
-    final int cursorSurah = nextAyah?.$1 ?? e.surah;
-    final int cursorAyah = nextAyah?.$2 ?? e.ayah;
-    final int? leadWord = nextAyah != null
-        ? 0
-        : (ayahCompleted ? null : e.wordInAyah + 1);
-
     final int prevSurah = _ctrl!.targetSurah;
     final int? prevAyah = _ctrl!.activeAyah.value;
 
-    _ctrl!.applyPacket(
-      HighlightPacket(
-        source: HighlightSource.asr,
-        surah: e.surah,
-        ayah: e.ayah,
-        cursorSurah: cursorSurah,
-        cursorAyah: cursorAyah,
-        leadWord: leadWord,
-        clearLeadWord: ayahCompleted && nextAyah == null,
-        words: [
-          HighlightWordUpdate(
-            wordIndex: e.wordInAyah,
-            verdict: verdict,
-            errors: e.tajweedErrors,
-          ),
-        ],
-        markAyahCompleted: ayahCompleted,
-        updateCoordinate: true,
-      ),
+    _ctrl!.applyWordEvaluated(
+      e,
+      ayahWordCount: wordCount,
+      nextAyah: nextAyah,
     );
 
-    if ((cursorSurah != prevSurah || cursorAyah != prevAyah) &&
+    final (int curSurah, int? curAyah) = _ctrl!.recitationCoordinate;
+    if (curAyah != null &&
+        (curSurah != prevSurah || curAyah != prevAyah) &&
         !_ctrl!.isAudioActive &&
         !_ctrl!.isRemoteReciting) {
-      AppState.instance.saveLastPosition(cursorSurah, cursorAyah);
+      AppState.instance.saveLastPosition(curSurah, curAyah);
     }
 
     if (ayahCompleted &&
@@ -722,47 +743,228 @@ class _OrchestratorState extends State<_Orchestrator>
         e.surah < QuranMetadata.maxSurah &&
         _lastAdvancedSurah != e.surah) {
       _lastAdvancedSurah = e.surah;
-      unawaited(_advanceToNextSurah(e.surah + 1));
+      _advanceToNextSurah(e.surah + 1);
     }
   }
 
   void _onAsrAutoReanchored(AutoReanchorEvent e) {
     if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
-    _ctrl!.applyPacket(
-      HighlightPacket(
-        source: HighlightSource.asr,
-        cursorSurah: e.surah,
-        cursorAyah: e.ayah,
-        leadWord: e.wordInAyah,
-        updateCoordinate: true,
-      ),
+    _ctrl!.applyAutoReanchored(e);
+  }
+
+  void _onPageAnchored(PageAnchorEvent e) {
+    if (!mounted || _ctrl == null || !_isRecording) return;
+    if (e.surah <= 0 || e.ayah <= 0) return;
+    final bool clearForward = _clearOnFirstPageAnchor && !e.isStallRecovery;
+    _clearOnFirstPageAnchor = false;
+    _ctrl!.applyPageAnchor(
+      surah: e.surah,
+      ayah: e.ayah,
+      wordInAyah: e.wordInAyah,
+      clearForward: clearForward,
+    );
+    final int page = MushafProvider.instance.syncPositionAndPage(
+          e.surah,
+          e.ayah,
+          preferredPage: AppState.instance.currentMushafPage.value,
+        ) ??
+        AppState.instance.currentMushafPage.value;
+    if (MaglisController.instance.inSession) {
+      if (clearForward) {
+        MaglisController.instance.resetBroadcastCursor();
+      }
+      unawaited(
+        MaglisController.instance.claimFloor(
+          page: page,
+          surah: e.surah,
+          ayah: e.ayah,
+          activeWord: e.wordInAyah,
+        ),
+      );
+      _broadcastMaglisProgress();
+    }
+    unawaited(_syncActivePageScope(page));
+    _log(
+      'PAGE_ANCHOR',
+      'Anchored on page $page -> ${e.surah}:${e.ayah} word ${e.wordInAyah}'
+          '${clearForward ? " (cleared forward)" : ""}',
     );
   }
 
-  Future<void> _advanceToNextSurah(int nextSurah) async {
+  Future<void> _syncActivePageScope(int pageNumber) async {
+    if (!mounted ||
+        !_isRecording ||
+        !AppState.instance.isMushafMode ||
+        _engine.isUsingFallback ||
+        _engine.isPageAnchorArmed) {
+      return;
+    }
+    final scope = await _buildPageAnchorScope(pageNumber);
+    if (!mounted ||
+        !_isRecording ||
+        !AppState.instance.isMushafMode ||
+        _engine.isUsingFallback ||
+        _engine.isPageAnchorArmed ||
+        AppState.instance.currentMushafPage.value != pageNumber) {
+      return;
+    }
+    _engine.updateActivePageScope(scope);
+  }
+
+  Future<void> _onPageChangedWhileRecording() async {
+    if (!mounted ||
+        !_isRecording ||
+        !AppState.instance.isMushafMode ||
+        _engine.isUsingFallback) {
+      return;
+    }
+    final int page = AppState.instance.currentMushafPage.value;
+    final bool stayingOnTrackedAyah = !_engine.isPageAnchorArmed &&
+        _ctrl != null &&
+        _ctrl!.activeAyah.value != null &&
+        MushafProvider.instance.isAyahOnPage(
+          pageNumber: page,
+          surah: _ctrl!.targetSurah,
+          ayah: _ctrl!.activeAyah.value!,
+        );
+    final scope = await _buildPageAnchorScope(page);
+    if (!mounted ||
+        !_isRecording ||
+        !AppState.instance.isMushafMode ||
+        _engine.isUsingFallback ||
+        AppState.instance.currentMushafPage.value != page ||
+        scope == null ||
+        scope.isEmpty) {
+      return;
+    }
+    if (stayingOnTrackedAyah && !_engine.isPageAnchorArmed) {
+      _engine.updateActivePageScope(scope);
+      return;
+    }
+    _engine.resetBuffer();
+    _armPageAnchor(scope);
+  }
+
+  void _armPageAnchor(PageAnchorScope scope, {int? fallbackSurah}) {
+    final int? targetSurah =
+        MushafProvider.instance.getDominantSurahOnPage(scope.pageNumber) ??
+            fallbackSurah;
+    if (targetSurah != null && _ctrl != null) {
+      _ctrl!.selectCoordinate(targetSurah, null, notifyCoordinator: false);
+    }
+    _engine.armPageAnchor(scope);
+    _log(
+      'PAGE_ANCHOR',
+      'Armed hands-free page anchor for page ${scope.pageNumber} '
+          '(${scope.ayahs.length} ayahs)',
+    );
+  }
+
+  void _startTargetTracking({
+    required int surah,
+    required int ayah,
+    required int page,
+  }) {
+    _clearOnFirstPageAnchor = false;
+    _engine.cancelPageAnchor();
+    _ctrl!.startRecordingAt(surah, ayah);
+    final mappedPage = MushafProvider.instance.syncPositionAndPage(
+      surah,
+      ayah,
+      preferredPage: AppState.instance.isMushafMode ? page : null,
+    );
+    MaglisController.instance.resetBroadcastCursor();
+    _lastProcessedAyah = null;
+    _lastProcessedSurah = null;
+    _lastAdvancedSurah = null;
+    _engine.setTarget(surah: surah, ayah: ayah);
+    if (MaglisController.instance.inSession) {
+      unawaited(
+        MaglisController.instance.claimFloor(
+          page: mappedPage ?? page,
+          surah: surah,
+          ayah: ayah,
+          activeWord: 0,
+        ),
+      );
+    }
+    if (AppState.instance.isMushafMode && !_engine.isUsingFallback) {
+      unawaited(_syncActivePageScope(mappedPage ?? page));
+    }
+  }
+
+  Future<PageAnchorScope?> _buildPageAnchorScope(int pageNumber) async {
+    if (!QuranMetadata.isValidPage(pageNumber)) {
+      return null;
+    }
+    if (!MushafProvider.instance.isReady) {
+      await MushafProvider.instance.loadData();
+    }
+    final coords = <({int surah, int ayah})>[];
+    final cached = MushafProvider.instance.getCachedPage(pageNumber);
+    final page = (cached != null && !cached.isDisposed && cached.words.isNotEmpty)
+        ? cached
+        : await MushafProvider.instance.getPage(pageNumber);
+
+    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
+      ({int surah, int ayah})? prev;
+      for (final w in page.words) {
+        if (w.surah <= 0 || w.ayah <= 0) continue;
+        final coord = (surah: w.surah, ayah: w.ayah);
+        if (coord == prev) continue;
+        prev = coord;
+        coords.add(coord);
+      }
+    } else if (MushafProvider.instance.isReady) {
+      final range = MushafProvider.instance.atlas.pageRange(pageNumber);
+      if (range != null) {
+        int s = range.first.$1;
+        int a = range.first.$2;
+        while (s < range.last.$1 ||
+            (s == range.last.$1 && a <= range.last.$2)) {
+          coords.add((surah: s, ayah: a));
+          final next = QuranMetadata.getNextAyah(s, a);
+          if (next == null) break;
+          s = next.$1;
+          a = next.$2;
+        }
+      }
+    }
+
+    if (coords.isEmpty) return null;
+    return PageAnchorScope.fromAyahs(
+      pageNumber: pageNumber,
+      coords: coords,
+    );
+  }
+
+  void _advanceToNextSurah(int nextSurah) {
     if (!mounted || _ctrl == null || !_isRecording) return;
     if (!QuranMetadata.isValidSurah(nextSurah)) return;
 
-    _ctrl!.setCoordinate(
+    _ctrl!.selectCoordinate(
       nextSurah,
       1,
       leadWord: 0,
-      preserveOtherSurahStates: true,
-      clearTargetSurah: false,
       notifyCoordinator: false,
     );
-    MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
-
-    await _engine.setTargetSurah(
-      nextSurah,
-      preserveOtherSurahStates: true,
-      clearTargetSurah: false,
-    );
-    _engine.setTargetAyah(nextSurah, 1);
+    final int? page = MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
+    _engine.setTarget(surah: nextSurah, ayah: 1);
+    if (page != null &&
+        AppState.instance.isMushafMode &&
+        !_engine.isUsingFallback) {
+      unawaited(_syncActivePageScope(page));
+    }
   }
+
+  static bool _isCorruptModelError(TajweedError err) =>
+      EngineHealthStore.classify(err) == SdkFailureCategory.corruptLocalModel;
 
   @override
   void dispose() {
+    AppState.instance.currentMushafPage.removeListener(
+      _onPageChangedWhileRecording,
+    );
     AppState.instance.tajweedConfigNotifier.removeListener(
       _onTajweedConfigChanged,
     );
@@ -802,7 +1004,9 @@ class _OrchestratorState extends State<_Orchestrator>
     _voiceSearchResultSub?.cancel();
     _wordEvalSub?.cancel();
     _reanchorSub?.cancel();
+    _pageAnchorSub?.cancel();
     _engineErrorSub?.cancel();
+    _connectivitySub?.cancel();
     _voiceSearchLoadingNotifier.dispose();
     _voiceSearchResultNotifier.dispose();
     _transcriptionSub?.cancel();
@@ -835,37 +1039,38 @@ class _OrchestratorState extends State<_Orchestrator>
             bool preserveOtherSurahStates = false,
             bool clearTargetSurah = true,
           }) {
-            unawaited(
-              _engine
-                  .setTargetSurah(
-                    surah,
-                    preserveOtherSurahStates: preserveOtherSurahStates,
-                    clearTargetSurah: clearTargetSurah,
-                  )
-                  .then((_) {
-                    if (ayah != null) {
-                      _engine.setTargetAyah(surah, ayah);
-                    }
-                  }),
-            );
-            AppState.instance.saveLastPosition(surah, ayah ?? 1);
+            _clearOnFirstPageAnchor = false;
+            _engine.setTarget(surah: surah, ayah: ayah);
+            if (ayah != null) {
+              AppState.instance.saveLastPosition(surah, ayah);
+            }
+            if (_isRecording &&
+                AppState.instance.isMushafMode &&
+                !_engine.isUsingFallback) {
+              unawaited(
+                _syncActivePageScope(AppState.instance.currentMushafPage.value),
+              );
+            }
           };
       _syncMaglisBroadcastListeners();
-      if (!_repo.isLoaded) {
-        unawaited(_repo.loadAsset());
-      }
+      unawaited(ensureQuranRepositoryLoaded(_repo));
       await _healthStore.load(currentAppVersion: _appVersion);
+      if (_healthStore.lastErrorCode == 'StateError' &&
+          _healthStore.isInCooldown) {
+        await _healthStore.clearCooldownForProbe();
+      }
       final Future<void> syncFuture = (_engine.isPrimaryConfigured &&
               !_healthStore.isInCooldown &&
               !_healthStore.isDownloadDeferred)
           ? _syncEngineWithController(surah: initialSurah)
           : Future<void>.value();
       unawaited(
-        syncFuture.whenComplete(() {
-          if (mounted) {
-            unawaited(
-              _engine.warmUpInBackground(currentAppVersion: _appVersion),
-            );
+        syncFuture.whenComplete(() async {
+          if (!mounted) return;
+          if (kDebugMode && _quranLabSample) {
+            await _runDebugSampleClip();
+          } else {
+            await _engine.warmUpInBackground(currentAppVersion: _appVersion);
           }
         }),
       );
@@ -926,7 +1131,23 @@ class _OrchestratorState extends State<_Orchestrator>
     return accepted;
   }
 
-  Future<bool> _ensureEngineReady() async {
+  Future<void> _runDebugSampleClip() async {
+    if (!kDebugMode || !mounted) return;
+    try {
+      debugPrint('[QURANLAB_SAMPLE] Running model.sampleClips.first...');
+      final result = await _engine.runDebugSampleClipAndDiagnose();
+      if (result == null) {
+        debugPrint('[QURANLAB_SAMPLE] Skipped (engine returned null).');
+        return;
+      }
+      debugPrint('[QURANLAB_SAMPLE] decoded: ${result.decodedText}');
+      debugPrint('[QURANLAB_SAMPLE] diagnose: ${result.diagnosisJson}');
+    } catch (e, st) {
+      debugPrint('[QURANLAB_SAMPLE] failed: $e\n$st');
+    }
+  }
+
+  Future<bool> _ensureEngineReady({bool syncTarget = true}) async {
     final progressTracker = ModelDownloadProgressTracker();
 
     if (!_engine.isInitialized) {
@@ -941,6 +1162,12 @@ class _OrchestratorState extends State<_Orchestrator>
         );
         if (!ready) return false;
       } on TajweedError catch (e, stack) {
+        if (e.code == TajweedErrorCode.cancelled) {
+          return false;
+        }
+        if (_isCorruptModelError(e)) {
+          unawaited(_engine.removeCachedModels());
+        }
         _log(
           'SDK',
           '❌ Quran Lab SDK initialization failed (${e.code}): ${e.message} | fix: ${e.fix}\n$stack',
@@ -959,6 +1186,9 @@ class _OrchestratorState extends State<_Orchestrator>
         _isCancellingEngineDownload = false;
       }
     } else if (!PlatformCapabilities.isWeb && _engine.isUsingFallback) {
+      if (mounted) {
+        setState(() => _isEngineLoading = true);
+      }
       try {
         await _engine.offerUncachedPrimaryUpgradeIfEligible(
           currentAppVersion: _appVersion,
@@ -969,16 +1199,22 @@ class _OrchestratorState extends State<_Orchestrator>
         _log('SDK', '⚠️ Primary upgrade check safely fell back: $e\n$stack');
       } finally {
         AppState.instance.resetModelDownload();
-        if (_isEngineLoading && mounted) {
+        if (mounted) {
           setState(() => _isEngineLoading = false);
         }
+        _isCancellingEngineDownload = false;
       }
     }
 
-    final int targetSurah = (_ctrl?.targetSurah ?? 0) > 0
-        ? _ctrl!.targetSurah
-        : AppState.instance.lastSurah;
-    await _syncEngineWithController(surah: targetSurah);
+    final int? targetSurah = syncTarget
+        ? ((_ctrl?.targetSurah ?? 0) > 0
+            ? _ctrl!.targetSurah
+            : AppState.instance.lastSurah)
+        : null;
+    await _syncEngineWithController(
+      surah: targetSurah,
+      syncTarget: syncTarget,
+    );
     return _engine.isInitialized;
   }
 
@@ -1008,8 +1244,10 @@ class _OrchestratorState extends State<_Orchestrator>
     if (!wasRecording && !wasVoiceSearching) {
       return;
     }
+    _clearOnFirstPageAnchor = false;
     _maglisBroadcastThrottle?.cancel();
     _isVoiceSearchPaused = false;
+    _engine.cancelPageAnchor();
     unawaited(_audio.stop().catchError((_) {}));
     if (wasVoiceSearching) {
       _engine.clearSearch();
@@ -1045,6 +1283,7 @@ class _OrchestratorState extends State<_Orchestrator>
       );
     } catch (e) {
       _log('AUDIO', '❌ ERROR: $e');
+      _engine.cancelPageAnchor();
       if (mounted) {
         setState(() => _isRecording = false);
         AppState.instance.showMicErrorBanner();
@@ -1081,6 +1320,9 @@ class _OrchestratorState extends State<_Orchestrator>
       unawaited(
         _engine.cancelDownloadAndUseFallback().whenComplete(() {
           _isCancellingEngineDownload = false;
+          if (mounted) {
+            setState(() => _isEngineLoading = false);
+          }
         }),
       );
       return;
@@ -1091,8 +1333,10 @@ class _OrchestratorState extends State<_Orchestrator>
     try {
       if (_isRecording) {
         _lastAdvancedSurah = null;
+        _clearOnFirstPageAnchor = false;
         _maglisBroadcastThrottle?.cancel();
         await _audio.stop();
+        _engine.cancelPageAnchor();
         _engine.flushThenReset();
         if (MaglisController.instance.inSession) {
           _broadcastMaglisProgress();
@@ -1116,13 +1360,11 @@ class _OrchestratorState extends State<_Orchestrator>
         );
       } else {
         if (!await _ensureMicPermission(PermissionReason.tracking)) {
-          _isToggling = false;
           return;
         }
 
-        // Ensure engine is ready
-        if (!await _ensureEngineReady()) {
-          _isToggling = false;
+        // Ensure engine is ready without forcing a pre-anchor target.
+        if (!await _ensureEngineReady(syncTarget: false)) {
           return;
         }
 
@@ -1130,116 +1372,127 @@ class _OrchestratorState extends State<_Orchestrator>
         _engine.resetBuffer();
 
         if (_ctrl != null) {
-          final int prevCtrlSurah = _ctrl!.targetSurah;
           final int currentPage = AppState.instance.currentMushafPage.value;
           final int? activeAyah = _ctrl!.activeAyah.value;
           final int activeSurah = _ctrl!.targetSurah != 0
               ? _ctrl!.targetSurah
               : AppState.instance.lastSurah;
 
-          int selectedSurah = QuranMetadata.isValidSurah(activeSurah)
+          final int selectedSurah = QuranMetadata.isValidSurah(activeSurah)
               ? activeSurah
               : 1;
-          int selectedAyah = (activeAyah != null && activeAyah > 0)
+          final int selectedAyah = (activeAyah != null && activeAyah > 0)
               ? activeAyah
-              : AppState.instance.lastAyah;
+              : (AppState.instance.lastAyah > 0
+                  ? AppState.instance.lastAyah
+                  : 1);
+
+          _lastAdvancedSurah = null;
 
           if (AppState.instance.isMushafMode) {
-            // In a Maglis session, keep the remote reciter's active verse if on page.
             final maglis = MaglisController.instance;
-            if (maglis.inSession &&
+            final bool hasRemoteAyahOnPage = maglis.inSession &&
                 maglis.remoteAyah > 0 &&
                 (maglis.isRemoteReciting || activeAyah == null) &&
                 MushafProvider.instance.isAyahOnPage(
                   pageNumber: currentPage,
                   surah: maglis.remoteSurah,
                   ayah: maglis.remoteAyah,
-                )) {
-              selectedSurah = maglis.remoteSurah;
-              selectedAyah = maglis.remoteAyah;
-            } else if (activeAyah == null ||
-                !MushafProvider.instance.isAyahOnPage(
+                );
+            final bool hasSelectedAyahOnPage = activeAyah != null &&
+                MushafProvider.instance.isAyahOnPage(
                   pageNumber: currentPage,
                   surah: selectedSurah,
                   ayah: activeAyah,
-                )) {
-              final firstOnPage = MushafProvider.instance.getFirstAyahOnPage(
-                currentPage,
+                );
+
+            if (hasRemoteAyahOnPage) {
+              _startTargetTracking(
+                surah: maglis.remoteSurah,
+                ayah: maglis.remoteAyah,
+                page: currentPage,
               );
-              if (firstOnPage != null) {
-                selectedSurah = firstOnPage.$1;
-                selectedAyah = firstOnPage.$2;
+            } else if (hasSelectedAyahOnPage) {
+              _startTargetTracking(
+                surah: selectedSurah,
+                ayah: activeAyah,
+                page: currentPage,
+              );
+            } else if (!_engine.isUsingFallback) {
+              var targetPage = currentPage;
+              var pageScope = await _buildPageAnchorScope(targetPage);
+              if (!mounted || _ctrl == null) return;
+              final int latestPage = AppState.instance.currentMushafPage.value;
+              if (latestPage != targetPage) {
+                targetPage = latestPage;
+                pageScope = await _buildPageAnchorScope(targetPage);
+                if (!mounted || _ctrl == null) return;
+              }
+              final int? latestAyah = _ctrl!.activeAyah.value;
+              final int latestSurah = _ctrl!.targetSurah != 0
+                  ? _ctrl!.targetSurah
+                  : selectedSurah;
+              if (latestAyah != null &&
+                  MushafProvider.instance.isAyahOnPage(
+                    pageNumber: targetPage,
+                    surah: latestSurah,
+                    ayah: latestAyah,
+                  )) {
+                _startTargetTracking(
+                  surah: latestSurah,
+                  ayah: latestAyah,
+                  page: targetPage,
+                );
+              } else if (pageScope != null && !pageScope.isEmpty) {
+                _clearOnFirstPageAnchor = true;
+                _ctrl!.setRemoteReciting(false);
+                _lastProcessedAyah = null;
+                _lastProcessedSurah = null;
+                _armPageAnchor(pageScope, fallbackSurah: latestSurah);
               } else {
-                selectedAyah = 1;
+                _engine.cancelPageAnchor();
               }
             } else {
-              selectedAyah = activeAyah;
+              final firstOnPage =
+                  MushafProvider.instance.getFirstAyahOnPage(currentPage);
+              _startTargetTracking(
+                surah: firstOnPage?.$1 ?? selectedSurah,
+                ayah: firstOnPage?.$2 ?? 1,
+                page: currentPage,
+              );
             }
           } else {
-            selectedSurah = QuranMetadata.isValidSurah(_ctrl!.targetSurah)
-                ? _ctrl!.targetSurah
-                : AppState.instance.lastSurah;
-            selectedAyah = (activeAyah != null && activeAyah > 0)
-                ? activeAyah
-                : (AppState.instance.lastAyah > 0
-                      ? AppState.instance.lastAyah
-                      : 1);
-          }
-
-          _ctrl!.setCoordinate(
-            selectedSurah,
-            selectedAyah,
-            preserveOtherSurahStates: true,
-            clearTargetSurah: false,
-            notifyCoordinator: false,
-          );
-          final mappedPage = MushafProvider.instance.syncPositionAndPage(
-            selectedSurah,
-            selectedAyah,
-            preferredPage: AppState.instance.isMushafMode ? currentPage : null,
-          );
-
-          // Only clear highlighting when the reciter presses the record button:
-          // The current verse and any verse coming after it clears its coloring/highlighting
-          // so it can be recolored by the new record. Verses before are strictly preserved.
-          _ctrl!.clearHighlightsForwardFrom(selectedSurah, selectedAyah);
-          MaglisController.instance.resetBroadcastCursor();
-
-          _lastProcessedAyah = null;
-          _lastProcessedSurah = null;
-          _lastAdvancedSurah = null;
-
-          _ctrl!.setRemoteReciting(false);
-          if (prevCtrlSurah != selectedSurah) {
-            await _engine.setTargetSurah(
-              selectedSurah,
-              preserveOtherSurahStates: true,
-              clearTargetSurah: false,
-            );
-            if (!mounted) return;
-          }
-          _engine.resumeTracking(selectedSurah, selectedAyah);
-          if (MaglisController.instance.inSession) {
-            unawaited(
-              MaglisController.instance.claimFloor(
-                page: mappedPage ?? currentPage,
-                surah: selectedSurah,
-                ayah: selectedAyah,
-                activeWord: 0,
-              ),
+            _startTargetTracking(
+              surah: selectedSurah,
+              ayah: selectedAyah,
+              page: currentPage,
             );
           }
+
           if (mounted) setState(() => _isRecording = true);
-          _broadcastMaglisProgress();
+          if (!_engine.isPageAnchorArmed) {
+            _broadcastMaglisProgress();
+          }
           await _startAudioRecordingStream();
+          if (mounted &&
+              _isRecording &&
+              AppState.instance.isMushafMode &&
+              !_engine.isUsingFallback &&
+              !_engine.isPageAnchorArmed) {
+            unawaited(
+              _syncActivePageScope(AppState.instance.currentMushafPage.value),
+            );
+          }
         }
       }
     } catch (e) {
       _log('RECORD', '❌ ERROR: $e');
-      if (mounted)
+      _engine.cancelPageAnchor();
+      if (mounted) {
         setState(() {
           _isRecording = false;
         });
+      }
     } finally {
       _isToggling = false;
     }
@@ -1373,7 +1626,7 @@ class _OrchestratorState extends State<_Orchestrator>
   /// Toggles global voice search across the Quran
   Future<void> _toggleVoiceSearch() async {
     QuranAudioService.instance.stop();
-    if (_isToggling) return;
+    if (_isToggling && !_isVoiceSearching) return;
 
     if (_isVoiceSearching) {
       await _stopVoiceSearch();
@@ -1389,15 +1642,14 @@ class _OrchestratorState extends State<_Orchestrator>
     QuranAudioService.instance.stop();
     if (_isVoiceSearching || _isToggling) return;
     _isToggling = true;
+    _voiceSearchCancelRequested = false;
 
     try {
       if (!await _ensureMicPermission(PermissionReason.voiceSearch)) {
-        _isToggling = false;
         return;
       }
 
-      if (!await _ensureEngineReady()) {
-        _isToggling = false;
+      if (!await _ensureEngineReady(syncTarget: false)) {
         return;
       }
 
@@ -1413,27 +1665,45 @@ class _OrchestratorState extends State<_Orchestrator>
       _voiceSearchAsrNotifier.value = '';
 
       await _engine.startSearch();
-      _engine.resetBuffer();
+      if (_voiceSearchCancelRequested || !mounted) {
+        _engine.clearSearch();
+        if (mounted && _isVoiceSearching) {
+          setState(() => _isVoiceSearching = false);
+        }
+        return;
+      }
 
+      _engine.resetBuffer();
       _isVoiceSearchPaused = false;
-      _audio
-          .start(
-            onChunk: (chunk, isFinal) {
-              if (!_isVoiceSearchPaused) {
-                _engine.transcribe(chunk, isFinal: isFinal);
-              }
-            },
-          )
-          .catchError((e) {
-            _log('AUDIO', '❌ ERROR in Voice Search: $e');
-            _engine.clearSearch();
-            if (mounted) {
-              setState(() => _isVoiceSearching = false);
-              AppState.instance.showMicErrorBanner();
+
+      try {
+        await _audio.start(
+          onChunk: (chunk, isFinal) {
+            if (!_isVoiceSearchPaused && !_voiceSearchCancelRequested) {
+              _engine.transcribe(chunk, isFinal: isFinal);
             }
-          });
+          },
+        );
+      } catch (e) {
+        _log('AUDIO', '❌ ERROR in Voice Search: $e');
+        _engine.clearSearch();
+        if (mounted) {
+          setState(() => _isVoiceSearching = false);
+          AppState.instance.showMicErrorBanner();
+        }
+        return;
+      }
+
+      if (_voiceSearchCancelRequested || !mounted) {
+        await _audio.stop().catchError((_) {});
+        _engine.clearSearch();
+        if (mounted && _isVoiceSearching) {
+          setState(() => _isVoiceSearching = false);
+        }
+      }
     } catch (e) {
       _log('VOICE_SEARCH', '❌ START ERROR: $e');
+      _engine.clearSearch();
       if (mounted) setState(() => _isVoiceSearching = false);
     } finally {
       _isToggling = false;
@@ -1443,7 +1713,17 @@ class _OrchestratorState extends State<_Orchestrator>
   Future<void> _stopVoiceSearch({
     ({int surah, int ayah})? precalculatedTarget,
   }) async {
-    if (!_isVoiceSearching || _isToggling) return;
+    if (!_isVoiceSearching) return;
+    if (_isToggling) {
+      _voiceSearchCancelRequested = true;
+      _isVoiceSearchPaused = false;
+      if (mounted) {
+        setState(() {
+          _isVoiceSearching = false;
+        });
+      }
+      return;
+    }
     _isToggling = true;
     _isVoiceSearchPaused = false;
 
@@ -1459,23 +1739,16 @@ class _OrchestratorState extends State<_Orchestrator>
       }
 
       ({int surah, int ayah})? target = precalculatedTarget;
-      if (target == null) {
-        target = await _engine.stopSearch(_voiceSearchAsrText);
-      }
+      target ??= await _engine.stopSearch(_voiceSearchAsrText);
       _engine.clearSearch();
       if (target != null && _ctrl != null) {
-        _ctrl!.setCoordinate(
-          target.surah,
-          target.ayah,
-          preserveOtherSurahStates: true,
-          clearTargetSurah: false,
-        );
+        _ctrl!.selectCoordinate(target.surah, target.ayah);
         MushafProvider.instance.syncPositionAndPage(target.surah, target.ayah);
       } else {
         // Fallback: resume previous state without clearing highlights.
-        _engine.resumeTracking(
-          _ctrl?.targetSurah ?? AppState.instance.lastSurah,
-          _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
+        _engine.setTarget(
+          surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
+          ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
         );
 
         AppState.instance.showAyahNotFoundBanner();

@@ -8,10 +8,12 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 /// `quranlab_tajweedformer`'s `TajweedClient` -> `TajweedModel` -> `TajweedSession`
 /// and decoding via [TajweedTakeDecoder].
 class AppSdkRunner {
-  static const Duration _clientCreateTimeout = Duration(seconds: 25);
+  static const Duration _clientCreateTimeout = Duration(seconds: 35);
   static const Duration _storageTimeout = Duration(seconds: 12);
-  static const Duration _modelConnectTimeout = Duration(seconds: 12);
-  static const Duration _modelStallTimeout = Duration(seconds: 40);
+  // Generous deadlock guard above the native SDK's 30s multi-endpoint connect/
+  // failover window so the SDK finishes retries and returns its typed TajweedError.
+  static const Duration _modelConnectTimeout = Duration(seconds: 45);
+  static const Duration _modelStallTimeout = Duration(seconds: 60);
   static const Duration _sessionOpenTimeout = Duration(seconds: 15);
   static const Duration _pushTimeout = Duration(seconds: 8);
   static const Duration _finishTimeout = Duration(seconds: 4);
@@ -74,6 +76,8 @@ class AppSdkRunner {
   TajweedModel? _model;
   TajweedSession? _session;
   TajweedTakeDecoder? _decoder;
+  double? _calibratedQalqalahTau;
+  ({int surah, int ayahFrom, int ayahTo})? _activeTakeRecitedRange;
   StreamSubscription<TajweedChunk>? _chunkSub;
   StreamSubscription<TajweedEvent>? _eventSub;
 
@@ -123,8 +127,30 @@ class AppSdkRunner {
 
   bool get isInitialized => _model != null && !_disposed;
   int get currentStreamEpoch => _streamEpoch;
+  double? get calibratedQalqalahTau => _calibratedQalqalahTau;
   TajweedClient? get client => _client;
   TajweedSharing? get sharing => _client?.sharing;
+
+  /// Records the recited `(surah, ayahFrom..ayahTo)` range for the active take
+  /// so SDK 4.1+ skips redundant post-take ayah searching.
+  void setActiveTakeRecitedRange({
+    required int surah,
+    required int ayahFrom,
+    required int ayahTo,
+  }) {
+    if (surah < 1 || surah > 114 || ayahFrom < 1 || ayahTo < ayahFrom) {
+      return;
+    }
+    _activeTakeRecitedRange = (
+      surah: surah,
+      ayahFrom: ayahFrom,
+      ayahTo: ayahTo,
+    );
+  }
+
+  void clearActiveTakeRecitedRange() {
+    _activeTakeRecitedRange = null;
+  }
 
   Stream<TranscriptionResult> get transcriptionStream =>
       _transcriptController.stream;
@@ -177,6 +203,8 @@ class AppSdkRunner {
         final client = await _ensureClientLocked();
         _model = null;
         _decoder = null;
+        _calibratedQalqalahTau = null;
+        _activeTakeRecitedRange = null;
         await client.removeModels().timeout(_storageTimeout);
       });
     } catch (_) {}
@@ -204,6 +232,34 @@ class AppSdkRunner {
   }
 
   Future<TajweedModel> initialize({
+    void Function(int done, int total)? onDownloadProgress,
+  }) => _initializeInternal(onDownloadProgress: onDownloadProgress);
+
+  /// Runs the model's first bundled self-test clip in debug builds without a
+  /// microphone and returns the final decoded text alongside `client.diagnose()`.
+  Future<({String decodedText, String diagnosisJson})?>
+      runDebugSampleClipAndDiagnose() async {
+    if (!kDebugMode || _disposed) return null;
+    final model = await initialize();
+    final client = _client;
+    if (client == null || _disposed) return null;
+    var decodedText = '';
+    if (model.sampleClips.isNotEmpty) {
+      final session = await model.listenFrom(model.sampleClips.first);
+      try {
+        await for (final chunk in session.chunks) {
+          decodedText = chunk.decoded.text;
+          if (chunk.decoded.isFinal) break;
+        }
+      } finally {
+        await session.cancel().catchError((_) {});
+      }
+    }
+    final diagnosis = await client.diagnose();
+    return (decodedText: decodedText, diagnosisJson: diagnosis.json);
+  }
+
+  Future<TajweedModel> _initializeInternal({
     void Function(int done, int total)? onDownloadProgress,
   }) {
     if (_disposed) {
@@ -255,6 +311,9 @@ class AppSdkRunner {
       }
       _model = model;
       _decoder = TajweedTakeDecoder(vocab: model.tokens);
+      _calibratedQalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(
+        model,
+      );
       return model;
     });
   }
@@ -296,16 +355,14 @@ class AppSdkRunner {
     unawaited(
       client
           .model(
-            onProgress: onDownloadProgress == null
-                ? null
-                : (done, total) {
-                    if (_disposed || _downloadCancelled || timedOut) return;
-                    if (done > lastProgressBytes) {
-                      lastProgressBytes = done;
-                      resetStallTimer();
-                    }
-                    onDownloadProgress(done, total);
-                  },
+            onProgress: (done, total) {
+              if (_disposed || _downloadCancelled || timedOut) return;
+              if (done > lastProgressBytes) {
+                lastProgressBytes = done;
+                resetStallTimer();
+              }
+              onDownloadProgress?.call(done, total);
+            },
           )
           .then(
             (m) {
@@ -434,8 +491,11 @@ class AppSdkRunner {
               return;
             }
             _endedWithError = true;
-            final Object err = rawErr ??
-                StateError('TajweedFormer session ended with an error.');
+            final TajweedError err = rawErr ??
+                const TajweedError(
+                  TajweedErrorCode.engineFailed,
+                  'TajweedFormer session ended with an error.',
+                );
             _emitError(err, StackTrace.current);
           }
         }
@@ -462,6 +522,19 @@ class AppSdkRunner {
 
     if (session == null) return;
     if (flush) {
+      final range = _activeTakeRecitedRange;
+      _activeTakeRecitedRange = null;
+      if (range != null) {
+        try {
+          await session
+              .reportRecited(
+                surah: range.surah,
+                ayahFrom: range.ayahFrom,
+                ayahTo: range.ayahTo,
+              )
+              .timeout(_finishTimeout);
+        } catch (_) {}
+      }
       try {
         final heads = await session.finish().timeout(_finishTimeout);
         if (!_sawFinalChunk &&
@@ -482,6 +555,7 @@ class AppSdkRunner {
         } catch (_) {}
       }
     } else {
+      _activeTakeRecitedRange = null;
       try {
         await session.cancel().timeout(_closeTimeout);
       } catch (_) {}
@@ -503,7 +577,24 @@ class AppSdkRunner {
         }
         try {
           if (_session == null) {
-            await _openPushSessionLocked(pushEpoch);
+            try {
+              await _openPushSessionLocked(pushEpoch);
+            } on TajweedError catch (e) {
+              if (e.code == TajweedErrorCode.sessionOpen &&
+                  pushEpoch == _streamEpoch &&
+                  !_endedWithError &&
+                  !_disposed) {
+                await Future<void>.delayed(const Duration(milliseconds: 120));
+                if (pushEpoch == _streamEpoch &&
+                    !_endedWithError &&
+                    !_disposed &&
+                    _session == null) {
+                  await _openPushSessionLocked(pushEpoch);
+                }
+              } else {
+                rethrow;
+              }
+            }
           }
           final session = _session;
           if (session == null || pushEpoch != _streamEpoch || _endedWithError) {
@@ -543,13 +634,17 @@ class AppSdkRunner {
           }
           rethrow;
         } on TajweedError catch (e) {
+          if (e.code == TajweedErrorCode.cancelled) {
+            return;
+          }
           // If an active-epoch session could not open or failed even after
-          // reopening, promote to engineFailed so FallbackRecitationEngine
+          // reopening/retrying, promote to engineFailed so FallbackRecitationEngine
           // demotes cleanly instead of silently dropping chunks.
           if (pushEpoch == _streamEpoch &&
               !_endedWithError &&
               !_disposed &&
-              _isSessionLifecycleCode(e.code)) {
+              (e.code == TajweedErrorCode.sessionClosed ||
+                  e.code == TajweedErrorCode.sessionOpen)) {
             _endedWithError = true;
             throw TajweedError(
               TajweedErrorCode.engineFailed,
@@ -612,6 +707,8 @@ class AppSdkRunner {
     final model = _model;
     _model = null;
     _decoder = null;
+    _calibratedQalqalahTau = null;
+    _activeTakeRecitedRange = null;
     final client = _client;
     if (closeClient) {
       _client = null;

@@ -18,7 +18,8 @@ import 'package:quran_tarteel/quran_tarteel.dart'
         TajweedError,
         TajweedErrorCause,
         TajweedErrorCode,
-        TrackerConfig;
+        TrackerConfig,
+        WordEvaluationVerdict;
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Supported UI languages.
@@ -192,10 +193,14 @@ class AppState extends ChangeNotifier {
       case TajweedErrorCode.microphoneDenied:
       case TajweedErrorCode.microphoneUnavailable:
       case TajweedErrorCode.interrupted:
-      case TajweedErrorCode.sharingUnavailable:
         icon = Icons.mic_off_rounded;
         arMsg = 'تعذر الوصول إلى الميكروفون • تحقق من الأذونات أو التطبيقات الأخرى';
         enMsg = 'Microphone unavailable • Check permission or other audio apps';
+        break;
+      case TajweedErrorCode.sharingUnavailable:
+        icon = Icons.cloud_off_rounded;
+        arMsg = 'ميزة مشاركة التلاوة غير متاحة مؤقتاً';
+        enMsg = 'Recitation sharing is temporarily unavailable';
         break;
       case TajweedErrorCode.storageFull:
       case TajweedErrorCode.storageFailed:
@@ -589,6 +594,7 @@ class AppState extends ChangeNotifier {
             : RecitationSpeed.fast,
         enableAutoReanchor: true,
         tajweed: _tajweedConfig,
+        enableDebugLogs: kDebugMode,
       );
 
   /// Currently active modern banner (replaces old SnackBars and unifies feedback).
@@ -953,7 +959,10 @@ class AppState extends ChangeNotifier {
       }
 
       lastSurah = QuranMetadata.clampSurah(prefs.getInt('last_surah') ?? 1);
-      lastAyah = (prefs.getInt('last_ayah') ?? 1).clamp(1, 286);
+      lastAyah = (prefs.getInt('last_ayah') ?? 1).clamp(
+        1,
+        QuranMetadata.getAyahCount(lastSurah),
+      );
       final savedPage = prefs.getInt('last_mushaf_page');
       if (savedPage != null && QuranMetadata.isValidPage(savedPage)) {
         currentMushafPage.value = savedPage;
@@ -1172,11 +1181,17 @@ class QuranHighlightPalette {
     return Colors.transparent;
   }
 
-  /// Resolves the foreground ink color for an evaluated word highlight status
-  /// (1: green, 2: warning/yellow, 3: red). Returns null for unevaluated words.
-  static Color? inkForStatus(int? status, ThemeColors colors) => status == 1
-      ? colors.green
-      : (status == 2 ? colors.warning : (status == 3 ? colors.red : null));
+  /// Resolves the foreground ink color directly from a [WordEvaluationVerdict].
+  static Color? inkForVerdict(
+    WordEvaluationVerdict? verdict,
+    ThemeColors colors,
+  ) =>
+      switch (verdict) {
+        WordEvaluationVerdict.correct => colors.green,
+        WordEvaluationVerdict.tajweedWarning => colors.warning,
+        WordEvaluationVerdict.skipped => colors.red,
+        null => null,
+      };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

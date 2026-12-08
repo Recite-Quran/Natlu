@@ -303,7 +303,6 @@ class MushafOverlays {
     QvpLayout? layout, {
     required HighlightingController controller,
     required AppState app,
-    required bool isRecording,
   }) {
     if (page.isDisposed) return;
 
@@ -332,11 +331,11 @@ class MushafOverlays {
 
     for (final entry in wordsByAyah.entries) {
       final key = entry.key;
-      final bool isActive = (key.$1 == activeSurah && key.$2 == activeAyah);
-      if (!isActive && !controller.hasAyahHighlights(key.$1, key.$2)) {
+      if (!controller.hasAyahHighlights(key.$1, key.$2)) {
         continue;
       }
 
+      final bool isActive = (key.$1 == activeSurah && key.$2 == activeAyah);
       final Color eraserColor = isActive ? activeAyahBg : defaultBg;
       _wordEraserStrokePaint.color = eraserColor;
       _wordEraserFillPaint.color = eraserColor;
@@ -345,11 +344,10 @@ class MushafOverlays {
       for (final w in ayahWords) {
         if (w.nPaths <= 0) continue;
 
-        final int? status =
-            controller.getWordStatus(w.ayah, w.word - 1, surah: w.surah);
-
-        // ONLY word text is colored when FALSE / RIGHT (evaluated words):
-        final Color? color = QuranHighlightPalette.inkForStatus(status, c);
+        final Color? color = QuranHighlightPalette.inkForVerdict(
+          controller.wordVerdict(w.surah, w.ayah, w.word - 1),
+          c,
+        );
 
         if (color == null) continue;
 

@@ -74,6 +74,9 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   Stream<AutoReanchorEvent> get onAutoReanchored => _reanchorCtrl.stream;
   @override
+  Stream<PageAnchorEvent> get onPageAnchored =>
+      const Stream<PageAnchorEvent>.empty();
+  @override
   Stream<bool> get onSearchLoadingChanged => _searchLoadingCtrl.stream;
   @override
   Stream<VoiceSearchResult?> get onSearchResult => _searchResultCtrl.stream;
@@ -81,6 +84,15 @@ class LegacyRecitationEngine extends RecitationEngine {
   Stream<Object> get onEngineError => _errorCtrl.stream;
   @override
   VoiceSearchResult? get currentSearchResult => _currentSearchResult;
+
+  @override
+  bool get isPageAnchorArmed => false;
+  @override
+  void armPageAnchor(PageAnchorScope scope) {}
+  @override
+  void updateActivePageScope(PageAnchorScope? scope) {}
+  @override
+  void cancelPageAnchor() {}
 
   @override
   Future<bool> isModelCached() => _sherpa.isModelCached();
@@ -105,7 +117,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (_disposed) return;
     _config = config;
     _isTajweed = isTajweed;
-    if (!uiRepository.isLoaded) await uiRepository.loadAsset();
+    await ensureQuranRepositoryLoaded(uiRepository);
     if (_disposed) return;
     if (_ctrl == null) {
       final meta = rq_legacy.QuranMetadataService();
@@ -158,6 +170,28 @@ class LegacyRecitationEngine extends RecitationEngine {
 
   @override
   void flushThenReset() => _sherpa.flushThenReset();
+
+  @override
+  void setTarget({required int surah, int? ayah}) {
+    if (surah < 1 || surah > 114) return;
+    final ctrl = _ctrl;
+    if (ctrl == null) return;
+    if (ctrl.targetSurah != surah) {
+      unawaited(
+        setTargetSurah(
+          surah,
+          preserveOtherSurahStates: true,
+          clearTargetSurah: false,
+        ).then((_) {
+          if (!_disposed && ayah != null && ayah > 0) {
+            setTargetAyah(surah, ayah);
+          }
+        }),
+      );
+    } else if (ayah != null && ayah > 0) {
+      setTargetAyah(surah, ayah);
+    }
+  }
 
   @override
   Future<void> setTargetSurah(

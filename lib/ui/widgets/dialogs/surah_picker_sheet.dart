@@ -203,15 +203,13 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
   static List<String>? _cachedNormalizedAr;
   static List<String>? _cachedLowerEn;
 
-  String _query = '';
+  final ValueNotifier<String> _queryNotifier = ValueNotifier('');
   final TextEditingController _searchCtrl = TextEditingController();
   late final ScrollController _scrollCtrl;
-  late final List<SurahUiEntry> _surahs;
 
   @override
   void initState() {
     super.initState();
-    _surahs = _allSurahs;
     final int targetIdx = (widget.current - 1).clamp(0, 113);
     final double initialOffset =
         (targetIdx > 0 ? (targetIdx - 1) * _itemExtent : 0.0);
@@ -221,22 +219,42 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _queryNotifier.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
   void _ensureSearchCache() {
     if (_cachedNormalizedAr == null ||
-        _cachedNormalizedAr!.length != _surahs.length) {
-      final norm = List<String>.filled(_surahs.length, '');
-      final lower = List<String>.filled(_surahs.length, '');
-      for (int i = 0; i < _surahs.length; i++) {
-        norm[i] = _normalizeArabicFast(_surahs[i].surahName);
-        lower[i] = _surahs[i].surahNameEn.toLowerCase();
+        _cachedNormalizedAr!.length != _allSurahs.length) {
+      final norm = List<String>.filled(_allSurahs.length, '');
+      final lower = List<String>.filled(_allSurahs.length, '');
+      for (int i = 0; i < _allSurahs.length; i++) {
+        norm[i] = _normalizeArabicFast(_allSurahs[i].surahName);
+        lower[i] = _allSurahs[i].surahNameEn.toLowerCase();
       }
       _cachedNormalizedAr = norm;
       _cachedLowerEn = lower;
     }
+  }
+
+  /// Indices matching [trimmedQuery] against the cached normalized names,
+  /// number, and Arabic-Indic digits. Runs only when the query changes.
+  List<int> _filteredIndices(String trimmedQuery) {
+    _ensureSearchCache();
+    final normQuery = _normalizeArabicFast(trimmedQuery);
+    final lowerQuery = trimmedQuery.toLowerCase();
+    final filtered = <int>[];
+    for (int i = 0; i < _allSurahs.length; i++) {
+      final sNum = i + 1;
+      if (_cachedNormalizedAr![i].contains(normQuery) ||
+          _cachedLowerEn![i].contains(lowerQuery) ||
+          '$sNum'.contains(trimmedQuery) ||
+          _arabicDigits[i].contains(trimmedQuery)) {
+        filtered.add(i);
+      }
+    }
+    return filtered;
   }
 
   static String _normalizeArabicFast(String text) {
@@ -269,27 +287,9 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final trimmedQuery = _query.trim();
-    final List<int> items;
-    if (trimmedQuery.isEmpty) {
-      items = _allIndices;
-    } else {
-      _ensureSearchCache();
-      final normQuery = _normalizeArabicFast(trimmedQuery);
-      final lowerQuery = trimmedQuery.toLowerCase();
-      final filtered = <int>[];
-      for (int i = 0; i < _surahs.length; i++) {
-        final sNum = i + 1;
-        if (_cachedNormalizedAr![i].contains(normQuery) ||
-            _cachedLowerEn![i].contains(lowerQuery) ||
-            '$sNum'.contains(trimmedQuery) ||
-            _arabicDigits[i].contains(trimmedQuery)) {
-          filtered.add(i);
-        }
-      }
-      items = filtered;
-    }
 
+    // Query updates are scoped to _queryNotifier so typing never rebuilds the
+    // outer sheet shell, layout switcher, or TextField.
     return AppBottomSheet(
       maxHeightFactor: 0.60,
       isFixed: true,
@@ -341,7 +341,7 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
                     ),
                     child: TextField(
                       controller: _searchCtrl,
-                      onChanged: (v) => setState(() => _query = v),
+                      onChanged: (v) => _queryNotifier.value = v,
                       style: TextStyle(
                         color: c.text,
                         fontSize: 14.5,
@@ -360,16 +360,20 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
                           color: Color(0xFF10B981),
                           size: 20,
                         ),
-                        suffixIcon: _query.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.close_rounded, size: 18),
-                                color: c.textSecondary,
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  setState(() => _query = '');
-                                },
-                              )
-                            : null,
+                        suffixIcon: ValueListenableBuilder<String>(
+                          valueListenable: _queryNotifier,
+                          builder: (_, q, __) => q.isNotEmpty
+                              ? IconButton(
+                                  icon:
+                                      const Icon(Icons.close_rounded, size: 18),
+                                  color: c.textSecondary,
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    _queryNotifier.value = '';
+                                  },
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                         border: InputBorder.none,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -429,52 +433,61 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
           const SizedBox(height: 8),
         ],
       ),
-      builder: (context, c, isAr, isDark) => items.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.search_off_rounded,
-                    size: 40,
-                    color: c.textSecondary.withValues(alpha: 0.5),
+      builder: (context, c, isAr, isDark) => ValueListenableBuilder<String>(
+        valueListenable: _queryNotifier,
+        builder: (context, query, _) {
+          final trimmedQuery = query.trim();
+          final List<int> items = trimmedQuery.isEmpty
+              ? _allIndices
+              : _filteredIndices(trimmedQuery);
+          return items.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.search_off_rounded,
+                        size: 40,
+                        color: c.textSecondary.withValues(alpha: 0.5),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        isAr ? 'لم يتم العثور على سور' : 'No Surahs found',
+                        style: TextStyle(
+                          color: c.textSecondary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    isAr ? 'لم يتم العثور على سور' : 'No Surahs found',
-                    style: TextStyle(
-                      color: c.textSecondary,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : ListView.builder(
-              controller: _scrollCtrl,
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.only(bottom: 24, top: 4),
-              itemCount: items.length,
-              itemExtent: _itemExtent,
-              addRepaintBoundaries: true,
-              itemBuilder: (context, i) {
-                final int idx = items[i];
-                final int sNum = idx + 1;
-                final bool isSel = widget.current == sNum;
-                final SurahUiEntry surahMeta = _surahs[idx];
+                )
+              : ListView.builder(
+                  controller: _scrollCtrl,
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.only(bottom: 24, top: 4),
+                  itemCount: items.length,
+                  itemExtent: _itemExtent,
+                  addRepaintBoundaries: true,
+                  itemBuilder: (context, i) {
+                    final int idx = items[i];
+                    final int sNum = idx + 1;
+                    final bool isSel = widget.current == sNum;
+                    final SurahUiEntry surahMeta = _allSurahs[idx];
 
-                return SurahListTile(
-                  surahNumber: sNum,
-                  surahMeta: surahMeta,
-                  isSelected: isSel,
-                  isArabic: isAr,
-                  colors: c,
-                  arabicDigits: _arabicDigits[idx],
-                  onTap: () => widget.onPick(sNum),
+                    return SurahListTile(
+                      surahNumber: sNum,
+                      surahMeta: surahMeta,
+                      isSelected: isSel,
+                      isArabic: isAr,
+                      colors: c,
+                      arabicDigits: _arabicDigits[idx],
+                      onTap: () => widget.onPick(sNum),
+                    );
+                  },
                 );
-              },
-            ),
+        },
+      ),
     );
   }
 }

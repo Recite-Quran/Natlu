@@ -3,10 +3,27 @@ import 'dart:typed_data';
 
 import 'package:quran_tarteel/quran_tarteel.dart';
 
+import 'page_anchor.dart';
+
 export 'engine_health.dart';
 export 'fallback_engine.dart';
 export 'offline_engine.dart';
+export 'page_anchor.dart';
 export 'tarteel_engine.dart';
+
+final Expando<Future<void>> _repoLoadFutures = Expando<Future<void>>(
+  'quranRepoLoad',
+);
+
+/// Coalesces concurrent [QuranRepository.loadAsset] calls per [repository]
+/// instance so startup preloading, engine setup, and background probes share
+/// one in-flight load and never race into `QuranRepository is already loaded`.
+Future<void> ensureQuranRepositoryLoaded(QuranRepository repository) {
+  if (repository.isLoaded) return Future<void>.value();
+  return _repoLoadFutures[repository] ??= repository.loadAsset().whenComplete(() {
+    _repoLoadFutures[repository] = null;
+  });
+}
 
 /// Unified ASR + word-scoring + voice-search contract implemented by
 /// [TarteelRecitationEngine], [LegacyRecitationEngine], and
@@ -18,10 +35,16 @@ abstract class RecitationEngine {
   Stream<({String text, bool isFinal})> get onTranscript;
   Stream<WordMatchedEvent> get onWordEvaluated;
   Stream<AutoReanchorEvent> get onAutoReanchored;
+  Stream<PageAnchorEvent> get onPageAnchored;
   Stream<bool> get onSearchLoadingChanged;
   Stream<VoiceSearchResult?> get onSearchResult;
   Stream<Object> get onEngineError;
   VoiceSearchResult? get currentSearchResult;
+
+  bool get isPageAnchorArmed;
+  void armPageAnchor(PageAnchorScope scope);
+  void updateActivePageScope(PageAnchorScope? scope);
+  void cancelPageAnchor();
 
   Future<bool> isModelCached();
 
@@ -32,6 +55,11 @@ abstract class RecitationEngine {
   Future<void> cancelPendingDownload() async {}
 
   Future<void> initialize({void Function(int done, int total)? onDownloadProgress});
+
+  /// Runs `model.sampleClips.first` + `client.diagnose()` in debug builds.
+  Future<({String decodedText, String diagnosisJson})?>
+      runDebugSampleClipAndDiagnose() async => null;
+
   Future<void> prepareTracker({
     int? surah,
     int? ayah,
@@ -43,6 +71,7 @@ abstract class RecitationEngine {
   void resetBuffer();
   void flushThenReset();
 
+  void setTarget({required int surah, int? ayah});
   Future<void> setTargetSurah(
     int surah, {
     bool preserveOtherSurahStates = false,

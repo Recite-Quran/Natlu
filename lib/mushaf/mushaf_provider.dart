@@ -229,8 +229,14 @@ class MushafProvider {
     }
   }
 
-  /// Resolves the initial Mushaf page from cached page state or surah/ayah mapping.
+  /// Resolves the initial Mushaf page from explicit coordinates, saved page, or last position.
   int resolveInitialPage({int? surah, int? ayah}) {
+    if (surah != null && surah > 0 && ayah != null && ayah > 0) {
+      final mapped = _atlas?.pageOf(surah, ayah);
+      if (mapped != null && QuranMetadata.isValidPage(mapped)) {
+        return mapped;
+      }
+    }
     final cachedPage = AppState.instance.currentMushafPage.value;
     if (cachedPage > 1 && QuranMetadata.isValidPage(cachedPage)) {
       return cachedPage;
@@ -464,13 +470,16 @@ class MushafProvider {
     return _atlas!.pageOf(surah, ayah);
   }
 
-  /// Persists the active coordinate and its mapped Mushaf page together, returning the mapped page.
-  int? syncPositionAndPage(int surah, int ayah, {int? preferredPage}) {
-    AppState.instance.saveLastPosition(surah, ayah);
+  /// Persists the active coordinate (when an ayah is selected) and its mapped Mushaf page.
+  int? syncPositionAndPage(int surah, int? ayah, {int? preferredPage}) {
+    if (ayah != null) {
+      AppState.instance.saveLastPosition(surah, ayah);
+    }
+    final int lookupAyah = ayah ?? 1;
     final int? mappedPage = (preferredPage != null &&
-            isAyahOnPage(pageNumber: preferredPage, surah: surah, ayah: ayah))
+            isAyahOnPage(pageNumber: preferredPage, surah: surah, ayah: lookupAyah))
         ? preferredPage
-        : getPageForAyah(surah, ayah);
+        : getPageForAyah(surah, lookupAyah);
     if (mappedPage != null) {
       AppState.instance.saveMushafPage(mappedPage);
     }
@@ -479,7 +488,7 @@ class MushafProvider {
 
   MushafWordRef? getLastWordOnPage(int pageNumber) {
     final page = _pageCache[pageNumber];
-    if (page != null && page.words.isNotEmpty) {
+    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
       final w = page.words.last;
       return MushafWordRef(
         surah: w.surah,
@@ -508,7 +517,7 @@ class MushafProvider {
 
     // 1. Prefer vector page word list if already loaded in memory
     final page = _pageCache[pageNumber];
-    if (page != null && page.words.isNotEmpty) {
+    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
       final List<(int surah, int ayah)> result = [];
       final Set<int> seen = {};
       for (final w in page.words) {

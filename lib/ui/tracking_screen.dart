@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
@@ -69,6 +68,8 @@ class _TrackingScreenState extends State<TrackingScreen>
       GlobalKey<VerseListViewState>();
   final ValueNotifier<bool> _isAutoScrolling = ValueNotifier<bool>(false);
   late final ValueNotifier<int> _surahNotifier;
+  late final ValueNotifier<bool> _isRecordingNotifier;
+  late Widget _mushafView;
 
   AppBannerInfo? _lastBanner;
   int? _lastAyah;
@@ -81,6 +82,8 @@ class _TrackingScreenState extends State<TrackingScreen>
     super.initState();
     final app = AppState.instance;
     _surahNotifier = ValueNotifier<int>(_effectiveSurah);
+    _isRecordingNotifier = ValueNotifier<bool>(widget.isRecording);
+    _mushafView = _buildMushafView();
     _screenThemeLanguageListenable = Listenable.merge([
       app.themeNotifier,
       app.languageNotifier,
@@ -119,10 +122,24 @@ class _TrackingScreenState extends State<TrackingScreen>
     final bool isDesktop = PlatformCapabilities.isDesktop;
 
     if (state == AppLifecycleState.detached) {
+      if (AppState.instance.isMushafMode) {
+        AppState.instance.saveMushafPage(
+          AppState.instance.currentMushafPage.value,
+        );
+      }
       QuranAudioService.instance.stop();
       if (widget.isRecording) widget.onToggleRecord();
       if (widget.isVoiceSearching) widget.onVoiceSearchToggle();
       return;
+    }
+
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.hidden) &&
+        AppState.instance.isMushafMode) {
+      AppState.instance.saveMushafPage(
+        AppState.instance.currentMushafPage.value,
+      );
     }
 
     if (!isDesktop) {
@@ -179,15 +196,34 @@ class _TrackingScreenState extends State<TrackingScreen>
     AppState.instance.currentMushafPage.removeListener(_onMushafPageChanged);
     _voiceSearchNotifier.dispose();
     _isAutoScrolling.dispose();
+    _isRecordingNotifier.dispose();
     _surahNotifier.dispose();
     super.dispose();
+  }
+
+  Widget _buildMushafView() {
+    return MushafView(
+      key: const ValueKey('mushaf_view_main'),
+      controller: widget.controller,
+      isRecording: widget.isRecording,
+      isRecordingListenable: _isRecordingNotifier,
+      showBottomPageNumber: true,
+    );
   }
 
   @override
   void didUpdateWidget(TrackingScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.removeListener(_onControllerUpdate);
+      oldWidget.controller.activeAyah.removeListener(_onActiveAyahChanged);
+      widget.controller.addListener(_onControllerUpdate);
+      widget.controller.activeAyah.addListener(_onActiveAyahChanged);
       _surahNotifier.value = widget.controller.targetSurah;
+      _mushafView = _buildMushafView();
+    }
+    if (widget.isRecording != oldWidget.isRecording) {
+      _isRecordingNotifier.value = widget.isRecording;
     }
     if (widget.isRecording && !oldWidget.isRecording) {
       AppState.instance.dismissBanner();
@@ -220,24 +256,11 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   void _onControllerUpdate() {
-    if (widget.controller.targetSurah != _lastSurah) {
-      final newSurah = widget.controller.targetSurah;
-      _surahNotifier.value = newSurah;
-      void applyUpdate() {
-        if (!mounted) return;
-        setState(() {
-          _lastSurah = newSurah;
-          _lastAyah = null;
-        });
-      }
-
-      if (SchedulerBinding.instance.schedulerPhase ==
-          SchedulerPhase.persistentCallbacks) {
-        SchedulerBinding.instance.addPostFrameCallback((_) => applyUpdate());
-      } else {
-        applyUpdate();
-      }
-    }
+    final newSurah = widget.controller.targetSurah;
+    if (newSurah == _lastSurah) return;
+    _lastSurah = newSurah;
+    _lastAyah = null;
+    _surahNotifier.value = newSurah;
   }
 
   void _onActiveAyahChanged() {
@@ -341,9 +364,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
           unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
 
-          setState(() {
-            _lastAyah = null;
-          });
+          _lastAyah = targetAyah;
         },
     );
   }
@@ -724,12 +745,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   Widget _buildVerseContent(ThemeColors c, AppState app) {
     if (app.isMushafMode) {
-      return MushafView(
-        key: const ValueKey('mushaf_view_main'),
-        controller: widget.controller,
-        isRecording: widget.isRecording,
-        showBottomPageNumber: true,
-      );
+      return _mushafView;
     }
 
     return RepaintBoundary(
