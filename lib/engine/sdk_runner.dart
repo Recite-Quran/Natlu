@@ -86,6 +86,7 @@ class AppSdkRunner {
   Future<void> _sessionOp = Future<void>.value();
 
   int _streamEpoch = 0;
+  int _minAcceptedEpoch = 0;
   bool _sawFinalChunk = false;
   bool _endedWithError = false;
   bool _downloadCancelled = false;
@@ -127,6 +128,7 @@ class AppSdkRunner {
 
   bool get isInitialized => _model != null && !_disposed;
   int get currentStreamEpoch => _streamEpoch;
+  int get minAcceptedEpoch => _minAcceptedEpoch;
   double? get calibratedQalqalahTau => _calibratedQalqalahTau;
   TajweedClient? get client => _client;
   TajweedSharing? get sharing => _client?.sharing;
@@ -168,8 +170,12 @@ class AppSdkRunner {
     if (_disposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
-    final existing = _client;
-    if (existing != null) return existing;
+    final existing =
+        _client ?? (_clientFactory == null ? TajweedClient.current : null);
+    if (existing != null) {
+      _client = existing;
+      return existing;
+    }
     final options = clientOptions ?? const TajweedClientOptions();
     final client = await (_clientFactory != null
             ? _clientFactory(apiKey, options)
@@ -521,7 +527,7 @@ class AppSdkRunner {
     _eventSub = null;
 
     if (session == null) return;
-    if (flush) {
+    if (flush && epoch >= _minAcceptedEpoch) {
       final range = _activeTakeRecitedRange;
       _activeTakeRecitedRange = null;
       if (range != null) {
@@ -538,6 +544,7 @@ class AppSdkRunner {
       try {
         final heads = await session.finish().timeout(_finishTimeout);
         if (!_sawFinalChunk &&
+            epoch >= _minAcceptedEpoch &&
             decoder != null &&
             !_transcriptController.isClosed) {
           final finalResult =
@@ -577,21 +584,27 @@ class AppSdkRunner {
         }
         try {
           if (_session == null) {
-            try {
-              await _openPushSessionLocked(pushEpoch);
-            } on TajweedError catch (e) {
-              if (e.code == TajweedErrorCode.sessionOpen &&
-                  pushEpoch == _streamEpoch &&
-                  !_endedWithError &&
-                  !_disposed) {
-                await Future<void>.delayed(const Duration(milliseconds: 120));
-                if (pushEpoch == _streamEpoch &&
+            for (var attempt = 0; ; attempt++) {
+              try {
+                await _openPushSessionLocked(pushEpoch);
+                break;
+              } on TajweedError catch (e) {
+                if (e.code == TajweedErrorCode.sessionOpen &&
+                    attempt < 2 &&
+                    pushEpoch == _streamEpoch &&
                     !_endedWithError &&
-                    !_disposed &&
-                    _session == null) {
-                  await _openPushSessionLocked(pushEpoch);
+                    !_disposed) {
+                  await Future<void>.delayed(
+                    Duration(milliseconds: 120 * (attempt + 1)),
+                  );
+                  if (pushEpoch != _streamEpoch ||
+                      _endedWithError ||
+                      _disposed ||
+                      _session != null) {
+                    break;
+                  }
+                  continue;
                 }
-              } else {
                 rethrow;
               }
             }
@@ -667,6 +680,7 @@ class AppSdkRunner {
   void resetBuffer() {
     if (_disposed) return;
     _streamEpoch++;
+    _minAcceptedEpoch = _streamEpoch;
     _endedWithError = false;
     _decoder?.resetTake();
     if (_model == null) return;
@@ -681,7 +695,7 @@ class AppSdkRunner {
     _streamEpoch++;
     unawaited(_enqueueOp<void>(() async {
       await _closeCurrentSessionLocked(flush: true, flushEpoch: flushEpoch);
-    }).catchError((_) {}));
+    }, activeEpoch: flushEpoch).catchError((_) {}));
     _decoder?.resetTake();
   }
 
@@ -690,6 +704,7 @@ class AppSdkRunner {
     if (_disposed) return;
     _disposed = true;
     _streamEpoch++;
+    _minAcceptedEpoch = _streamEpoch;
 
     final pendingModel = _activeModelCompleter;
     if (pendingModel != null && !pendingModel.isCompleted) {

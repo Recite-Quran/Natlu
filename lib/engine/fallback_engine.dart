@@ -49,6 +49,7 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   RecitationEngine? _active;
   RecitationEngine? _downloadingPrimary;
+  final Set<RecitationEngine> _transientEngines = <RecitationEngine>{};
   bool _usingFallback = false;
   bool _inVoiceSearch = false;
   bool _userDeferredDownloadThisSession = false;
@@ -61,6 +62,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   Future<void> _switchOp = Future<void>.value();
   Future<bool>? _probeFuture;
   Future<bool>? _activePrepareFuture;
+  Future<void>? _tempToggleFuture;
   int _prepareDepth = 0;
   int _foregroundUpgradeDepth = 0;
 
@@ -112,7 +114,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         _fallbackFactory = fallbackFactory ??
             ((cfg, tajweed) => LegacyRecitationEngine(
                   uiRepository: repository,
-                  initialConfig: cfg,
+                  initialTajweedConfig: cfg.tajweed,
                   initialTajweed: tajweed,
                 )) {
     if (isPrimaryConfigured) {
@@ -290,9 +292,15 @@ class FallbackRecitationEngine extends RecitationEngine {
     bool closeClient = false,
   }) async {
     if (engine == null) return;
+    _transientEngines.remove(engine);
     try {
       await engine.destroyAsync(closeClient: closeClient);
     } catch (_) {}
+  }
+
+  T _trackTransient<T extends RecitationEngine>(T engine) {
+    _transientEngines.add(engine);
+    return engine;
   }
 
   Future<void> _purgeModelsIfNeeded(RecitationEngine primary) async {
@@ -505,7 +513,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (_knownPrimaryCached != null) {
       return _knownPrimaryCached!;
     }
-    final probe = _primaryFactory(_lastConfig, _lastTajweed);
+    final probe = _trackTransient(_primaryFactory(_lastConfig, _lastTajweed));
     try {
       final cached = await probe.isModelCached();
       _knownPrimaryCached = cached;
@@ -817,7 +825,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     _foregroundUpgradeDepth++;
     final completer = Completer<bool>();
     _probeFuture = completer.future;
-    final candidate = _primaryFactory(_lastConfig, _lastTajweed);
+    final candidate = _trackTransient(_primaryFactory(_lastConfig, _lastTajweed));
     try {
       final ready = await _preparePrimaryCandidate(
         candidate,
@@ -949,15 +957,37 @@ class FallbackRecitationEngine extends RecitationEngine {
   // TEMP: Remove after testing
   bool _tempManualFallback = false;
 
-  Future<void> tempToggleEngine() async {
+  Future<void> tempToggleEngine() {
+    if (_disposed) return Future<void>.value();
+    final existing = _tempToggleFuture;
+    if (existing != null) return existing;
+
+    final future = _doTempToggleEngine().whenComplete(() {
+      _tempToggleFuture = null;
+    });
+    _tempToggleFuture = future;
+    return future;
+  }
+
+  Future<void> _doTempToggleEngine() async {
     if (_disposed) return;
     if (_usingFallback) {
       _tempManualFallback = false;
       _sessionPrimaryUnusable = false;
       _userDeferredDownloadThisSession = false;
-      final primary = _primaryFactory(_lastConfig, _lastTajweed);
-      await primary.initialize();
-      await _promoteEngine(primary, fromBackgroundProbe: false);
+      _downloadCancelRequested = false;
+      final primary = _trackTransient(_primaryFactory(_lastConfig, _lastTajweed));
+      try {
+        await primary.initialize();
+        if (_disposed) {
+          await _destroyEngineCleanly(primary);
+          return;
+        }
+        await _promoteEngine(primary, fromBackgroundProbe: false);
+      } catch (_) {
+        unawaited(_destroyEngineCleanly(primary));
+        rethrow;
+      }
     } else {
       _tempManualFallback = true;
       _userDeferredDownloadThisSession = true;
@@ -1022,7 +1052,7 @@ class FallbackRecitationEngine extends RecitationEngine {
           return;
         }
 
-        final probe = _primaryFactory(_lastConfig, _lastTajweed);
+        final probe = _trackTransient(_primaryFactory(_lastConfig, _lastTajweed));
         try {
           await _purgeModelsIfNeeded(probe);
           final cached = await probe.isModelCached();
@@ -1115,6 +1145,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         return;
       }
       final prev = _active;
+      _transientEngines.remove(primary);
       _attach(primary, isFallback: false);
       unawaited(_destroyEngineCleanly(prev));
       onEngineModeChanged?.call(false, null);
@@ -1262,8 +1293,11 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   @override
-  void transcribe(Int16List audioChunk, {bool isFinal = false}) =>
-      _engine.transcribe(audioChunk, isFinal: isFinal);
+  void transcribe(Int16List audioChunk, {bool isFinal = false}) {
+    if (_disposed) return;
+    if (isMicStreaming != null && !isMicStreaming!()) return;
+    _engine.transcribe(audioChunk, isFinal: isFinal);
+  }
 
   @override
   void resetBuffer() => _engine.resetBuffer();
@@ -1376,9 +1410,11 @@ class FallbackRecitationEngine extends RecitationEngine {
     _engine.clearSearch();
   }
 
-  @override
-  void destroy() {
-    if (_disposed) return;
+  ({
+    RecitationEngine? active,
+    RecitationEngine? downloading,
+    List<RecitationEngine> transients,
+  }) _beginDestroy() {
     _disposed = true;
     for (final s in _subs) {
       unawaited(s.cancel());
@@ -1388,13 +1424,11 @@ class FallbackRecitationEngine extends RecitationEngine {
     _active = null;
     final downloading = _downloadingPrimary;
     _downloadingPrimary = null;
+    final transients = _transientEngines.toList(growable: false);
+    _transientEngines.clear();
     if (downloading != null) {
       unawaited(downloading.cancelPendingDownload().catchError((_) {}));
-      if (!identical(downloading, active)) {
-        unawaited(_destroyEngineCleanly(downloading, closeClient: true));
-      }
     }
-    unawaited(_destroyEngineCleanly(active, closeClient: true));
     unawaited(_transcriptCtrl.close());
     unawaited(_wordCtrl.close());
     unawaited(_reanchorCtrl.close());
@@ -1402,5 +1436,30 @@ class FallbackRecitationEngine extends RecitationEngine {
     unawaited(_searchLoadingCtrl.close());
     unawaited(_searchResultCtrl.close());
     unawaited(_errorCtrl.close());
+    return (active: active, downloading: downloading, transients: transients);
+  }
+
+  @override
+  Future<void> destroyAsync({bool closeClient = true}) async {
+    if (_disposed) return;
+    final snapshot = _beginDestroy();
+    final pending = <Future<void>>[
+      for (final engine in snapshot.transients)
+        if (!identical(engine, snapshot.active) &&
+            !identical(engine, snapshot.downloading))
+          _destroyEngineCleanly(engine, closeClient: false),
+      if (snapshot.downloading != null &&
+          !identical(snapshot.downloading, snapshot.active))
+        _destroyEngineCleanly(snapshot.downloading, closeClient: closeClient),
+      if (snapshot.active != null)
+        _destroyEngineCleanly(snapshot.active, closeClient: closeClient),
+    ];
+    await Future.wait(pending);
+  }
+
+  @override
+  void destroy() {
+    if (_disposed) return;
+    unawaited(destroyAsync(closeClient: true));
   }
 }

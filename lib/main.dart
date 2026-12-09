@@ -298,6 +298,8 @@ class _OrchestratorState extends State<_Orchestrator>
   bool _isRecording = false;
   String _initStatus = 'Starting…';
   bool _isToggling = false; // Prevents double-tap hardware crashes
+  bool _isStartingRecording = false;
+  bool _recordCancelRequested = false;
   bool _isEngineLoading =
       false; // Tracks if ASR is compiling/extracting when user presses record
   bool _isCancellingEngineDownload = false;
@@ -470,9 +472,12 @@ class _OrchestratorState extends State<_Orchestrator>
       if (_isRecording) {
         _isRecording = false;
         _isToggling = false;
+        _isStartingRecording = false;
+        _recordCancelRequested = true;
         _maglisBroadcastThrottle?.cancel();
+        _engine.cancelPageAnchor();
+        _engine.finalize();
         await _audio.stop();
-        _engine.flushThenReset();
         if (mounted) {
           setState(() {});
         }
@@ -692,7 +697,13 @@ class _OrchestratorState extends State<_Orchestrator>
   }
 
   void _onAsrWordEvaluated(WordMatchedEvent e) {
-    if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
+    if (!mounted ||
+        _ctrl == null ||
+        !_isRecording ||
+        e.surah <= 0 ||
+        e.ayah <= 0) {
+      return;
+    }
 
     final int wordCount = _repo.isLoaded
         ? _repo.getAyahWordCount(e.surah, e.ayah)
@@ -734,7 +745,13 @@ class _OrchestratorState extends State<_Orchestrator>
   }
 
   void _onAsrAutoReanchored(AutoReanchorEvent e) {
-    if (!mounted || _ctrl == null || e.surah <= 0 || e.ayah <= 0) return;
+    if (!mounted ||
+        _ctrl == null ||
+        !_isRecording ||
+        e.surah <= 0 ||
+        e.ayah <= 0) {
+      return;
+    }
     _ctrl!.applyAutoReanchored(e);
   }
 
@@ -1229,10 +1246,22 @@ class _OrchestratorState extends State<_Orchestrator>
     if (!wasRecording && !wasVoiceSearching) {
       return;
     }
+    _isStartingRecording = false;
+    _recordCancelRequested = true;
     _clearOnFirstPageAnchor = false;
     _maglisBroadcastThrottle?.cancel();
     _isVoiceSearchPaused = false;
+    if (mounted) {
+      setState(() {
+        _isRecording = false;
+        _isVoiceSearching = false;
+      });
+    } else {
+      _isRecording = false;
+      _isVoiceSearching = false;
+    }
     _engine.cancelPageAnchor();
+    _engine.finalize();
     unawaited(_audio.stop().catchError((_) {}));
     if (wasVoiceSearching) {
       _engine.clearSearch();
@@ -1247,12 +1276,6 @@ class _OrchestratorState extends State<_Orchestrator>
       );
       MaglisPlatform.setSpeaker(true);
     }
-    if (mounted && (_isRecording || _isVoiceSearching)) {
-      setState(() {
-        _isRecording = false;
-        _isVoiceSearching = false;
-      });
-    }
   }
 
   Future<void> _startAudioRecordingStream() async {
@@ -1266,12 +1289,21 @@ class _OrchestratorState extends State<_Orchestrator>
           _engine.transcribe(chunk, isFinal: isFinal);
         },
       );
+      if (!_isRecording || _recordCancelRequested || !mounted) {
+        await _audio.stop().catchError((_) {});
+        return;
+      }
     } catch (e) {
       _log('AUDIO', '❌ ERROR: $e');
       _engine.cancelPageAnchor();
+      _engine.finalize();
       if (mounted) {
         setState(() => _isRecording = false);
-        AppState.instance.showMicErrorBanner();
+        if (!_recordCancelRequested) {
+          AppState.instance.showMicErrorBanner();
+        }
+      } else {
+        _isRecording = false;
       }
     }
   }
@@ -1299,6 +1331,7 @@ class _OrchestratorState extends State<_Orchestrator>
   /// Toggles recording on/off with hardware-safe locking.
   Future<void> _toggleRecord() async {
     if (_isEngineLoading) {
+      _recordCancelRequested = true;
       if (_isCancellingEngineDownload) return;
       _isCancellingEngineDownload = true;
       AppState.instance.resetModelDownload();
@@ -1312,7 +1345,23 @@ class _OrchestratorState extends State<_Orchestrator>
       );
       return;
     }
-    if (_isToggling) return;
+    if (_isToggling) {
+      if (_isStartingRecording || _isRecording) {
+        _recordCancelRequested = true;
+        _maglisBroadcastThrottle?.cancel();
+        _engine.cancelPageAnchor();
+        _engine.finalize();
+        if (_isRecording) {
+          if (mounted) {
+            setState(() => _isRecording = false);
+          } else {
+            _isRecording = false;
+          }
+          unawaited(_audio.stop().catchError((_) {}));
+        }
+      }
+      return;
+    }
     _isToggling = true;
 
     try {
@@ -1320,9 +1369,16 @@ class _OrchestratorState extends State<_Orchestrator>
         _lastAdvancedSurah = null;
         _clearOnFirstPageAnchor = false;
         _maglisBroadcastThrottle?.cancel();
-        await _audio.stop();
+        if (mounted) {
+          setState(() {
+            _isRecording = false;
+          });
+        } else {
+          _isRecording = false;
+        }
         _engine.cancelPageAnchor();
-        _engine.flushThenReset();
+        _engine.finalize();
+        await _audio.stop();
         if (MaglisController.instance.inSession) {
           _broadcastMaglisProgress();
           unawaited(
@@ -1335,21 +1391,25 @@ class _OrchestratorState extends State<_Orchestrator>
           MaglisPlatform.setSpeaker(true);
         }
         // Screen remains awake continuously
-        if (mounted) {
-          setState(() {
-            _isRecording = false;
-          });
-        }
         unawaited(
           _engine.tryRecoverPrimaryAfterCapture(currentAppVersion: _appVersion),
         );
       } else {
+        _isStartingRecording = true;
+        _recordCancelRequested = false;
+
         if (!await _ensureMicPermission(PermissionReason.tracking)) {
           return;
         }
+        if (_recordCancelRequested || !mounted) return;
 
         // Ensure engine is ready without forcing a pre-anchor target.
         if (!await _ensureEngineReady(syncTarget: false)) {
+          return;
+        }
+        if (_recordCancelRequested || !mounted) {
+          _engine.cancelPageAnchor();
+          _engine.finalize();
           return;
         }
 
@@ -1454,11 +1514,27 @@ class _OrchestratorState extends State<_Orchestrator>
             );
           }
 
+          if (_recordCancelRequested || !mounted) {
+            _engine.cancelPageAnchor();
+            _engine.finalize();
+            return;
+          }
           if (mounted) setState(() => _isRecording = true);
           if (!_engine.isPageAnchorArmed) {
             _broadcastMaglisProgress();
           }
           await _startAudioRecordingStream();
+          if (_recordCancelRequested || !_isRecording || !mounted) {
+            _engine.cancelPageAnchor();
+            _engine.finalize();
+            await _audio.stop().catchError((_) {});
+            if (mounted && _isRecording) {
+              setState(() => _isRecording = false);
+            } else {
+              _isRecording = false;
+            }
+            return;
+          }
           if (mounted &&
               _isRecording &&
               AppState.instance.isMushafMode &&
@@ -1473,13 +1549,18 @@ class _OrchestratorState extends State<_Orchestrator>
     } catch (e) {
       _log('RECORD', '❌ ERROR: $e');
       _engine.cancelPageAnchor();
+      _engine.finalize();
       if (mounted) {
         setState(() {
           _isRecording = false;
         });
+      } else {
+        _isRecording = false;
       }
     } finally {
       _isToggling = false;
+      _isStartingRecording = false;
+      _recordCancelRequested = false;
     }
   }
 
@@ -1487,9 +1568,12 @@ class _OrchestratorState extends State<_Orchestrator>
     if (!_isRecording) return;
     _isRecording = false;
     _isToggling = false;
+    _isStartingRecording = false;
+    _recordCancelRequested = true;
     _maglisBroadcastThrottle?.cancel();
-    _audio.stop();
-    _engine.flushThenReset();
+    _engine.cancelPageAnchor();
+    _engine.finalize();
+    unawaited(_audio.stop().catchError((_) {}));
     // Screen remains awake continuously
     if (mounted) {
       setState(() {});
@@ -1875,11 +1959,15 @@ class _OrchestratorState extends State<_Orchestrator>
       onTempToggleEngine: () async {
         if (_isToggling || _isEngineLoading) return;
         if (_isRecording) await _toggleRecord();
-        if (_isVoiceSearching) _toggleVoiceSearch();
+        if (_isVoiceSearching) await _toggleVoiceSearch();
+        if (!mounted || _isToggling || _isEngineLoading) return;
+        _isToggling = true;
         try {
           await _engine.tempToggleEngine();
         } catch (e) {
           _log('ASR', '⚠️ Temp engine toggle failed: $e');
+        } finally {
+          _isToggling = false;
         }
       },
     );

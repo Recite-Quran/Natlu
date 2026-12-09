@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -9,51 +8,77 @@ import 'package:recite_quran/recite_quran.dart' as rq_legacy;
 import 'recitation_engine.dart';
 
 /// Isolated legacy fallback engine — the ONLY file in Natlu that imports
-/// `recite_quran`. Emits the same `WordMatchedEvent`, `AutoReanchorEvent`, and
-/// `VoiceSearchResult` streams as [TarteelRecitationEngine].
+/// `recite_quran`. Connects directly to `recite_quran`'s [SherpaEngine],
+/// [QuranRepository], [AsrTokenProcessor], [PhonemeAlignmentIsolate], and
+/// [VoiceSearchController] without duplicating [HighlightingController] or
+/// polling UI highlight state.
 class LegacyRecitationEngine extends RecitationEngine {
+  /// Exact tracker configuration copied from the reference `Natlu`
+  /// (`recite_quran`) project (`AppState._trackerConfig`).
+  static final rq_legacy.TrackerConfig defaultConfig =
+      rq_legacy.TrackerConfig.normal(
+        enableEarlyMatching: true,
+        enableAutoReanchor: true,
+        reanchorStallThreshold: 100,
+      );
+
   final QuranRepository uiRepository;
 
-  final rq_legacy.SherpaEngine _sherpa = rq_legacy.SherpaEngine();
-  rq_legacy.QuranRepository? _repo;
-  rq_legacy.HighlightingController? _ctrl;
-  rq_legacy.VoiceSearchController? _search;
+  final rq_legacy.SherpaEngine _sherpa;
+  final rq_legacy.PhonemeAlignmentIsolate _isolate;
+  late final rq_legacy.AsrTokenProcessor _tokenProcessor;
 
-  TrackerConfig _config;
+  rq_legacy.QuranRepository? _repo;
+  rq_legacy.VoiceSearchController? _search;
+  Future<void>? _prepareFuture;
+
+  rq_legacy.TrackerConfig _trackerConfig;
+  TajweedConfig _tajweedConfig;
   bool _isTajweed;
   bool _disposed = false;
+  bool _isolateStarted = false;
+  bool _trackingActive = false;
 
-  final _transcriptCtrl = StreamController<({String text, bool isFinal})>.broadcast();
+  int _targetSurah = 0;
+  int _targetAyah = 1;
+  int _currentAyahHint = 1;
+  int _targetEpoch = 0;
+  List<rq_legacy.ContinuousQuranWord> _surahWords = const [];
+
+  bool _expectingNewSegment = false;
+  String _lastProcessedText = '';
+
+  final _transcriptCtrl =
+      StreamController<({String text, bool isFinal})>.broadcast();
   final _wordCtrl = StreamController<WordMatchedEvent>.broadcast();
-  final _reanchorCtrl = StreamController<AutoReanchorEvent>.broadcast();
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
 
   StreamSubscription<rq_legacy.TranscriptionResult>? _sherpaSub;
+  StreamSubscription<rq_legacy.WordMatchedEvent>? _wordSub;
   StreamSubscription<rq_legacy.VoiceSearchResult>? _searchSub;
-  VoidCallback? _ctrlListener;
-  VoidCallback? _ayahListener;
   VoidCallback? _searchLoadListener;
 
-  int? _lastEmittedAyah;
-  bool _suppressReanchorEvents = false;
-  final Map<int, int> _lastWordStatus = {};
   VoiceSearchResult? _currentSearchResult;
 
   LegacyRecitationEngine({
     required this.uiRepository,
-    required TrackerConfig initialConfig,
+    rq_legacy.TrackerConfig? fallbackConfig,
+    TajweedConfig initialTajweedConfig = const TajweedConfig(),
     required bool initialTajweed,
-  })  : _config = initialConfig,
-        _isTajweed = initialTajweed {
+    rq_legacy.SherpaEngine? sherpaEngine,
+    rq_legacy.PhonemeAlignmentIsolate? alignmentIsolate,
+    rq_legacy.QuranRepository? legacyRepository,
+  })  : _trackerConfig = fallbackConfig ?? defaultConfig,
+        _tajweedConfig = initialTajweedConfig,
+        _isTajweed = initialTajweed,
+        _sherpa = sherpaEngine ?? rq_legacy.SherpaEngine(),
+        _isolate = alignmentIsolate ?? rq_legacy.PhonemeAlignmentIsolate(),
+        _repo = legacyRepository {
+    _tokenProcessor = rq_legacy.AsrTokenProcessor(config: _trackerConfig);
     _sherpaSub = _sherpa.transcriptionStream.listen(
-      (res) {
-        if (!res.isFinal && res.streamEpoch != _sherpa.currentStreamEpoch) return;
-        if (!_transcriptCtrl.isClosed) {
-          _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
-        }
-      },
+      _onSherpaTranscription,
       onError: (Object error, StackTrace stackTrace) {
         if (!_disposed && !_errorCtrl.isClosed) {
           _errorCtrl.add(error);
@@ -67,12 +92,24 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   TajweedSharing? get sharing => null;
 
+  @visibleForTesting
+  rq_legacy.TrackerConfig get trackerConfig => _trackerConfig;
+
+  @visibleForTesting
+  bool get isTrackingActive => _trackingActive;
+  @visibleForTesting
+  int get targetSurah => _targetSurah;
+  @visibleForTesting
+  int get targetAyah => _targetAyah;
+
   @override
-  Stream<({String text, bool isFinal})> get onTranscript => _transcriptCtrl.stream;
+  Stream<({String text, bool isFinal})> get onTranscript =>
+      _transcriptCtrl.stream;
   @override
   Stream<WordMatchedEvent> get onWordEvaluated => _wordCtrl.stream;
   @override
-  Stream<AutoReanchorEvent> get onAutoReanchored => _reanchorCtrl.stream;
+  Stream<AutoReanchorEvent> get onAutoReanchored =>
+      const Stream<AutoReanchorEvent>.empty();
   @override
   Stream<PageAnchorEvent> get onPageAnchored =>
       const Stream<PageAnchorEvent>.empty();
@@ -107,6 +144,50 @@ class LegacyRecitationEngine extends RecitationEngine {
     }
   }
 
+  bool get _effectiveLegacyTajweed =>
+      (_repo?.isTajweedSupported ?? true) &&
+      _isTajweed &&
+      hasAnySupportedFallbackCheck(_tajweedConfig);
+
+  Future<void> _ensurePipelineReady() {
+    if (_disposed) return Future<void>.value();
+    return _prepareFuture ??= _doEnsurePipelineReady().whenComplete(() {
+      _prepareFuture = null;
+    });
+  }
+
+  Future<void> _doEnsurePipelineReady() async {
+    await ensureQuranRepositoryLoaded(uiRepository);
+    if (_disposed) return;
+
+    if (_repo == null) {
+      final meta = rq_legacy.QuranMetadataService();
+      await meta.loadData();
+      if (_disposed) return;
+      _repo = rq_legacy.QuranRepository(meta);
+    }
+
+    if (!_isolateStarted) {
+      await _isolate.start();
+      if (_disposed) {
+        _isolate.stop();
+        return;
+      }
+      _isolateStarted = true;
+      _wordSub = _isolate.wordStream.listen(_onIsolateWordMatched);
+    }
+
+    _applyConfigToPipeline();
+  }
+
+  void _applyConfigToPipeline() {
+    _tokenProcessor.config = _trackerConfig;
+    if (_isolateStarted) {
+      _isolate.updateConfig(_trackerConfig);
+      _isolate.setTajweedMode(_effectiveLegacyTajweed);
+    }
+  }
+
   @override
   Future<void> prepareTracker({
     int? surah,
@@ -115,43 +196,36 @@ class LegacyRecitationEngine extends RecitationEngine {
     required bool isTajweed,
   }) async {
     if (_disposed) return;
-    _config = config;
+    // Keep fallback's own reference TrackerConfig isolated; only sync
+    // Tajweed rule toggles and mode state from the shared engine contract.
+    _tajweedConfig = config.tajweed;
     _isTajweed = isTajweed;
-    await ensureQuranRepositoryLoaded(uiRepository);
-    if (_disposed) return;
-    if (_ctrl == null) {
-      final meta = rq_legacy.QuranMetadataService();
-      await meta.loadData();
-      if (_disposed) return;
-      if (_ctrl == null) {
-        final repo = rq_legacy.QuranRepository(meta);
-        _repo = repo;
 
-        final ctrl = rq_legacy.HighlightingController(
-          repository: repo,
-          engine: _sherpa,
-          isTajweed: _effectiveLegacyTajweed,
-          config: _toLegacyConfig(config),
-        );
-        _ctrl = ctrl;
-        _ctrlListener = _emitDiffs;
-        _ayahListener = _emitAyahChange;
-        ctrl.addListener(_ctrlListener!);
-        ctrl.activeAyah.addListener(_ayahListener!);
-      } else {
-        _ctrl!.updateConfig(_toLegacyConfig(config));
-        _ctrl!.setTajweedMode(_effectiveLegacyTajweed);
-      }
+    final bool wasStarted = _isolateStarted;
+    final int enterEpoch = _targetEpoch;
+    await _ensurePipelineReady();
+    if (_disposed || _targetEpoch != enterEpoch) return;
+    if (wasStarted) {
+      _applyConfigToPipeline();
+    }
 
-      if (surah != null && surah > 0) {
-        await setTargetSurah(surah);
-        if (ayah != null && ayah > 0) {
-          setTargetAyah(surah, ayah);
-        }
-      }
-    } else {
-      _ctrl!.updateConfig(_toLegacyConfig(config));
-      _ctrl!.setTajweedMode(_effectiveLegacyTajweed);
+    final int effectiveSurah =
+        (surah != null && surah >= 1 && surah <= 114)
+            ? surah
+            : (_targetSurah >= 1 && _targetSurah <= 114 ? _targetSurah : 1);
+    final int effectiveAyah = (ayah != null && ayah > 0) ? ayah : _targetAyah;
+
+    final bool needTargetApply = _targetSurah != effectiveSurah ||
+        _surahWords.isEmpty ||
+        (ayah != null && ayah > 0 && _targetAyah != ayah);
+
+    _trackingActive = true;
+    if (needTargetApply) {
+      await _applyTargetCoordinate(
+        surah: effectiveSurah,
+        ayah: effectiveAyah,
+        seq: ++_targetEpoch,
+      );
     }
   }
 
@@ -166,31 +240,35 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   @override
-  void resetBuffer() => _sherpa.resetBuffer();
+  void resetBuffer() {
+    if (_disposed) return;
+    _sherpa.resetBuffer();
+    _tokenProcessor.reset();
+    _lastProcessedText = '';
+    _expectingNewSegment = true;
+  }
 
+  /// Note: [rq_legacy.SherpaEngine.flushThenReset] on IO increments
+  /// `currentStreamEpoch` without incrementing `isolateStreamEpoch` because
+  /// `SherpaFlushCommand` is a no-op in the Sherpa isolate. Delegating to
+  /// [resetBuffer] keeps both epochs synchronized.
   @override
-  void flushThenReset() => _sherpa.flushThenReset();
+  void flushThenReset() => resetBuffer();
 
   @override
   void setTarget({required int surah, int? ayah}) {
-    if (surah < 1 || surah > 114) return;
-    final ctrl = _ctrl;
-    if (ctrl == null) return;
-    if (ctrl.targetSurah != surah) {
-      unawaited(
-        setTargetSurah(
-          surah,
-          preserveOtherSurahStates: true,
-          clearTargetSurah: false,
-        ).then((_) {
-          if (!_disposed && ayah != null && ayah > 0) {
-            setTargetAyah(surah, ayah);
-          }
-        }),
-      );
-    } else if (ayah != null && ayah > 0) {
-      setTargetAyah(surah, ayah);
+    if (_disposed || surah < 1 || surah > 114) return;
+    final int nextAyah = (ayah != null && ayah > 0) ? ayah : 1;
+    final int seq = ++_targetEpoch;
+    _trackingActive = true;
+
+    if (_isolateStarted && _repo != null && _targetSurah == surah && _surahWords.isNotEmpty) {
+      _jumpWithinLoadedSurah(surah, nextAyah);
+      return;
     }
+
+    _surahWords = const [];
+    unawaited(_applyTargetCoordinate(surah: surah, ayah: nextAyah, seq: seq));
   }
 
   @override
@@ -199,91 +277,128 @@ class LegacyRecitationEngine extends RecitationEngine {
     bool preserveOtherSurahStates = false,
     bool clearTargetSurah = true,
   }) async {
-    final ctrl = _ctrl;
-    if (ctrl == null) return;
-    if (ctrl.targetSurah == surah &&
+    if (_disposed || surah < 1 || surah > 114) return;
+    if (_targetSurah == surah &&
+        _surahWords.isNotEmpty &&
+        _isolateStarted &&
         preserveOtherSurahStates &&
         !clearTargetSurah) {
+      _trackingActive = true;
       return;
     }
-    if (!preserveOtherSurahStates) {
-      _lastWordStatus.clear();
-    } else if (clearTargetSurah) {
-      _lastWordStatus.removeWhere(
-        (k, _) => QuranCoordinate.unpackWordKey(k).$1 == surah,
-      );
-    }
-    _suppressReanchorEvents = true;
-    try {
-      await ctrl.setTargetSurah(
-        surah,
-        preserveOtherSurahStates: preserveOtherSurahStates,
-        clearTargetSurah: clearTargetSurah,
-      );
-      _lastEmittedAyah = ctrl.activeAyah.value;
-    } finally {
-      _suppressReanchorEvents = false;
-    }
+    _trackingActive = true;
+    await _applyTargetCoordinate(
+      surah: surah,
+      ayah: 1,
+      seq: ++_targetEpoch,
+    );
   }
 
   @override
   void setTargetAyah(int surah, int ayah) {
-    final ctrl = _ctrl;
-    _lastEmittedAyah = ayah;
-    if (ctrl == null) return;
-    _suppressReanchorEvents = true;
-    try {
-      ctrl.setManualAyah(surah, ayah);
-      _lastEmittedAyah = ctrl.activeAyah.value ?? ayah;
-    } finally {
-      _suppressReanchorEvents = false;
-    }
+    if (_disposed || surah < 1 || surah > 114 || ayah <= 0) return;
+    setTarget(surah: surah, ayah: ayah);
   }
 
   @override
   void resumeTracking(int surah, int ayah) {
-    final ctrl = _ctrl;
-    _lastEmittedAyah = ayah;
-    _lastWordStatus.removeWhere((k, _) {
-      final (s, a, _) = QuranCoordinate.unpackWordKey(k);
-      return s > surah || (s == surah && a >= ayah);
-    });
-    if (ctrl == null) return;
-    _suppressReanchorEvents = true;
-    try {
-      if (ctrl.targetSurah == surah && ctrl.activeAyah.value != ayah) {
-        ctrl.setManualAyah(surah, ayah);
-      }
-      ctrl.resumeTracking();
-      _lastEmittedAyah = ctrl.activeAyah.value ?? ayah;
-    } finally {
-      _suppressReanchorEvents = false;
+    if (_disposed || surah < 1 || surah > 114) return;
+    setTarget(surah: surah, ayah: ayah > 0 ? ayah : 1);
+  }
+
+  Future<void> _applyTargetCoordinate({
+    required int surah,
+    required int ayah,
+    required int seq,
+  }) async {
+    await _ensurePipelineReady();
+    if (_disposed || seq != _targetEpoch) return;
+
+    final repo = _repo;
+    if (repo == null || !_isolateStarted) return;
+
+    if (_targetSurah == surah && _surahWords.isNotEmpty) {
+      _jumpWithinLoadedSurah(surah, ayah);
+      return;
     }
+
+    _surahWords = const [];
+    await repo.loadSurahAsync(surah);
+    if (_disposed || seq != _targetEpoch) return;
+
+    final words = repo.getSurahWords(surah);
+    if (words.isEmpty) return;
+
+    final List<String> phonemeWords =
+        words.map((w) => w.phoneme.replaceAll(' ', '')).toList(growable: false);
+    final List<List<rq_legacy.WordTajweedRule>> wordRules =
+        words.map((w) => w.rules).toList(growable: false);
+    final List<int> boundaries = calculateBoundaries(phonemeWords);
+    final String fullPhonemes = phonemeWords.join('');
+    final int clampedAyah = ayah > 0 ? ayah : 1;
+    final int startGlobalWord =
+        clampedAyah > 1 ? repo.getAyahStartGlobalIndex(surah, clampedAyah) : 0;
+
+    _targetSurah = surah;
+    _targetAyah = clampedAyah;
+    _currentAyahHint = clampedAyah;
+    _surahWords = words;
+
+    resetBuffer();
+    _isolate.setSurahReference(
+      fullPhonemes,
+      boundaries,
+      isTajweed: _effectiveLegacyTajweed,
+      forceClear: true,
+      startGlobalWord: startGlobalWord,
+      surahNumber: surah,
+      wordRules: wordRules,
+    );
+  }
+
+  void _jumpWithinLoadedSurah(int surah, int ayah) {
+    final repo = _repo;
+    if (repo == null || !_isolateStarted) return;
+    final int clampedAyah = ayah > 0 ? ayah : 1;
+    final int startGlobalWord =
+        clampedAyah > 1 ? repo.getAyahStartGlobalIndex(surah, clampedAyah) : 0;
+    _targetAyah = clampedAyah;
+    _currentAyahHint = clampedAyah;
+    resetBuffer();
+    _isolate.jumpToWord(startGlobalWord);
   }
 
   @override
-  void finalize() => _ctrl?.finalize();
-
-  bool get _effectiveLegacyTajweed =>
-      _isTajweed && hasAnySupportedFallbackCheck(_config.tajweed);
+  void finalize() {
+    if (_disposed) return;
+    _trackingActive = false;
+    resetBuffer();
+  }
 
   @override
   void updateConfig(TrackerConfig config) {
-    _config = config;
-    _ctrl?.updateConfig(_toLegacyConfig(config));
-    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
+    // Primary TrackerConfig updates (strictness/speed) must not override the
+    // fallback engine's own recite_quran calibration.
+    _tajweedConfig = config.tajweed;
+    _applyConfigToPipeline();
+  }
+
+  /// Updates the fallback engine's own `recite_quran` [TrackerConfig] directly.
+  void updateFallbackConfig(rq_legacy.TrackerConfig config) {
+    _trackerConfig = config;
+    _applyConfigToPipeline();
   }
 
   @override
   void updateTajweedConfig(TajweedConfig config) {
-    _config = _config.copyWith(tajweed: config);
-    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
+    _tajweedConfig = config;
+    _applyConfigToPipeline();
   }
 
   @override
   void setTajweedMode(bool active) {
     _isTajweed = active;
-    _ctrl?.setTajweedMode(_effectiveLegacyTajweed);
+    _applyConfigToPipeline();
   }
 
   rq_legacy.VoiceSearchController _ensureSearch() {
@@ -309,7 +424,13 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   @override
-  Future<void> startSearch() => _ensureSearch().startSearch();
+  Future<void> startSearch() async {
+    if (_repo == null) {
+      await _ensurePipelineReady();
+      if (_disposed) return;
+    }
+    await _ensureSearch().startSearch();
+  }
 
   @override
   Future<({int surah, int ayah})?> processRealtimeSearch(String text) async {
@@ -329,94 +450,104 @@ class LegacyRecitationEngine extends RecitationEngine {
     _search?.clear();
   }
 
-  void _emitAyahChange() {
-    if (_suppressReanchorEvents) return;
-    final ctrl = _ctrl;
-    if (ctrl == null || _reanchorCtrl.isClosed) return;
-    final s = ctrl.targetSurah;
-    final a = ctrl.activeAyah.value;
-    if (s == 0 || a == null || a <= 0 || a == _lastEmittedAyah) return;
-    _lastEmittedAyah = a;
-    _reanchorCtrl.add(AutoReanchorEvent(
-      previousWordIndex: 0,
-      newWordIndex: 0,
-      surah: s,
-      ayah: a,
-      wordInAyah: 0,
-      editDistance: 0,
-      probeOffset: 0,
+  void _onSherpaTranscription(rq_legacy.TranscriptionResult res) {
+    if (_disposed) return;
+    if (res.streamEpoch != _sherpa.currentStreamEpoch) return;
+
+    if (!_transcriptCtrl.isClosed) {
+      _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
+    }
+
+    if (!_trackingActive ||
+        !_isolateStarted ||
+        _targetSurah == 0 ||
+        _surahWords.isEmpty) {
+      return;
+    }
+
+    final stream = _tokenProcessor.process(res);
+    if (stream.tokens.length > 8000) {
+      resetBuffer();
+      return;
+    }
+
+    final String asrText = stream.text;
+    if (stream.isEmpty) {
+      _lastProcessedText = '';
+      return;
+    }
+
+    final bool isNewSegment = _expectingNewSegment;
+    _expectingNewSegment = false;
+    if (!isNewSegment && asrText == _lastProcessedText) return;
+    _lastProcessedText = asrText;
+
+    _isolate.syncStream(
+      asrText,
+      stream.charDurations,
+      isNewSegment,
+      _currentAyahHint,
+    );
+  }
+
+  void _onIsolateWordMatched(rq_legacy.WordMatchedEvent e) {
+    if (_disposed || !_trackingActive || _wordCtrl.isClosed) return;
+    if (e.isNeutral) return;
+    if (e.wordId < 0 || e.wordId >= _surahWords.length) return;
+
+    final word = _surahWords[e.wordId];
+    if (word.surah != _targetSurah) return;
+    _currentAyahHint = word.ayah;
+
+    final WordEvaluationVerdict verdict;
+    List<ReciterError>? errs;
+    if (e.isRed) {
+      verdict = WordEvaluationVerdict.skipped;
+    } else if (_effectiveLegacyTajweed &&
+        e.cleanAsr.isNotEmpty &&
+        e.tajweedErrors != null &&
+        e.tajweedErrors!.isNotEmpty) {
+      final mapped = e.tajweedErrors!
+          .map(
+            (m) => _mapError(
+              rq_legacy.ReciterError.fromMap(Map<String, dynamic>.from(m)),
+            ),
+          )
+          .toList(growable: false);
+      final classified = classifyYellowWordErrors(
+        mapped,
+        isTajweed: _isTajweed,
+        tajweedConfig: _tajweedConfig,
+      );
+      verdict = classified.verdict;
+      errs = classified.errors;
+    } else {
+      verdict = WordEvaluationVerdict.correct;
+    }
+
+    _wordCtrl.add(WordMatchedEvent(
+      wordId: word.wordInAyah,
+      surah: word.surah,
+      ayah: word.ayah,
+      wordInAyah: word.wordInAyah,
+      verdict: verdict,
+      score: e.score,
+      cleanAsr: e.cleanAsr,
+      tajweedErrors: errs,
     ));
   }
 
-  void _emitDiffs() {
-    final ctrl = _ctrl;
-    if (ctrl == null || _wordCtrl.isClosed) return;
-    final s = ctrl.targetSurah;
-    final curAyah = ctrl.activeAyah.value;
-    if (s == 0 || curAyah == null || curAyah <= 0) return;
-
-    final int prev = _lastEmittedAyah ?? curAyah;
-    final int startAyah = (prev <= curAyah && (curAyah - prev) <= 20)
-        ? math.min(prev, math.max(1, curAyah - 1))
-        : math.max(1, curAyah - 1);
-    for (int a = startAyah; a <= curAyah; a++) {
-      _emitAyahDiffs(ctrl, s, a);
+  /// Calculates cumulative character offsets for each phoneme word.
+  @visibleForTesting
+  static List<int> calculateBoundaries(List<String> words) {
+    final List<int> bounds = [];
+    int cursor = 0;
+    for (final w in words) {
+      bounds.add(cursor);
+      cursor += w.replaceAll(' ', '').length;
     }
-    if (prev > curAyah) {
-      _emitAyahDiffs(ctrl, s, prev);
-    }
-  }
-
-  void _emitAyahDiffs(
-    rq_legacy.HighlightingController ctrl,
-    int surah,
-    int ayah,
-  ) {
-    final count =
-        uiRepository.isLoaded ? uiRepository.getAyahWordCount(surah, ayah) : 0;
-    for (int w0 = 0; w0 < count; w0++) {
-      final int status;
-      final WordEvaluationVerdict verdict;
-      List<ReciterError>? errs;
-      if (ctrl.isWordRed(ayah, w0, surah: surah)) {
-        status = 3;
-        verdict = WordEvaluationVerdict.skipped;
-      } else if (ctrl.isWordYellow(ayah, w0, surah: surah)) {
-        final mapped = ctrl
-                .getWordErrors(ayah, w0, surah: surah)
-                ?.map(_mapError)
-                .toList() ??
-            const <ReciterError>[];
-        final classified = classifyYellowWordErrors(
-          mapped,
-          isTajweed: _isTajweed,
-          tajweedConfig: _config.tajweed,
-        );
-        verdict = classified.verdict;
-        errs = classified.errors;
-        status = verdict == WordEvaluationVerdict.tajweedWarning ? 2 : 1;
-      } else if (ctrl.isWordGreen(ayah, w0, surah: surah)) {
-        status = 1;
-        verdict = WordEvaluationVerdict.correct;
-      } else {
-        continue;
-      }
-
-      final key = QuranCoordinate.packWordKey(surah, ayah, w0);
-      if (_lastWordStatus[key] == status) continue;
-      _lastWordStatus[key] = status;
-
-      _wordCtrl.add(WordMatchedEvent(
-        wordId: w0,
-        surah: surah,
-        ayah: ayah,
-        wordInAyah: w0,
-        verdict: verdict,
-        score: 1.0,
-        cleanAsr: '',
-        tajweedErrors: errs,
-      ));
-    }
+    bounds.add(cursor);
+    return bounds;
   }
 
   /// Whether [config] enables any rule that the offline `recite_quran`
@@ -501,21 +632,12 @@ class LegacyRecitationEngine extends RecitationEngine {
     return (verdict: WordEvaluationVerdict.tajweedWarning, errors: filtered);
   }
 
-  rq_legacy.TrackerConfig _toLegacyConfig(TrackerConfig c) =>
-      rq_legacy.TrackerConfig(
-        recitationSpeed: switch (c.recitationSpeed) {
-          RecitationSpeed.fast => rq_legacy.RecitationSpeed.fast,
-          RecitationSpeed.slow => rq_legacy.RecitationSpeed.slow,
-          RecitationSpeed.normal => rq_legacy.RecitationSpeed.normal,
-        },
-        matchingStrictness: switch (c.matchingStrictness) {
-          MatchingStrictness.easy => rq_legacy.MatchingStrictness.easy,
-          MatchingStrictness.hard => rq_legacy.MatchingStrictness.hard,
-          MatchingStrictness.normal => rq_legacy.MatchingStrictness.normal,
-        },
-        enableAutoReanchor: c.enableAutoReanchor,
-        reanchorStallThreshold: c.reanchorStallThreshold,
-      );
+  static RecitationSpeed _toPrimarySpeed(rq_legacy.RecitationSpeed speed) =>
+      switch (speed) {
+        rq_legacy.RecitationSpeed.fast => RecitationSpeed.fast,
+        rq_legacy.RecitationSpeed.slow => RecitationSpeed.slow,
+        rq_legacy.RecitationSpeed.normal => RecitationSpeed.normal,
+      };
 
   /// Maps a concrete `recite_quran` rule subclass to its canonical
   /// `quran_tarteel` rule ID and `ghunnaExpected` count via runtime type checks
@@ -554,8 +676,10 @@ class LegacyRecitationEngine extends RecitationEngine {
     };
     final dur = switch (e.durationStatus) {
       rq_legacy.TajweedDurationStatus.valid => TajweedDurationStatus.valid,
-      rq_legacy.TajweedDurationStatus.underheld => TajweedDurationStatus.underheld,
-      rq_legacy.TajweedDurationStatus.overheld => TajweedDurationStatus.overheld,
+      rq_legacy.TajweedDurationStatus.underheld =>
+        TajweedDurationStatus.underheld,
+      rq_legacy.TajweedDurationStatus.overheld =>
+        TajweedDurationStatus.overheld,
       null => null,
     };
     TajweedRule? mappedRule;
@@ -565,7 +689,7 @@ class LegacyRecitationEngine extends RecitationEngine {
       mappedRule = TajweedRuleFactory.instantiateFromId(
         ruleId,
         legacyRule.goldenLen,
-        _config.recitationSpeed,
+        _toPrimarySpeed(_trackerConfig.recitationSpeed),
         ghunnaExpected,
       );
     }
@@ -607,6 +731,8 @@ class LegacyRecitationEngine extends RecitationEngine {
     _disposed = true;
     unawaited(_sherpaSub?.cancel());
     _sherpaSub = null;
+    unawaited(_wordSub?.cancel());
+    _wordSub = null;
     unawaited(_searchSub?.cancel());
     _searchSub = null;
     if (_search != null && _searchLoadListener != null) {
@@ -614,17 +740,15 @@ class LegacyRecitationEngine extends RecitationEngine {
     }
     _search?.clear();
     _search = null;
-    if (_ctrl != null) {
-      if (_ctrlListener != null) _ctrl!.removeListener(_ctrlListener!);
-      if (_ayahListener != null) _ctrl!.activeAyah.removeListener(_ayahListener!);
-      _ctrl!.dispose();
-      _ctrl = null;
+    if (_isolateStarted) {
+      _isolateStarted = false;
+      _isolate.stop();
     }
+    _surahWords = const [];
     _repo = null;
     _sherpa.destroy();
     unawaited(_transcriptCtrl.close());
     unawaited(_wordCtrl.close());
-    unawaited(_reanchorCtrl.close());
     unawaited(_searchLoadingCtrl.close());
     unawaited(_searchResultCtrl.close());
     unawaited(_errorCtrl.close());

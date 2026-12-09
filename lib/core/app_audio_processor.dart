@@ -85,9 +85,20 @@ class AppAudioProcessor {
       _recorder = recorder;
       _carryByte = null;
 
-      final recordStream = await recorder.startStream(
-        inMaglisSession ? _maglisRecordConfig : _soloRecordConfig,
-      );
+      final Stream<Uint8List> recordStream;
+      try {
+        recordStream = await recorder.startStream(
+          inMaglisSession ? _maglisRecordConfig : _soloRecordConfig,
+        );
+      } catch (_) {
+        try {
+          await recorder.dispose();
+        } catch (_) {}
+        if (identical(_recorder, recorder)) {
+          _recorder = null;
+        }
+        rethrow;
+      }
 
       _subscription = recordStream.listen(
         (Uint8List rawData) {

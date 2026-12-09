@@ -585,9 +585,10 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // ── Tracker Configuration ──────────────────────────────────────────────────
-  // Easy matching is the default for both Tajweed and Dictation modes
-  // (normal strictness is reserved for professional slow reciting).
+  // ── Primary Engine Tracker Configuration ───────────────────────────────────
+  // Primary (`quran_tarteel`) keeps easy matching by default (with normal speed
+  // in Tajweed and fast speed in Dictation). The offline fallback engine
+  // (`LegacyRecitationEngine`) owns its own isolated `recite_quran` config.
   TrackerConfig get trackerConfig => TrackerConfig.easy(
         speed: currentMode == AppMode.tajweed
             ? RecitationSpeed.normal
