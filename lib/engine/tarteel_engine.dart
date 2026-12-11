@@ -27,8 +27,6 @@ class TarteelRecitationEngine extends RecitationEngine {
   StreamSubscription<AutoReanchorEvent>? _reanchorProgressSub;
   final List<StreamSubscription<QuranTarteelLog>> _logSubs = [];
 
-  int _lockedSurah = 0;
-  int _lockedAyah = 0;
   int _takeSurah = 0;
   int _takeMinAyah = 0;
   int _takeMaxAyah = 0;
@@ -68,19 +66,13 @@ class TarteelRecitationEngine extends RecitationEngine {
     ]);
     _scorerProgressSub = _scorer.onWordEvaluated.listen((e) {
       if (e.surah > 0 && e.ayah > 0) {
-        _lockedSurah = e.surah;
-        _lockedAyah = e.ayah;
         _recordTakeAyah(e.surah, e.ayah);
       }
-      _pageAnchor.noteScorerProgress();
     });
     _reanchorProgressSub = _scorer.onAutoReanchored.listen((e) {
       if (e.surah > 0 && e.ayah > 0) {
-        _lockedSurah = e.surah;
-        _lockedAyah = e.ayah;
         _recordTakeAyah(e.surah, e.ayah);
       }
-      _pageAnchor.noteScorerProgress();
     });
     _transcriptSub = _sdk.transcriptionStream.listen(
       _handleTranscription,
@@ -107,17 +99,6 @@ class TarteelRecitationEngine extends RecitationEngine {
 
     if (_scorer.isInitialized) {
       _scorer.feedTranscript(res);
-      if (_pageAnchor.activeScope != null) {
-        unawaited(
-          _applyResolvedAnchor(
-            _pageAnchor.evaluateStallRecovery(
-              res,
-              currentSurah: _lockedSurah,
-              currentAyah: _lockedAyah,
-            ),
-          ),
-        );
-      }
     }
   }
 
@@ -132,9 +113,6 @@ class TarteelRecitationEngine extends RecitationEngine {
   void _applyAnchorResolution(PageAnchorResolution resolution) {
     if (_disposed || !repository.isLoaded || !_scorer.isInitialized) return;
     final target = resolution.target;
-    _lockedSurah = target.surah;
-    _lockedAyah = target.ayah;
-    _pageAnchor.noteScorerProgress();
 
     // Notify synchronously first so UI can sync controller state & clear forward
     // highlights before scorer emits WordMatchedEvents.
@@ -143,7 +121,6 @@ class TarteelRecitationEngine extends RecitationEngine {
         surah: target.surah,
         ayah: target.ayah,
         wordInAyah: target.wordInAyah,
-        isStallRecovery: resolution.isStallRecovery,
       ));
     }
 
@@ -226,12 +203,6 @@ class TarteelRecitationEngine extends RecitationEngine {
     if (_scorer.isInitialized) {
       _scorer.resetBuffer();
     }
-  }
-
-  @override
-  void updateActivePageScope(PageAnchorScope? scope) {
-    if (_disposed || _pageAnchor.isArmed) return;
-    _pageAnchor.setLockedScope(scope);
   }
 
   @override
@@ -398,9 +369,6 @@ class TarteelRecitationEngine extends RecitationEngine {
       _scorer.setTajweedMode(isTajweed);
       if (surah != null && surah >= 1 && surah <= 114) {
         final int? validAyah = _sanitizeTargetAyah(surah, ayah);
-        _lockedSurah = surah;
-        _lockedAyah = validAyah ?? 0;
-        _pageAnchor.noteScorerProgress();
         _scorer.setTarget(surah: surah, ayah: validAyah);
       }
     }
@@ -438,9 +406,6 @@ class TarteelRecitationEngine extends RecitationEngine {
     cancelPageAnchor();
     _resetTakeAyahRange();
     final int? validAyah = _sanitizeTargetAyah(surah, ayah);
-    _lockedSurah = surah;
-    _lockedAyah = validAyah ?? 0;
-    _pageAnchor.noteScorerProgress();
     if (repository.isLoaded && _scorer.isInitialized) {
       _scorer.setTarget(surah: surah, ayah: validAyah);
     }

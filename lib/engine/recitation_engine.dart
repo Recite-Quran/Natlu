@@ -43,7 +43,6 @@ abstract class RecitationEngine {
 
   bool get isPageAnchorArmed;
   void armPageAnchor(PageAnchorScope scope);
-  void updateActivePageScope(PageAnchorScope? scope);
   void cancelPageAnchor();
 
   Future<bool> isModelCached();

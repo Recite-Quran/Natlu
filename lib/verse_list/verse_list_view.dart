@@ -108,6 +108,17 @@ class VerseListViewState extends State<VerseListView>
   void didUpdateWidget(VerseListView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isRecording && !oldWidget.isRecording) {
+      if (_isAutoScrolling) {
+        _autoScrollTicker?.stop();
+        _lastAutoScrollElapsed = null;
+        _currentAutoScrollVelocity = 0.0;
+        _isAutoScrolling = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            widget.onAutoScrollChanged?.call(false);
+          }
+        });
+      }
       AppState.instance.dismissBanner();
       final int targetAyah = widget.controller.activeAyah.value ?? 1;
       _lastAyah = targetAyah;

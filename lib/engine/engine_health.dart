@@ -136,11 +136,9 @@ class EngineHealthStore extends ChangeNotifier {
   String? _appVersion;
   bool? _primaryCachedHint;
 
-  EngineHealthStore({
-    HealthKeyValueStore? store,
-    DateTime Function()? clock,
-  })  : _store = store,
-        _clock = clock ?? DateTime.now;
+  EngineHealthStore({HealthKeyValueStore? store, DateTime Function()? clock})
+    : _store = store,
+      _clock = clock ?? DateTime.now;
 
   bool get isLoaded => _loaded;
   SdkFailureCategory? get lastFailureCategory => _category;
@@ -234,16 +232,19 @@ class EngineHealthStore extends ChangeNotifier {
     _lastNeeds = store.getString(_kNeeds);
     _consecutiveFailures = store.getInt(_kFailures) ?? 0;
     final lastMs = store.getInt(_kLastFailureMs);
-    _lastFailureAt =
-        lastMs != null ? DateTime.fromMillisecondsSinceEpoch(lastMs) : null;
+    _lastFailureAt = lastMs != null
+        ? DateTime.fromMillisecondsSinceEpoch(lastMs)
+        : null;
     final retryMs = store.getInt(_kRetryAtMs);
-    _retryAt =
-        retryMs != null ? DateTime.fromMillisecondsSinceEpoch(retryMs) : null;
+    _retryAt = retryMs != null
+        ? DateTime.fromMillisecondsSinceEpoch(retryMs)
+        : null;
     _needsModelPurge = store.getBool(_kPurgeModel) ?? false;
     _deferCount = store.getInt(_kDeferCount) ?? 0;
     final deferMs = store.getInt(_kDeferUntilMs);
-    _deferUntil =
-        deferMs != null ? DateTime.fromMillisecondsSinceEpoch(deferMs) : null;
+    _deferUntil = deferMs != null
+        ? DateTime.fromMillisecondsSinceEpoch(deferMs)
+        : null;
     _loaded = true;
     notifyListeners();
   }
@@ -252,11 +253,8 @@ class EngineHealthStore extends ChangeNotifier {
   static SdkFailureCategory classify(Object error) {
     if (error is QuranTarteelException) {
       return switch (error.code) {
-        QuranTarteelErrorCode.microphonePermissionDenied =>
-          SdkFailureCategory.nonSdkHardwareOrPermission,
         QuranTarteelErrorCode.uninitialized ||
-        QuranTarteelErrorCode.disposed =>
-          SdkFailureCategory.apiLifecycle,
+        QuranTarteelErrorCode.disposed => SdkFailureCategory.apiLifecycle,
         QuranTarteelErrorCode.missingAcousticHead ||
         QuranTarteelErrorCode.isolateStartTimeout ||
         QuranTarteelErrorCode.invalidReferenceData ||
@@ -275,14 +273,11 @@ class EngineHealthStore extends ChangeNotifier {
         TajweedErrorCode.needsConnection ||
         TajweedErrorCode.networkNotPermitted =>
           SdkFailureCategory.needsConnectivity,
-        TajweedErrorCode.downloadFailed ||
-        TajweedErrorCode.modelUnavailable =>
+        TajweedErrorCode.downloadFailed || TajweedErrorCode.modelUnavailable =>
           SdkFailureCategory.serverOrDownloadUnavailable,
-        TajweedErrorCode.invalidKey ||
-        TajweedErrorCode.serverRejected =>
+        TajweedErrorCode.invalidKey || TajweedErrorCode.serverRejected =>
           SdkFailureCategory.keyOrDeviceRejected,
-        TajweedErrorCode.sdkTooOld ||
-        TajweedErrorCode.runtimeUnsupported =>
+        TajweedErrorCode.sdkTooOld || TajweedErrorCode.runtimeUnsupported =>
           SdkFailureCategory.environmentOrVersionBlocked,
         TajweedErrorCode.checksumMismatch ||
         TajweedErrorCode.modelInvalid ||
@@ -291,16 +286,14 @@ class EngineHealthStore extends ChangeNotifier {
         TajweedErrorCode.modelIncompatible =>
           SdkFailureCategory.corruptLocalModel,
         TajweedErrorCode.storageFull ||
-        TajweedErrorCode.storageFailed =>
-          SdkFailureCategory.storageFailure,
+        TajweedErrorCode.storageFailed => SdkFailureCategory.storageFailure,
         TajweedErrorCode.engineFailed => SdkFailureCategory.runtimeCrash,
         TajweedErrorCode.invalidArgument ||
         TajweedErrorCode.clientExists ||
         TajweedErrorCode.referenceMissing ||
         TajweedErrorCode.sessionOpen ||
         TajweedErrorCode.sessionClosed ||
-        TajweedErrorCode.cancelled =>
-          SdkFailureCategory.apiLifecycle,
+        TajweedErrorCode.cancelled => SdkFailureCategory.apiLifecycle,
         _ => SdkFailureCategory.runtimeCrash,
       };
     }
@@ -337,18 +330,20 @@ class EngineHealthStore extends ChangeNotifier {
     }
 
     final now = _clock();
-    final causeErrorCode = error is TajweedError ? error.cause?.errorCode : null;
+    final causeErrorCode = error is TajweedError
+        ? error.cause?.errorCode
+        : null;
     _consecutiveFailures =
         (_category == category && _lastCauseErrorCode == causeErrorCode)
-            ? _consecutiveFailures + 1
-            : 1;
+        ? _consecutiveFailures + 1
+        : 1;
     _category = category;
     _lastFailureAt = now;
     _lastErrorCode = error is TajweedError
         ? error.code
         : (error is QuranTarteelException
-            ? error.code.name
-            : error.runtimeType.toString());
+              ? error.code.name
+              : error.runtimeType.toString());
     _lastCauseErrorCode = causeErrorCode;
     _lastNeeds = error is TajweedError ? error.cause?.needs : null;
     if (category == SdkFailureCategory.corruptLocalModel) {
@@ -357,8 +352,9 @@ class EngineHealthStore extends ChangeNotifier {
     }
 
     final causeReason = error is TajweedError ? error.cause?.reason : null;
-    final causeHttpStatus =
-        error is TajweedError ? error.cause?.httpStatus : null;
+    final causeHttpStatus = error is TajweedError
+        ? error.cause?.httpStatus
+        : null;
     final cooldown = _computeCooldown(
       category: category,
       errorCode: _lastErrorCode,
@@ -443,44 +439,44 @@ class EngineHealthStore extends ChangeNotifier {
     final step = math.max(0, failureCount - 1);
     return switch (category) {
       SdkFailureCategory.needsConnectivity => switch (step) {
-          0 => const Duration(minutes: 2),
-          1 => const Duration(minutes: 15),
-          2 => const Duration(hours: 1),
-          _ => const Duration(hours: 6),
-        },
+        0 => const Duration(minutes: 2),
+        1 => const Duration(minutes: 15),
+        2 => const Duration(hours: 1),
+        _ => const Duration(hours: 6),
+      },
       SdkFailureCategory.serverOrDownloadUnavailable => switch (step) {
-          0 => const Duration(minutes: 15),
-          1 => const Duration(hours: 1),
-          2 => const Duration(hours: 6),
-          _ => const Duration(hours: 24),
-        },
+        0 => const Duration(minutes: 15),
+        1 => const Duration(hours: 1),
+        2 => const Duration(hours: 6),
+        _ => const Duration(hours: 24),
+      },
       SdkFailureCategory.keyOrDeviceRejected => _computeRejectionCooldown(
-          errorCode: errorCode,
-          causeReason: causeReason,
-          causeHttpStatus: causeHttpStatus,
-          causeErrorCode: causeErrorCode,
-          step: step,
-        ),
-      SdkFailureCategory.environmentOrVersionBlocked =>
-        const Duration(days: 30),
+        errorCode: errorCode,
+        causeReason: causeReason,
+        causeHttpStatus: causeHttpStatus,
+        causeErrorCode: causeErrorCode,
+        step: step,
+      ),
+      SdkFailureCategory.environmentOrVersionBlocked => const Duration(
+        days: 30,
+      ),
       SdkFailureCategory.corruptLocalModel => switch (step) {
-          0 => const Duration(hours: 1),
-          1 => const Duration(hours: 24),
-          _ => const Duration(days: 7),
-        },
+        0 => const Duration(hours: 1),
+        1 => const Duration(hours: 24),
+        _ => const Duration(days: 7),
+      },
       SdkFailureCategory.storageFailure => switch (step) {
-          0 => const Duration(hours: 1),
-          _ => const Duration(hours: 6),
-        },
+        0 => const Duration(hours: 1),
+        _ => const Duration(hours: 6),
+      },
       SdkFailureCategory.runtimeCrash => switch (step) {
-          0 => const Duration(minutes: 5),
-          1 => const Duration(hours: 1),
-          2 => const Duration(hours: 6),
-          _ => const Duration(hours: 24),
-        },
+        0 => const Duration(minutes: 5),
+        1 => const Duration(hours: 1),
+        2 => const Duration(hours: 6),
+        _ => const Duration(hours: 24),
+      },
       SdkFailureCategory.nonSdkHardwareOrPermission ||
-      SdkFailureCategory.apiLifecycle =>
-        Duration.zero,
+      SdkFailureCategory.apiLifecycle => Duration.zero,
     };
   }
 
@@ -551,7 +547,9 @@ class EngineHealthStore extends ChangeNotifier {
     await store.setInt(_kFailures, _consecutiveFailures);
     if (_lastFailureAt != null) {
       await store.setInt(
-          _kLastFailureMs, _lastFailureAt!.millisecondsSinceEpoch);
+        _kLastFailureMs,
+        _lastFailureAt!.millisecondsSinceEpoch,
+      );
     }
     if (_retryAt != null) {
       await store.setInt(_kRetryAtMs, _retryAt!.millisecondsSinceEpoch);

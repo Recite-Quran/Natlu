@@ -264,9 +264,6 @@ class FallbackRecitationEngine extends RecitationEngine {
   @override
   void armPageAnchor(PageAnchorScope scope) => _active?.armPageAnchor(scope);
   @override
-  void updateActivePageScope(PageAnchorScope? scope) =>
-      _active?.updateActivePageScope(scope);
-  @override
   void cancelPageAnchor() => _active?.cancelPageAnchor();
   @override
   Future<({String decodedText, String diagnosisJson})?>

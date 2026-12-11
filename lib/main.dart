@@ -405,9 +405,6 @@ class _OrchestratorState extends State<_Orchestrator>
     _wordEvalSub = _engine.onWordEvaluated.listen(_onAsrWordEvaluated);
     _reanchorSub = _engine.onAutoReanchored.listen(_onAsrAutoReanchored);
     _pageAnchorSub = _engine.onPageAnchored.listen(_onPageAnchored);
-    AppState.instance.currentMushafPage.addListener(
-      _onPageChangedWhileRecording,
-    );
     AppState.instance.tajweedConfigNotifier.addListener(
       _onTajweedConfigChanged,
     );
@@ -758,7 +755,7 @@ class _OrchestratorState extends State<_Orchestrator>
   void _onPageAnchored(PageAnchorEvent e) {
     if (!mounted || _ctrl == null || !_isRecording) return;
     if (e.surah <= 0 || e.ayah <= 0) return;
-    final bool clearForward = _clearOnFirstPageAnchor && !e.isStallRecovery;
+    final bool clearForward = _clearOnFirstPageAnchor;
     _clearOnFirstPageAnchor = false;
     _ctrl!.applyPageAnchor(
       surah: e.surah,
@@ -786,66 +783,11 @@ class _OrchestratorState extends State<_Orchestrator>
       );
       _broadcastMaglisProgress();
     }
-    unawaited(_syncActivePageScope(page));
     _log(
       'PAGE_ANCHOR',
       'Anchored on page $page -> ${e.surah}:${e.ayah} word ${e.wordInAyah}'
           '${clearForward ? " (cleared forward)" : ""}',
     );
-  }
-
-  Future<void> _syncActivePageScope(int pageNumber) async {
-    if (!mounted ||
-        !_isRecording ||
-        !AppState.instance.isMushafMode ||
-        _engine.isUsingFallback ||
-        _engine.isPageAnchorArmed) {
-      return;
-    }
-    final scope = await _buildPageAnchorScope(pageNumber);
-    if (!mounted ||
-        !_isRecording ||
-        !AppState.instance.isMushafMode ||
-        _engine.isUsingFallback ||
-        _engine.isPageAnchorArmed ||
-        AppState.instance.currentMushafPage.value != pageNumber) {
-      return;
-    }
-    _engine.updateActivePageScope(scope);
-  }
-
-  Future<void> _onPageChangedWhileRecording() async {
-    if (!mounted ||
-        !_isRecording ||
-        !AppState.instance.isMushafMode ||
-        _engine.isUsingFallback) {
-      return;
-    }
-    final int page = AppState.instance.currentMushafPage.value;
-    final bool stayingOnTrackedAyah = !_engine.isPageAnchorArmed &&
-        _ctrl != null &&
-        _ctrl!.activeAyah.value != null &&
-        MushafProvider.instance.isAyahOnPage(
-          pageNumber: page,
-          surah: _ctrl!.targetSurah,
-          ayah: _ctrl!.activeAyah.value!,
-        );
-    final scope = await _buildPageAnchorScope(page);
-    if (!mounted ||
-        !_isRecording ||
-        !AppState.instance.isMushafMode ||
-        _engine.isUsingFallback ||
-        AppState.instance.currentMushafPage.value != page ||
-        scope == null ||
-        scope.isEmpty) {
-      return;
-    }
-    if (stayingOnTrackedAyah && !_engine.isPageAnchorArmed) {
-      _engine.updateActivePageScope(scope);
-      return;
-    }
-    _engine.resetBuffer();
-    _armPageAnchor(scope);
   }
 
   void _armPageAnchor(PageAnchorScope scope, {int? fallbackSurah}) {
@@ -890,9 +832,6 @@ class _OrchestratorState extends State<_Orchestrator>
           activeWord: 0,
         ),
       );
-    }
-    if (AppState.instance.isMushafMode && !_engine.isUsingFallback) {
-      unawaited(_syncActivePageScope(mappedPage ?? page));
     }
   }
 
@@ -951,13 +890,8 @@ class _OrchestratorState extends State<_Orchestrator>
       leadWord: 0,
       notifyCoordinator: false,
     );
-    final int? page = MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
+    MushafProvider.instance.syncPositionAndPage(nextSurah, 1);
     _engine.setTarget(surah: nextSurah, ayah: 1);
-    if (page != null &&
-        AppState.instance.isMushafMode &&
-        !_engine.isUsingFallback) {
-      unawaited(_syncActivePageScope(page));
-    }
   }
 
   static bool _isCorruptModelError(TajweedError err) =>
@@ -965,9 +899,6 @@ class _OrchestratorState extends State<_Orchestrator>
 
   @override
   void dispose() {
-    AppState.instance.currentMushafPage.removeListener(
-      _onPageChangedWhileRecording,
-    );
     AppState.instance.tajweedConfigNotifier.removeListener(
       _onTajweedConfigChanged,
     );
@@ -1046,13 +977,6 @@ class _OrchestratorState extends State<_Orchestrator>
             if (ayah != null) {
               AppState.instance.saveLastPosition(surah, ayah);
             }
-            if (_isRecording &&
-                AppState.instance.isMushafMode &&
-                !_engine.isUsingFallback) {
-              unawaited(
-                _syncActivePageScope(AppState.instance.currentMushafPage.value),
-              );
-            }
           };
       _syncMaglisBroadcastListeners();
       unawaited(ensureQuranRepositoryLoaded(_repo));
@@ -1066,16 +990,16 @@ class _OrchestratorState extends State<_Orchestrator>
               !_healthStore.isDownloadDeferred)
           ? _syncEngineWithController(surah: initialSurah)
           : Future<void>.value();
-      unawaited(
-        syncFuture.whenComplete(() async {
-          if (!mounted) return;
-          if (kDebugMode && _quranLabSample) {
+      if (kDebugMode && _quranLabSample) {
+        unawaited(
+          syncFuture.whenComplete(() async {
+            if (!mounted) return;
             await _runDebugSampleClip();
-          } else {
-            await _engine.warmUpInBackground(currentAppVersion: _appVersion);
-          }
-        }),
-      );
+          }),
+        );
+      } else {
+        unawaited(_engine.warmUpInBackground(currentAppVersion: _appVersion));
+      }
 
       if (mounted) setState(() => _isInit = false);
       MaglisLinkService.instance.isAppReady = true;
@@ -1317,9 +1241,9 @@ class _OrchestratorState extends State<_Orchestrator>
           _audio.stop().catchError((_) {});
         }
       } else {
-        // Verse audio has stopped:
+        // Verse audio has stopped: keep ASR engine state intact across playback
+        // pauses; only clear stale queued mic frames and resume Android mic.
         _audio.clearBuffer();
-        _engine.resetBuffer();
         // On Android, seamlessly re-open the mic stream so recitation works immediately!
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
           _startAudioRecordingStream();
@@ -1534,15 +1458,6 @@ class _OrchestratorState extends State<_Orchestrator>
               _isRecording = false;
             }
             return;
-          }
-          if (mounted &&
-              _isRecording &&
-              AppState.instance.isMushafMode &&
-              !_engine.isUsingFallback &&
-              !_engine.isPageAnchorArmed) {
-            unawaited(
-              _syncActivePageScope(AppState.instance.currentMushafPage.value),
-            );
           }
         }
       }

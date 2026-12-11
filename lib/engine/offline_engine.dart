@@ -127,8 +127,6 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   void armPageAnchor(PageAnchorScope scope) {}
   @override
-  void updateActivePageScope(PageAnchorScope? scope) {}
-  @override
   void cancelPageAnchor() {}
 
   @override

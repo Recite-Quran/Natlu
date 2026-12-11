@@ -85,8 +85,10 @@ class AppSdkRunner {
   Completer<TajweedModel>? _activeModelCompleter;
   Future<void> _sessionOp = Future<void>.value();
 
+  int _cancelEpoch = 0;
   int _streamEpoch = 0;
   int _minAcceptedEpoch = 0;
+  bool _openedSessionInCancelEpoch = false;
   bool _sawFinalChunk = false;
   bool _endedWithError = false;
   bool _downloadCancelled = false;
@@ -415,7 +417,7 @@ class AppSdkRunner {
       try {
         completer.complete(await action());
       } catch (e, st) {
-        if (activeEpoch == null || activeEpoch == _streamEpoch) {
+        if (activeEpoch == null || activeEpoch == _cancelEpoch) {
           _emitError(e, st);
         }
         if (!completer.isCompleted) {
@@ -431,9 +433,9 @@ class AppSdkRunner {
       code == TajweedErrorCode.sessionOpen ||
       code == TajweedErrorCode.cancelled;
 
-  Future<void> _openPushSessionLocked(int epoch) async {
+  Future<void> _openPushSessionLocked(int cancelEpoch) async {
     final model = _model;
-    if (model == null || _disposed || epoch != _streamEpoch) return;
+    if (model == null || _disposed || cancelEpoch != _cancelEpoch) return;
 
     await _chunkSub?.cancel();
     _chunkSub = null;
@@ -453,19 +455,28 @@ class AppSdkRunner {
           ),
         )
         .timeout(_sessionOpenTimeout);
-    if (_disposed || epoch != _streamEpoch) {
+    if (_disposed || cancelEpoch != _cancelEpoch) {
       try {
         await session.cancel().timeout(_closeTimeout);
       } catch (_) {}
       return;
     }
 
+    // Reopening after an unexpected session termination on the same control
+    // epoch creates a fresh model stream starting at char 0, so advance
+    // _streamEpoch for QuranScorer without cancelling queued chunks.
+    if (_openedSessionInCancelEpoch) {
+      _streamEpoch++;
+    }
+    _openedSessionInCancelEpoch = true;
+    final int sessionEpoch = _streamEpoch;
+
     _session = session;
     _chunkSub = session.chunks.listen(
       (chunk) {
-        if (_disposed || epoch != _streamEpoch) return;
+        if (_disposed || sessionEpoch != _streamEpoch) return;
         try {
-          final result = decoder.decodeChunk(chunk, streamEpoch: epoch);
+          final result = decoder.decodeChunk(chunk, streamEpoch: sessionEpoch);
           if (result.isFinal) _sawFinalChunk = true;
           if (!_transcriptController.isClosed) {
             _transcriptController.add(result);
@@ -475,7 +486,7 @@ class AppSdkRunner {
         }
       },
       onError: (Object e, StackTrace st) {
-        if (epoch == _streamEpoch) _emitError(e, st);
+        if (sessionEpoch == _streamEpoch) _emitError(e, st);
       },
     );
     _eventSub = session.events.listen(
@@ -487,7 +498,8 @@ class AppSdkRunner {
             _session = null;
             decoder.resetTake();
           }
-          if (event.reason == TajweedEndReason.error && epoch == _streamEpoch) {
+          if (event.reason == TajweedEndReason.error &&
+              sessionEpoch == _streamEpoch) {
             final rawErr = event.error;
             // If the SDK ended the active session with a transient lifecycle code
             // (cancelled/session_closed/session_open), leave _endedWithError false
@@ -507,7 +519,7 @@ class AppSdkRunner {
         }
       },
       onError: (Object e, StackTrace st) {
-        if (epoch == _streamEpoch) _emitError(e, st);
+        if (sessionEpoch == _streamEpoch) _emitError(e, st);
       },
     );
   }
@@ -572,13 +584,13 @@ class AppSdkRunner {
   void transcribe(Int16List audioChunk, {bool isFinal = false}) {
     if (_disposed || _model == null) return;
     final copy = Int16List.fromList(audioChunk);
-    final int pushEpoch = _streamEpoch;
+    final int pushEpoch = _cancelEpoch;
 
     if (copy.isNotEmpty) {
       unawaited(_enqueueOp<void>(() async {
         if (_disposed ||
             _model == null ||
-            pushEpoch != _streamEpoch ||
+            pushEpoch != _cancelEpoch ||
             _endedWithError) {
           return;
         }
@@ -591,13 +603,13 @@ class AppSdkRunner {
               } on TajweedError catch (e) {
                 if (e.code == TajweedErrorCode.sessionOpen &&
                     attempt < 2 &&
-                    pushEpoch == _streamEpoch &&
+                    pushEpoch == _cancelEpoch &&
                     !_endedWithError &&
                     !_disposed) {
                   await Future<void>.delayed(
                     Duration(milliseconds: 120 * (attempt + 1)),
                   );
-                  if (pushEpoch != _streamEpoch ||
+                  if (pushEpoch != _cancelEpoch ||
                       _endedWithError ||
                       _disposed ||
                       _session != null) {
@@ -610,7 +622,9 @@ class AppSdkRunner {
             }
           }
           final session = _session;
-          if (session == null || pushEpoch != _streamEpoch || _endedWithError) {
+          if (session == null ||
+              pushEpoch != _cancelEpoch ||
+              _endedWithError) {
             return;
           }
           try {
@@ -618,14 +632,14 @@ class AppSdkRunner {
           } on TajweedError catch (e) {
             if (e.code == TajweedErrorCode.sessionClosed &&
                 identical(_session, session) &&
-                pushEpoch == _streamEpoch &&
+                pushEpoch == _cancelEpoch &&
                 !_endedWithError &&
                 !_disposed) {
               _session = null;
               await _openPushSessionLocked(pushEpoch);
               final reopened = _session;
               if (reopened != null &&
-                  pushEpoch == _streamEpoch &&
+                  pushEpoch == _cancelEpoch &&
                   !_endedWithError &&
                   !_disposed) {
                 await reopened.pushInt16(copy).timeout(_effectivePushTimeout);
@@ -635,7 +649,7 @@ class AppSdkRunner {
             }
           }
         } on TimeoutException {
-          if (pushEpoch == _streamEpoch && !_endedWithError && !_disposed) {
+          if (pushEpoch == _cancelEpoch && !_endedWithError && !_disposed) {
             _endedWithError = true;
           }
           final stalled = _session;
@@ -653,7 +667,7 @@ class AppSdkRunner {
           // If an active-epoch session could not open or failed even after
           // reopening/retrying, promote to engineFailed so FallbackRecitationEngine
           // demotes cleanly instead of silently dropping chunks.
-          if (pushEpoch == _streamEpoch &&
+          if (pushEpoch == _cancelEpoch &&
               !_endedWithError &&
               !_disposed &&
               (e.code == TajweedErrorCode.sessionClosed ||
@@ -679,8 +693,10 @@ class AppSdkRunner {
 
   void resetBuffer() {
     if (_disposed) return;
+    _cancelEpoch++;
     _streamEpoch++;
     _minAcceptedEpoch = _streamEpoch;
+    _openedSessionInCancelEpoch = false;
     _endedWithError = false;
     _decoder?.resetTake();
     if (_model == null) return;
@@ -691,11 +707,17 @@ class AppSdkRunner {
 
   void flushThenReset() {
     if (_disposed || _model == null) return;
-    final flushEpoch = _streamEpoch;
+    final flushControlEpoch = _cancelEpoch;
+    final flushStreamEpoch = _streamEpoch;
+    _cancelEpoch++;
     _streamEpoch++;
+    _openedSessionInCancelEpoch = false;
     unawaited(_enqueueOp<void>(() async {
-      await _closeCurrentSessionLocked(flush: true, flushEpoch: flushEpoch);
-    }, activeEpoch: flushEpoch).catchError((_) {}));
+      await _closeCurrentSessionLocked(
+        flush: true,
+        flushEpoch: flushStreamEpoch,
+      );
+    }, activeEpoch: flushControlEpoch).catchError((_) {}));
     _decoder?.resetTake();
   }
 
@@ -703,6 +725,7 @@ class AppSdkRunner {
   Future<void> destroyAsync({bool closeClient = true}) async {
     if (_disposed) return;
     _disposed = true;
+    _cancelEpoch++;
     _streamEpoch++;
     _minAcceptedEpoch = _streamEpoch;
 
