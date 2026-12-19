@@ -276,7 +276,6 @@ class TarteelRecitationEngine extends RecitationEngine {
       timestamps: keptTimestamps,
       durations: keptDurations,
       neuralAcoustics: keptAcoustics,
-      headWindow: res.headWindow,
       streamEpoch: res.streamEpoch,
       audioElapsedSeconds: res.audioElapsedSeconds,
     );
