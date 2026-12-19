@@ -17,10 +17,6 @@ class AppAudioProcessor {
   static const int recordSampleRate = 16000;
   static const int numChannels = 1;
   static const int bytesPerSample = 2; // 16-bit PCM
-  static const int chunkMs =
-      320; // 320ms matches TajweedFormer c16_l64 context native chunk size (5120 samples @ 16kHz)
-  static const int recordChunkBytes =
-      (recordSampleRate * numChannels * bytesPerSample * chunkMs) ~/ 1000;
 
   static const RecordConfig _soloRecordConfig = RecordConfig(
     encoder: AudioEncoder.pcm16bits,

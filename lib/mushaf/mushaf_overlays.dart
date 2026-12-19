@@ -34,15 +34,10 @@ class MushafOverlays {
   static final Paint _tooltipBgPaint = Paint()..style = PaintingStyle.fill;
   static const Radius _tooltipRadius = Radius.circular(4);
   static const Radius _highlightCornerRadius = Radius.circular(1.5);
-  static const TextStyle _tooltipTextStyle = TextStyle(
-    color: Colors.white,
-    fontSize: 7,
-    fontWeight: FontWeight.w600,
-    fontFamily: 'sans-serif',
-  );
 
   static TextPainter? _cachedPainterAr;
   static TextPainter? _cachedPainterEn;
+  static Color? _cachedPainterInk;
 
   static final Expando<_PageWordLayoutCache> _pageWordCaches =
       Expando<_PageWordLayoutCache>();
@@ -59,11 +54,22 @@ class MushafOverlays {
     return cached;
   }
 
-  static TextPainter _getTooltipTextPainter(bool isArabic) {
+  static TextPainter _getTooltipTextPainter(bool isArabic, Color inkColor) {
+    if (_cachedPainterInk != inkColor) {
+      _cachedPainterAr = null;
+      _cachedPainterEn = null;
+      _cachedPainterInk = inkColor;
+    }
+    final style = TextStyle(
+      color: inkColor,
+      fontSize: 7,
+      fontWeight: FontWeight.w600,
+      fontFamily: 'sans-serif',
+    );
     if (isArabic) {
       if (_cachedPainterAr == null) {
         _cachedPainterAr = TextPainter(
-          text: const TextSpan(text: 'اضغط هنا', style: _tooltipTextStyle),
+          text: TextSpan(text: 'اضغط هنا', style: style),
           textAlign: TextAlign.center,
           textDirection: TextDirection.rtl,
         )..layout();
@@ -74,7 +80,7 @@ class MushafOverlays {
     } else {
       if (_cachedPainterEn == null) {
         _cachedPainterEn = TextPainter(
-          text: const TextSpan(text: 'Tap here', style: _tooltipTextStyle),
+          text: TextSpan(text: 'Tap here', style: style),
           textAlign: TextAlign.center,
           textDirection: TextDirection.ltr,
         )..layout();
@@ -103,8 +109,8 @@ class MushafOverlays {
     final double contentW = l.contentW;
 
     _headerFillPaint.color = isDark
-        ? const Color(0xFF1E252D).withValues(alpha: 0.75)
-        : const Color(0xFFF7F4EB);
+        ? colors.surfaceHigh.withValues(alpha: 0.85)
+        : colors.surfaceHigh;
 
     _headerBorderPaint.color = isDark
         ? colors.gold.withValues(alpha: 0.20)
@@ -415,8 +421,8 @@ class MushafOverlays {
 
     final ringColor = neutralRingColor ??
         (app.isDarkMode
-            ? const Color(0xFF94A3B8).withValues(alpha: 0.30)
-            : const Color(0xFF64748B).withValues(alpha: 0.35));
+            ? app.colors.textSecondary.withValues(alpha: 0.30)
+            : app.colors.muted.withValues(alpha: 0.35));
 
     for (final m in marks) {
       final bool isThisBuffering = paintActive &&
@@ -489,7 +495,10 @@ class MushafOverlays {
     final l = layout ?? page.currentLayout ?? page.readLayout();
     if (l == null) return;
 
-    final textPainter = _getTooltipTextPainter(app.isArabic);
+    final textPainter = _getTooltipTextPainter(
+      app.isArabic,
+      app.colors.onPrimary,
+    );
     final tooltipWidth = textPainter.width;
     final tooltipHeight = (textPainter.height + 2).roundToDouble();
 

@@ -1,17 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' show TajweedConfig;
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-// ══════════════════════════════════════════════════════════════════════════════
-// TAJWEED VERIFICATION RULES MODAL DIALOG
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Ultra-lightweight modal dialog for toggling Tajweed verification rules.
-///
-/// Fingerprint:
-/// - Built on [AppDialog] and [DialogTokens] for 100% theme consistency with [AudioDownloadDialog].
-/// - Single unified rule column with instant reactive state persistence.
+/// Modal dialog for toggling Tajweed verification rules.
 class TajweedRulesDialog extends StatefulWidget {
   const TajweedRulesDialog({super.key});
 
@@ -196,14 +189,13 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
       builder: (context, isUsingFallback, _) {
         final visibleRules = _visibleRulesFor(isUsingFallback);
         final allSelected = _allSelectedFor(visibleRules);
+        final checkedCount = visibleRules.where((r) => _isChecked(r.key)).length;
 
         return Directionality(
           textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
           child: AppDialog(
-            maxWidth: 360,
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-            title: isAr ? 'أحكام التجويد' : 'Tajweed Rules',
-            titleFontSize: 15.0,
+            maxWidth: 390,
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
             primaryAction: AppDialogActionItem(
               label: isAr ? 'تم' : 'Done',
               onPressed: () => _onDone(isUsingFallback),
@@ -222,144 +214,158 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const SizedBox(height: 4),
-
+                const SizedBox(height: 2),
                 // ── Toolbar: Select All Toggle ──
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _toggleAll(isUsingFallback),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          allSelected
-                              ? Icons.check_box_rounded
-                              : Icons.check_box_outline_blank_rounded,
-                          size: 20,
-                          color:
-                              allSelected ? const Color(0xFF10B981) : c.muted,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          allSelected
-                              ? (isAr ? 'إلغاء تحديد الكل' : 'Deselect All')
-                              : (isAr ? 'تحديد الكل' : 'Select All'),
-                          style: TextStyle(
-                            fontFamily: 'cairo',
-                            color: c.textSecondary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
+                Material(
+                  color: c.primary.withValues(alpha: isDark ? 0.14 : 0.08),
+                  borderRadius: BorderRadius.circular(UiRadius.md),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(UiRadius.md),
+                    onTap: () => _toggleAll(isUsingFallback),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          AnimatedContainer(
+                            duration: UiMotion.fast,
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: allSelected
+                                  ? c.primary
+                                  : Colors.transparent,
+                              border: Border.all(
+                                color: allSelected ? c.primary : c.muted,
+                                width: 1.6,
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: allSelected
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 14,
+                                    color: c.onPrimary,
+                                  )
+                                : null,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              allSelected
+                                  ? (isAr ? 'إلغاء تحديد الكل' : 'Deselect All')
+                                  : (isAr ? 'تحديد الكل' : 'Select All'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: UiType.rowTitle(
+                                allSelected ? c.primary : c.textSecondary,
+                                isAr: isAr,
+                              ).copyWith(fontSize: 13.5),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.primary.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(UiRadius.pill),
+                            ),
+                            child: Text(
+                              '${QuranTypography.toArabicDigits(checkedCount)}/${QuranTypography.toArabicDigits(visibleRules.length)}',
+                              style: UiType.number(c.primary, size: 11),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 8),
-
-                // ── Single Column Rules Container ──
+                const SizedBox(height: 10),
+                // ── Rules list ──
                 Container(
                   decoration: BoxDecoration(
                     color: isDark
-                        ? Colors.white.withValues(alpha: 0.03)
-                        : Colors.black.withValues(alpha: 0.02),
-                    borderRadius:
-                        BorderRadius.circular(DialogTokens.cardRadius),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.06),
-                      width: 1,
-                    ),
+                        ? Colors.white.withValues(alpha: 0.035)
+                        : c.surfaceHigh.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(UiRadius.lg),
                   ),
-                  child: ClipRRect(
-                    borderRadius:
-                        BorderRadius.circular(DialogTokens.cardRadius),
-                    child: Column(
-                      children: List.generate(visibleRules.length, (idx) {
-                        final rule = visibleRules[idx];
-                        final isSel = _isChecked(rule.key);
-                        final notice = isAr ? rule.noticeAr : rule.noticeEn;
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: List.generate(visibleRules.length, (idx) {
+                      final rule = visibleRules[idx];
+                      final isSel = _isChecked(rule.key);
+                      final notice = isAr ? rule.noticeAr : rule.noticeEn;
 
-                        return Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            onTap: () => _toggle(rule.key),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12.5,
-                              ),
-                              decoration: BoxDecoration(
-                                border: idx < visibleRules.length - 1
-                                    ? Border(
-                                        bottom: BorderSide(
-                                          color: isDark
-                                              ? Colors.white
-                                                  .withValues(alpha: 0.05)
-                                              : Colors.black
-                                                  .withValues(alpha: 0.04),
-                                          width: 0.6,
-                                        ),
-                                      )
-                                    : null,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    isSel
-                                        ? Icons.check_box_rounded
-                                        : Icons.check_box_outline_blank_rounded,
-                                    size: 20,
-                                    color: isSel
-                                        ? const Color(0xFF10B981)
-                                        : c.muted,
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
+                      return Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: () => _toggle(rule.key),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
+                            decoration: BoxDecoration(
+                              border: idx < visibleRules.length - 1
+                                  ? Border(
+                                      bottom: BorderSide(
+                                        color: isDark
+                                            ? Colors.white
+                                                .withValues(alpha: 0.05)
+                                            : c.border
+                                                .withValues(alpha: 0.45),
+                                        width: 0.8,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        isAr ? rule.ar : rule.en,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: UiType.rowTitle(
+                                          isSel ? c.text : c.textSecondary,
+                                          isAr: isAr,
+                                        ).copyWith(fontSize: 13.5),
+                                      ),
+                                      if (notice != null) ...[
+                                        const SizedBox(height: 2),
                                         Text(
-                                          isAr ? rule.ar : rule.en,
-                                          style: TextStyle(
-                                            fontFamily: 'cairo',
-                                            color: isSel
-                                                ? c.text
-                                                : c.textSecondary,
-                                            fontSize: 14.5,
-                                            fontWeight: isSel
-                                                ? FontWeight.w600
-                                                : FontWeight.w500,
+                                          notice,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: UiType.caption(
+                                            c.warning,
+                                            size: 11,
+                                            weight: FontWeight.w600,
                                           ),
                                         ),
-                                        if (notice != null) ...[
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            notice,
-                                            style: TextStyle(
-                                              fontFamily: 'cairo',
-                                              color: c.muted,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w400,
-                                            ),
-                                          ),
-                                        ],
                                       ],
-                                    ),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 8),
+                                _RuleCheck(isSelected: isSel, color: c.primary),
+                              ],
                             ),
                           ),
-                        );
-                      }),
-                    ),
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ],
@@ -367,6 +373,55 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Small animated toggle indicator used by rule rows.
+class _RuleCheck extends StatelessWidget {
+  final bool isSelected;
+  final Color color;
+
+  const _RuleCheck({required this.isSelected, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppState.instance.isDarkMode;
+    return AnimatedContainer(
+      duration: UiMotion.fast,
+      curve: Curves.easeOutCubic,
+      width: 26,
+      height: 26,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isSelected ? color : Colors.transparent,
+        border: Border.all(
+          color: isSelected
+              ? color
+              : AppState.instance.colors.muted.withValues(alpha: 0.5),
+          width: 1.6,
+        ),
+        boxShadow: isSelected
+            ? [
+                BoxShadow(
+                  color: color.withValues(alpha: isDark ? 0.35 : 0.22),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ]
+            : null,
+      ),
+      alignment: Alignment.center,
+      child: AnimatedScale(
+        duration: UiMotion.fast,
+        scale: isSelected ? 1 : 0,
+        curve: Curves.easeOutBack,
+        child: Icon(
+          Icons.check_rounded,
+          size: 15,
+          color: AppState.instance.colors.onPrimary,
+        ),
+      ),
     );
   }
 }

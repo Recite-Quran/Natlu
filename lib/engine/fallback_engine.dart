@@ -240,6 +240,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   bool get isInitialized => _active?.isInitialized ?? false;
   @override
   TajweedSharing? get sharing => _active?.sharing;
+  @override
+  int? get modelChunkMs => _active?.modelChunkMs;
 
   @override
   Stream<({String text, bool isFinal})> get onTranscript =>

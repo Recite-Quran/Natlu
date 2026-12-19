@@ -10,8 +10,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  quran_tarteel:
-    path: ../quran_tarteel
+  quran_tarteel: ^1.2.1
   qvp_flutter: ^0.11.0
   url_launcher: ^6.3.2
 
@@ -75,6 +74,16 @@ flutter:
           weight: 600
         - asset: assets/fonts/Cairo-Bold.ttf
           weight: 700
+    - family: almarai
+      fonts:
+        - asset: assets/fonts/Almarai-Light.ttf
+          weight: 300
+        - asset: assets/fonts/Almarai-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Almarai-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Almarai-ExtraBold.ttf
+          weight: 800
 
 flutter_launcher_icons:
   android: true

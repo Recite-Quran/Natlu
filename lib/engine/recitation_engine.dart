@@ -31,6 +31,7 @@ Future<void> ensureQuranRepositoryLoaded(QuranRepository repository) {
 abstract class RecitationEngine {
   bool get isInitialized;
   TajweedSharing? get sharing;
+  int? get modelChunkMs => null;
 
   Stream<({String text, bool isFinal})> get onTranscript;
   Stream<WordMatchedEvent> get onWordEvaluated;

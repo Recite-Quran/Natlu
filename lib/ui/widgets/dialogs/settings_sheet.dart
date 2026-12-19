@@ -3,36 +3,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../audio/quran_download_service.dart';
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 import 'dialog_service.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 1. SETTINGS TILE & DIVIDER
+// 1. SETTINGS ROW TILE
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Thin flush separator line for grouped lists.
-class SettingDivider extends StatelessWidget {
-  final ThemeColors c;
-  const SettingDivider({super.key, required this.c});
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = AppState.instance.isDarkMode;
-    return Container(
-      height: 1,
-      margin: const EdgeInsetsDirectional.only(start: 56, end: 16),
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.06)
-          : Colors.black.withValues(alpha: 0.05),
-    );
-  }
-}
-
-/// Minimalist setting row tile that handles trailing controls and sub-sliders.
+/// Minimal setting row that handles trailing controls and sub-sliders.
 class SettingTile extends StatelessWidget {
   final IconData? icon;
   final Widget? iconWidget;
   final String title;
+  final Widget? titleWidget;
   final ThemeColors c;
+  final Color? accent;
   final Widget? trailing;
   final Widget? bottom;
   final Widget? badge;
@@ -44,7 +29,9 @@ class SettingTile extends StatelessWidget {
     this.icon,
     this.iconWidget,
     required this.title,
+    this.titleWidget,
     required this.c,
+    this.accent,
     this.trailing,
     this.bottom,
     this.badge,
@@ -55,57 +42,57 @@ class SettingTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = AppState.instance.isDarkMode;
+    final app = AppState.instance;
+    final accentColor = accent ?? c.primary;
 
     final content = Padding(
-      padding: const EdgeInsetsDirectional.symmetric(horizontal: 16, vertical: 10),
+      padding: const EdgeInsetsDirectional.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981)
-                      .withValues(alpha: isDark ? 0.14 : 0.09),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0xFF10B981)
-                        .withValues(alpha: isDark ? 0.28 : 0.20),
-                    width: 1,
-                  ),
-                ),
-                child: iconWidget ??
-                    (icon != null
-                        ? Icon(icon, color: const Color(0xFF10B981), size: 20)
-                        : const SizedBox.shrink()),
+              SizedBox(
+                width: 42,
+                height: 42,
+                child: iconWidget != null
+                    ? DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(
+                            alpha: app.isDarkMode ? 0.18 : 0.11,
+                          ),
+                          borderRadius: BorderRadius.circular(UiRadius.sm),
+                        ),
+                        child: Center(child: iconWidget),
+                      )
+                    : UiIconBadge(
+                        icon: icon!,
+                        color: accentColor,
+                        size: 42,
+                        iconSize: 20,
+                      ),
               ),
               const SizedBox(width: 14),
               Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        style: TextStyle(
-                          color: c.text,
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.1,
-                        ),
-                      ),
-                      if (badge != null) ...[
-                        const SizedBox(width: 6),
-                        badge!,
-                      ],
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: titleWidget ??
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: UiType.rowTitle(
+                              c.text,
+                              isAr: app.isArabic,
+                            ),
+                          ),
+                    ),
+                    if (badge != null) ...[
+                      const SizedBox(width: 6),
+                      badge!,
                     ],
-                  ),
+                  ],
                 ),
               ),
               if (trailing != null) ...[
@@ -113,16 +100,14 @@ class SettingTile extends StatelessWidget {
                 if (trailingWidth != null)
                   SizedBox(width: trailingWidth, child: trailing!)
                 else if (trailing is AppSegmentedPillSelector)
-                  SizedBox(width: 122, child: trailing!)
-                else if (trailing is Row)
-                  SizedBox(width: 130, child: trailing!)
+                  SizedBox(width: 132, child: trailing!)
                 else
                   trailing!,
               ],
             ],
           ),
           if (bottom != null) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             bottom!,
           ],
         ],
@@ -132,18 +117,14 @@ class SettingTile extends StatelessWidget {
     if (onTap != null) {
       return Material(
         color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          child: content,
-        ),
+        child: InkWell(onTap: onTap, child: content),
       );
     }
     return content;
   }
 }
 
-/// Offline Quran Recitation & Timings download tile for settings.
+/// Offline Quran Recitation & Timings download row for settings.
 class QuranDownloadTile extends StatelessWidget {
   final ThemeColors c;
   final bool isAr;
@@ -169,23 +150,18 @@ class QuranDownloadTile extends StatelessWidget {
         final percent = (progress * 100).toInt();
 
         return SettingTile(
-          icon: Icons.cloud_download_rounded,
-          title: isAr ? 'تحميل صوت التلاوة' : 'Download Recitation Audio',
+          icon: Icons.headphones_rounded,
+          accent: c.secondary,
+          title: isAr ? 'تحميل صوت التلاوة' : 'Download recitations',
           c: c,
-          onTap: () {
-            Navigator.of(context).pop();
-            AudioDownloadDialog.show(context);
-          },
+          onTap: () => AudioDownloadDialog.show(context),
           trailing: isDownloading
               ? Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                   decoration: BoxDecoration(
                     color: c.primary.withValues(alpha: isDark ? 0.20 : 0.12),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: c.primary.withValues(alpha: isDark ? 0.40 : 0.25),
-                      width: 1,
-                    ),
+                    borderRadius: BorderRadius.circular(UiRadius.pill),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -196,27 +172,25 @@ class QuranDownloadTile extends StatelessWidget {
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           value: progress.clamp(0.0, 1.0),
-                          valueColor: AlwaysStoppedAnimation<Color>(c.primary),
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(c.primary),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        isAr ? '${QuranTypography.toArabicDigits(percent)}٪' : '$percent%',
-                        style: TextStyle(
-                          fontFamily: 'cairo',
-                          color: c.primary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+                        isAr
+                            ? '${QuranTypography.toArabicDigits(percent)}٪'
+                            : '$percent%',
+                        style: UiType.number(
+                          c.primary,
+                          size: 12,
+                          letterSpacing: 0.2,
                         ),
                       ),
                     ],
                   ),
                 )
-              : Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 15,
-                  color: c.muted,
-                ),
+              : const UiChevron(),
         );
       },
     );
@@ -224,375 +198,397 @@ class QuranDownloadTile extends StatelessWidget {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 2. SETTINGS MODAL BOTTOM SHEET
+// 2. SETTINGS PAGE & SHEET
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Settings modal bottom sheet with modern styling and responsive reactivity.
+class _SettingsEntry {
+  final Widget child;
+
+  const _SettingsEntry({required this.child});
+}
+
+class _SettingsSection {
+  final String title;
+  final List<_SettingsEntry> entries;
+
+  const _SettingsSection({required this.title, required this.entries});
+}
+
+/// Full settings tab. Also used inside [SettingsSheet] when opened as a modal.
+class SettingsPage extends StatefulWidget {
+  final double bottomPadding;
+
+  const SettingsPage({super.key, this.bottomPadding = 16});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        AppState.instance.themeNotifier,
+        AppState.instance.languageNotifier,
+        AppState.instance.mushafModeNotifier,
+      ]),
+      builder: (context, _) {
+        final app = AppState.instance;
+        final c = app.colors;
+        final isAr = app.isArabic;
+        final isDark = app.isDarkMode;
+        final sections = _buildSections(context, c, isAr, isDark, app);
+        return SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(16, 8, 16, widget.bottomPadding),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final section in sections) _buildSection(section, c),
+              const SizedBox(height: 4),
+              _buildTelegramTile(context, c, isAr, isDark),
+              const SizedBox(height: 10),
+              _buildBottomLabels(context, c, isAr),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  List<_SettingsSection> _buildSections(
+    BuildContext context,
+    ThemeColors c,
+    bool isAr,
+    bool isDark,
+    AppState app,
+  ) {
+    return [
+      _SettingsSection(
+        title: isAr ? 'المظهر واللغة' : 'Appearance & language',
+        entries: [
+          _SettingsEntry(
+            child: SettingTile(
+              icon: Icons.palette_rounded,
+              accent: c.gold,
+              title: isAr ? 'المظهر' : 'Theme',
+              c: c,
+              onTap: () {
+                DialogService.showThemeSelection(
+                  context,
+                  onThemeSelected: () {},
+                  barrierDismissible: true,
+                  allowDone: true,
+                );
+              },
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    switch (app.theme) {
+                      AppTheme.white => isAr ? 'فاتح' : 'Light',
+                      AppTheme.sepia => isAr ? 'رملي' : 'Sepia',
+                      AppTheme.black => isAr ? 'داكن' : 'Dark',
+                    },
+                    maxLines: 1,
+                    style: UiType.chip(c.textSecondary, size: 12.5),
+                  ),
+                  const SizedBox(width: 2),
+                  const UiChevron(),
+                ],
+              ),
+            ),
+          ),
+          _SettingsEntry(
+            child: SettingTile(
+              icon: Icons.language_rounded,
+              accent: c.indigo,
+              title: isAr ? 'اللغة' : 'Language',
+              c: c,
+              trailing: AppSegmentedPillSelector(
+                labels: const ['عربي', 'English'],
+                selected: isAr ? 0 : 1,
+                height: 36,
+                c: c,
+                onSelected: (i) {
+                  if ((i == 0 && !isAr) || (i == 1 && isAr)) {
+                    AppState.instance.toggleLanguage();
+                  }
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+      _SettingsSection(
+        title: isAr ? 'الصوت' : 'Audio',
+        entries: [
+          _SettingsEntry(
+            child: QuranDownloadTile(c: c, isAr: isAr, isDark: isDark),
+          ),
+        ],
+      ),
+      if (!app.isMushafMode)
+        _SettingsSection(
+          title: isAr ? 'القراءة' : 'Reading',
+          entries: [
+            _SettingsEntry(
+              child: FontSliderTile(c: c, app: app, isAr: isAr),
+            ),
+            _SettingsEntry(
+              child: AutoScrollSliderTile(c: c, app: app, isAr: isAr),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  /// Telegram contact tile in the same card shape as the setting rows.
+  ///
+  /// The label auto-fits down to [UiAutoText.minFontSize] across up to three
+  /// lines so the whole sentence always appears. On narrow phones the
+  /// "Message" pill gives way to a compact external-link icon, handing the
+  /// saved width to the title instead of squeezing it.
+  Widget _buildTelegramTile(
+    BuildContext context,
+    ThemeColors c,
+    bool isAr,
+    bool isDark,
+  ) {
+    const tgBlue = Color(0xFF229ED9);
+    final String label =
+        isAr ? 'وأمرهم شورى بينهم' : 'Their affair is mutual consultation';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bool compact = constraints.maxWidth < 380.0;
+        final Widget trailing = compact
+            ? Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tgBlue.withValues(alpha: isDark ? 0.24 : 0.12),
+                  borderRadius: BorderRadius.circular(UiRadius.xs),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.arrow_outward_rounded,
+                  size: 17,
+                  color: tgBlue,
+                ),
+              )
+            : Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF2AA7E3), Color(0xFF1E8FC7)],
+                  ),
+                  borderRadius: BorderRadius.circular(UiRadius.xs),
+                  boxShadow: [
+                    BoxShadow(
+                      color: tgBlue.withValues(alpha: isDark ? 0.40 : 0.24),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.send_rounded,
+                        size: 13, color: Colors.white),
+                    const SizedBox(width: 5),
+                    Text(
+                      isAr ? 'مراسلة' : 'Message',
+                      maxLines: 1,
+                      style: UiType.button(Colors.white, size: 11.5),
+                    ),
+                  ],
+                ),
+              );
+        return UiGroup(
+          children: [
+            SettingTile(
+              iconWidget: const Icon(Icons.telegram, color: tgBlue, size: 22),
+              accent: tgBlue,
+              title: label,
+              titleWidget: UiAutoText(
+                text: label,
+                style: UiType.rowTitle(c.text, isAr: isAr),
+                maxLines: 3,
+                minFontSize: 10,
+                textAlign: isAr ? TextAlign.right : TextAlign.left,
+              ),
+              c: c,
+              onTap: () async {
+                final uri = Uri.parse('https://t.me/AlQuranElMageed');
+                try {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                } catch (_) {}
+              },
+              trailing: trailing,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Small text label used in the bottom row (How to Use · Reset Settings).
+  Widget _bottomLabel(
+    BuildContext context,
+    ThemeColors c, {
+    required IconData icon,
+    required String text,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(UiRadius.xs),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: c.textSecondary.withValues(alpha: 0.65)),
+              const SizedBox(width: 4),
+              Text(
+                text,
+                style: TextStyle(
+                  color: c.textSecondary.withValues(alpha: 0.70),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  height: 1.1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Small text labels at the bottom: How to Use · Reset Settings.
+  Widget _buildBottomLabels(BuildContext context, ThemeColors c, bool isAr) {
+    final app = AppState.instance;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.center,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _bottomLabel(
+              context,
+              c,
+              icon: Icons.help_outline_rounded,
+              text: isAr ? 'دليل الاستخدام' : 'How to Use',
+              onTap: () {
+                Navigator.of(context).pop();
+                DialogService.showAppGuide(context);
+              },
+            ),
+            Container(
+              width: 3,
+              height: 3,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              decoration: BoxDecoration(
+                color: c.textSecondary.withValues(alpha: 0.35),
+                shape: BoxShape.circle,
+              ),
+            ),
+            _bottomLabel(
+              context,
+              c,
+              icon: Icons.refresh_rounded,
+              text: isAr ? 'إعادة ضبط الإعدادات' : 'Reset Settings',
+              onTap: () async {
+                final prefs = await SharedPreferences.getInstance();
+                final savedSurah = prefs.getInt('last_surah');
+                final savedAyah = prefs.getInt('last_ayah');
+                await prefs.clear();
+                if (savedSurah != null) {
+                  await prefs.setInt('last_surah', savedSurah);
+                }
+                if (savedAyah != null) {
+                  await prefs.setInt('last_ayah', savedAyah);
+                }
+                if (context.mounted) {
+                  await app.load();
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                    app.showSettingsResetBanner();
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSection(_SettingsSection section, ThemeColors c) {
+    final entries = section.entries;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        UiSectionTitle(section.title),
+        UiGroup(children: [for (final e in entries) e.child]),
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+}
+
+/// Settings modal bottom sheet: wraps [SettingsPage] for reading mode.
 class SettingsSheet extends StatelessWidget {
   const SettingsSheet({super.key});
 
   @override
   Widget build(BuildContext context) {
     return AppBottomSheet(
-      maxHeightFactor: 0.75,
-      extraListenable: AppState.instance.mushafModeNotifier,
+      maxHeightFactor: 0.65,
+      isFixed: false,
+      // headerBuilder (not header) so the title and close key repaint the
+      // instant the theme or language changes while the sheet is open.
       headerBuilder: (context, c, isAr, isDark) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 2, 20, 4),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: const Color(0xFF10B981)
-                .withValues(alpha: isDark ? 0.08 : 0.06),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: const Color(0xFF10B981)
-                  .withValues(alpha: isDark ? 0.22 : 0.15),
-              width: 0.8,
-            ),
-          ),
-          child: Center(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
+        padding: const EdgeInsets.fromLTRB(20, 0, 14, 8),
+        child: Row(
+          children: [
+            Expanded(
               child: Text(
-                'بفضل الله وبرحمته ربنا تقبل منا إنك أنت السميع العليم',
+                isAr ? 'الإعدادات' : 'Settings',
                 maxLines: 1,
-                softWrap: false,
-                textAlign: TextAlign.center,
-                textDirection: TextDirection.rtl,
-                style: const TextStyle(
-                  color: Color(0xFF10B981),
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  height: 1.25,
-                ),
+                overflow: TextOverflow.ellipsis,
+                style: UiType.title(c.text, isAr: isAr, size: 19),
               ),
             ),
-          ),
+            IconButton(
+              tooltip: isAr ? 'إغلاق' : 'Close',
+              style: IconButton.styleFrom(
+                backgroundColor: isDark
+                    ? Colors.white.withValues(alpha: 0.07)
+                    : c.surfaceHigh,
+                foregroundColor: c.textSecondary,
+                shape: const CircleBorder(),
+                minimumSize: const Size(40, 40),
+                padding: EdgeInsets.zero,
+              ),
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.close_rounded, size: 20),
+            ),
+          ],
         ),
       ),
-      builder: (context, c, isAr, isDark) {
-        final app = AppState.instance;
-        return SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 14),
-
-              // ── Application Preferences Card ──
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.05)
-                        : Colors.black.withValues(alpha: 0.035),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.06),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                            alpha: isDark ? 0.25 : 0.03),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    children: [
-                      // 1. Language
-                      SettingTile(
-                        icon: Icons.language_rounded,
-                        title: isAr ? 'اللغة' : 'Language',
-                        c: c,
-                        trailing: AppSegmentedPillSelector(
-                          labels: const ['عربي', 'English'],
-                          selected: isAr ? 0 : 1,
-                          c: c,
-                          onSelected: (i) {
-                            if ((i == 0 && !isAr) || (i == 1 && isAr)) {
-                              app.toggleLanguage();
-                            }
-                          },
-                        ),
-                      ),
-                      SettingDivider(c: c),
-
-                      // 2. Theme
-                      SettingTile(
-                        icon: Icons.palette_rounded,
-                        title: isAr ? 'المظهر' : 'Theme',
-                        c: c,
-                        trailing: AppSegmentedPillSelector(
-                          labels: isAr
-                              ? const ['أبيض', 'أسود']
-                              : const ['White', 'Black'],
-                          selected: app.theme.index,
-                          c: c,
-                          onSelected: (i) =>
-                              app.setTheme(AppTheme.values[i]),
-                        ),
-                      ),
-                      SettingDivider(c: c),
-
-                      // 3. Offline Audio & Timing Download
-                      QuranDownloadTile(c: c, isAr: isAr, isDark: isDark),
-
-                      // 4. Sliders in reading mode
-                      if (!app.isMushafMode) ...[
-                        SettingDivider(c: c),
-                        FontSliderTile(c: c, app: app, isAr: isAr),
-                        SettingDivider(c: c),
-                        AutoScrollSliderTile(c: c, app: app, isAr: isAr),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 12),
-
-              // ── Telegram Contact Banner ──
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.04)
-                        : Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0xFF229ED9).withValues(
-                          alpha: isDark ? 0.35 : 0.25),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                            alpha: isDark ? 0.25 : 0.04),
-                        blurRadius: 10,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () async {
-                        final uri =
-                            Uri.parse('https://t.me/AlQuranElMageed');
-                        try {
-                          await launchUrl(uri,
-                              mode: LaunchMode.externalApplication);
-                        } catch (_) {}
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
-                        child: Row(
-                          children: [
-                            Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Container(
-                                  width: 22,
-                                  height: 22,
-                                  decoration: const BoxDecoration(
-                                    color: Colors.white,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const Icon(
-                                  Icons.telegram,
-                                  color: Color(0xFF229ED9),
-                                  size: 36,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    isAr
-                                        ? 'وأمرهم شورى بينهم'
-                                        : 'Their affair is mutual consultation',
-                                    style: TextStyle(
-                                      color: c.text,
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 1.5),
-                                  Text(
-                                    '@AlQuranElMageed',
-                                    style: TextStyle(
-                                      color: c.textSecondary
-                                          .withValues(alpha: 0.8),
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF229ED9),
-                                borderRadius:
-                                    BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                isAr ? 'مراسلة' : 'Message',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 16),
-
-              // ── Bottom Action Buttons (How to Use & Reset - Single Line Guaranteed) ──
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.center,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // 1. How to Use
-                      Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            DialogService.showAppGuide(context);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.help_outline_rounded,
-                                  size: 13,
-                                  color: c.textSecondary.withValues(alpha: 0.65),
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  isAr ? 'دليل الاستخدام' : 'How to Use',
-                                  style: TextStyle(
-                                    color: c.textSecondary.withValues(alpha: 0.70),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      Container(
-                        width: 3,
-                        height: 3,
-                        margin: const EdgeInsets.symmetric(horizontal: 4),
-                        decoration: BoxDecoration(
-                          color: c.textSecondary.withValues(alpha: 0.35),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-
-                      // 2. Reset to Default Settings
-                      Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () async {
-                            final prefs =
-                                await SharedPreferences.getInstance();
-                            final savedSurah = prefs.getInt('last_surah');
-                            final savedAyah = prefs.getInt('last_ayah');
-                            await prefs.clear();
-                            if (savedSurah != null) {
-                              await prefs.setInt('last_surah', savedSurah);
-                            }
-                            if (savedAyah != null) {
-                              await prefs.setInt('last_ayah', savedAyah);
-                            }
-                            if (context.mounted) {
-                              await app.load();
-                              if (context.mounted) {
-                                Navigator.of(context).pop();
-                                app.showSettingsResetBanner();
-                              }
-                            }
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.refresh_rounded,
-                                  size: 13,
-                                  color:
-                                      c.textSecondary.withValues(alpha: 0.65),
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  isAr
-                                      ? 'إعادة ضبط الإعدادات'
-                                      : 'Reset Settings',
-                                  style: TextStyle(
-                                    color: c.textSecondary
-                                        .withValues(alpha: 0.70),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        );
-      },
+      child: const SettingsPage(),
     );
   }
 }
@@ -634,20 +630,30 @@ class _FontSliderTileState extends State<FontSliderTile> {
     final isDark = app.isDarkMode;
 
     return SettingTile(
-      iconWidget: const Center(
-        child: Text(
-          'Aa',
-          style: TextStyle(
-            color: Color(0xFF10B981),
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.5,
-          ),
+      iconWidget: Text(
+        'Aa',
+        style: TextStyle(
+          fontFamily: UiFont.display,
+          color: c.primary,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.5,
         ),
       ),
-      title: isAr ? 'حجم الخط' : 'Font Size',
+      title: isAr ? 'حجم الخط' : 'Font size',
       c: c,
-      trailing: Row(
+      trailing: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: c.primary.withValues(alpha: isDark ? 0.18 : 0.10),
+          borderRadius: BorderRadius.circular(UiRadius.xs),
+        ),
+        child: Text(
+          _localSize.toStringAsFixed(0),
+          style: UiType.number(c.primary, size: 12, letterSpacing: 0),
+        ),
+      ),
+      bottom: Row(
         children: [
           Text(
             'أ',
@@ -660,19 +666,14 @@ class _FontSliderTileState extends State<FontSliderTile> {
           Expanded(
             child: SliderTheme(
               data: SliderThemeData(
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 7,
-                ),
-                overlayShape: const RoundSliderOverlayShape(
-                  overlayRadius: 14,
-                ),
-                trackHeight: 4,
-                activeTrackColor: const Color(0xFF10B981),
-                inactiveTrackColor: isDark
-                    ? Colors.white.withValues(alpha: 0.12)
-                    : Colors.black.withValues(alpha: 0.08),
-                thumbColor: const Color(0xFF10B981),
-                overlayColor: const Color(0xFF10B981).withValues(alpha: 0.15),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                trackHeight: 3.5,
+                activeTrackColor: c.primary,
+                inactiveTrackColor:
+                    isDark ? Colors.white.withValues(alpha: 0.12) : c.border,
+                thumbColor: c.primary,
+                overlayColor: c.primary.withValues(alpha: 0.15),
               ),
               child: Slider(
                 value: _localSize,
@@ -693,7 +694,7 @@ class _FontSliderTileState extends State<FontSliderTile> {
             style: TextStyle(
               fontFamily: 'HafsSmart',
               color: c.muted,
-              fontSize: 22,
+              fontSize: 20,
             ),
           ),
         ],
@@ -734,35 +735,40 @@ class _AutoScrollSliderTileState extends State<AutoScrollSliderTile> {
     final isAr = widget.isAr;
     final isDark = app.isDarkMode;
     final labels = AppState.speedLabels;
+    final Color accent = c.info;
 
     return SettingTile(
       icon: Icons.speed_rounded,
-      title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-Scroll Speed',
+      accent: accent,
+      title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-scroll speed',
       c: c,
-      trailing: Text(
-        labels[_localSpeed.toInt()],
-        style: const TextStyle(
-          color: Color(0xFF10B981),
-          fontSize: 14,
-          fontWeight: FontWeight.bold,
+      trailing: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: isDark ? 0.18 : 0.10),
+          borderRadius: BorderRadius.circular(UiRadius.xs),
+        ),
+        child: Text(
+          labels[_localSpeed.toInt()],
+          maxLines: 1,
+          style: UiType.number(accent, size: 12, letterSpacing: 0),
         ),
       ),
       bottom: SliderTheme(
         data: SliderThemeData(
           thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
           overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-          trackHeight: 4,
-          activeTrackColor: const Color(0xFF10B981),
-          inactiveTrackColor: isDark
-              ? Colors.white.withValues(alpha: 0.12)
-              : Colors.black.withValues(alpha: 0.08),
-          thumbColor: const Color(0xFF10B981),
-          overlayColor: const Color(0xFF10B981).withValues(alpha: 0.15),
-          tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 2),
+          trackHeight: 3.5,
+          activeTrackColor: accent,
+          inactiveTrackColor:
+              isDark ? Colors.white.withValues(alpha: 0.12) : c.border,
+          thumbColor: accent,
+          overlayColor: accent.withValues(alpha: 0.15),
+          tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 1.5),
           activeTickMarkColor: Colors.white,
           inactiveTickMarkColor: isDark
               ? Colors.white.withValues(alpha: 0.15)
-              : Colors.black.withValues(alpha: 0.12),
+              : c.muted.withValues(alpha: 0.30),
         ),
         child: Slider(
           value: _localSpeed,

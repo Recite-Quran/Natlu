@@ -14,7 +14,6 @@ import 'maglis_entry_dialog.dart';
 import 'settings_sheet.dart';
 import 'surah_picker_sheet.dart';
 import 'tajweed_rules_dialog.dart';
-import 'audio_download_dialog.dart';
 import 'dialog_base.dart';
 
 export 'app_alert_dialogs.dart' show PermissionReason;
@@ -30,7 +29,7 @@ export 'dialog_base.dart';
 /// and unifies modal presentations across the application.
 abstract final class DialogService {
   /// Standard modal barrier dimming color across all application dialogs & sheets.
-  static final Color barrierColor = DialogTokens.barrierColor;
+  static Color get barrierColor => DialogTokens.barrierColor;
 
   /// Opens the Tajweed Phonetic Error breakdown bottom sheet.
   static void showTajweedError(
@@ -77,18 +76,17 @@ abstract final class DialogService {
     BuildContext context, {
     required VoidCallback onThemeSelected,
     bool barrierDismissible = false,
+    bool allowDone = false,
   }) {
     return showDialog<void>(
       context: context,
       barrierColor: barrierColor,
       barrierDismissible: barrierDismissible,
-      builder: (ctx) => ThemeSelectionDialog(onThemeSelected: onThemeSelected),
+      builder: (ctx) => ThemeSelectionDialog(
+        onThemeSelected: onThemeSelected,
+        showDoneAction: allowDone,
+      ),
     );
-  }
-
-  /// Displays the Quran Audio Download & Offline Caching modal dialog.
-  static Future<void> showAudioDownload(BuildContext context) {
-    return AudioDownloadDialog.show(context);
   }
 
   /// Prompts the user before downloading the on-device recitation model.
@@ -120,11 +118,6 @@ abstract final class DialogService {
     return AppGuideDialog.show(context);
   }
 
-  /// Displays the What's New / Guide dialog (alias for [showAppGuide]).
-  static void showWhatsNew(BuildContext context) {
-    showAppGuide(context);
-  }
-
   /// Opens the audio playback speed selection dialog.
   static Future<void> showSpeedSelection(
     BuildContext context, {
@@ -147,12 +140,8 @@ abstract final class DialogService {
 
   /// Opens the app settings modal bottom sheet.
   static Future<void> showSettings(BuildContext context) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      barrierColor: barrierColor,
-      elevation: 0,
+    return AppSheets.show<void>(
+      context,
       builder: (_) => const SettingsSheet(),
     );
   }
@@ -175,11 +164,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Displays the Maglis informational explanation dialog.
-  static Future<void> showMaglisExplanation(BuildContext context) {
-    return MaglisExplanationDialog.show(context);
-  }
-
   /// Opens the Surah Navigator bottom sheet.
   static Future<void> showSurahPicker(
     BuildContext context, {
@@ -191,13 +175,8 @@ abstract final class DialogService {
     required VoidCallback onVoiceSearchToggle,
     required void Function(int surah, {int? ayah}) onPick,
   }) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      barrierColor: barrierColor,
-      elevation: 0,
-      enableDrag: true,
+    return AppSheets.show<void>(
+      context,
       builder: (_) => SurahPickerSheet(
         current: current,
         isRecording: isRecording,

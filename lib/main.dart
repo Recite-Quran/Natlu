@@ -33,6 +33,7 @@ import 'engine/recitation_engine.dart';
 import 'core/app_state.dart';
 import 'core/highlighting_controller.dart';
 import 'ui/tracking_screen.dart';
+import 'ui/design/ui_style.dart';
 import 'mushaf/mushaf_view.dart';
 import 'maglis/maglis_controller.dart';
 import 'maglis/maglis_core.dart';
@@ -143,28 +144,58 @@ class QuranApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           navigatorObservers: [AppModalRouteObserver.instance],
           title: 'Recite Quran - اتلو القران',
+          themeAnimationDuration: const Duration(milliseconds: 320),
+          themeAnimationCurve: Curves.easeOutCubic,
           theme: ThemeData(
             useMaterial3: true,
             brightness: isDark ? Brightness.dark : Brightness.light,
             scaffoldBackgroundColor: c.bg,
+            fontFamily: 'almarai',
+            hoverColor: c.primary.withValues(alpha: 0.05),
+            focusColor: c.primary.withValues(alpha: 0.08),
+            splashColor: c.primary.withValues(alpha: 0.10),
+            highlightColor: c.primary.withValues(alpha: 0.08),
+            textSelectionTheme: TextSelectionThemeData(
+              cursorColor: c.primary,
+              selectionColor: c.primary.withValues(alpha: 0.25),
+              selectionHandleColor: c.primary,
+            ),
             colorScheme: ColorScheme(
               brightness: isDark ? Brightness.dark : Brightness.light,
               primary: c.primary,
               onPrimary: c.onPrimary,
-              secondary: c.secondary,
-              onSecondary: Colors.white,
+              secondary: c.primary,
+              onSecondary: c.onPrimary,
               error: c.error,
               onError: Colors.white,
               surface: c.surface,
               onSurface: c.text,
               surfaceContainerHighest: c.surfaceHigh,
               outline: c.border,
+              outlineVariant: c.border.withValues(alpha: 0.6),
+              onSurfaceVariant: c.textSecondary,
+            ),
+            appBarTheme: AppBarTheme(
+              backgroundColor: c.bg,
+              foregroundColor: c.text,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              centerTitle: false,
+              titleTextStyle: TextStyle(
+                fontFamily: 'almarai',
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+                color: c.text,
+              ),
+              iconTheme: IconThemeData(color: c.text),
             ),
             cardTheme: CardThemeData(
               color: c.surface,
               elevation: 0,
+              margin: EdgeInsets.zero,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(18),
                 side: BorderSide(color: c.border, width: 1),
               ),
             ),
@@ -173,10 +204,219 @@ class QuranApp extends StatelessWidget {
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(24),
-                side: BorderSide(color: c.border, width: 1),
               ),
             ),
-            fontFamily: 'cairo',
+            bottomSheetTheme: BottomSheetThemeData(
+              backgroundColor: c.surface,
+              modalBackgroundColor: c.surface,
+              elevation: 0,
+              modalElevation: 0,
+              dragHandleColor: c.muted.withValues(alpha: 0.35),
+              dragHandleSize: const Size(36, 4),
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+            ),
+            dividerTheme: DividerThemeData(
+              color: c.border.withValues(alpha: 0.7),
+              thickness: 0.8,
+              space: 1,
+            ),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: c.surfaceHigh,
+              hintStyle: TextStyle(
+                fontFamily: 'cairo',
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: c.muted,
+              ),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: c.primary, width: 1.6),
+              ),
+              prefixIconColor: c.muted,
+              suffixIconColor: c.muted,
+            ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: c.primary,
+                foregroundColor: c.onPrimary,
+                elevation: 0,
+                minimumSize: const Size(0, 50),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                textStyle: const TextStyle(
+                  fontFamily: 'almarai',
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+            elevatedButtonTheme: ElevatedButtonThemeData(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: c.primary,
+                foregroundColor: c.onPrimary,
+                elevation: 0,
+                shadowColor: Colors.transparent,
+                minimumSize: const Size(0, 50),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                textStyle: const TextStyle(
+                  fontFamily: 'almarai',
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+            textButtonTheme: TextButtonThemeData(
+              style: TextButton.styleFrom(
+                foregroundColor: c.primary,
+                minimumSize: const Size(0, 44),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                textStyle: const TextStyle(
+                  fontFamily: 'almarai',
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.text,
+                minimumSize: const Size(0, 50),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                side: BorderSide(color: c.border, width: 1),
+                textStyle: const TextStyle(
+                  fontFamily: 'almarai',
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+            iconButtonTheme: IconButtonThemeData(
+              style: IconButton.styleFrom(
+                foregroundColor: c.textSecondary,
+                highlightColor: c.primary.withValues(alpha: 0.10),
+              ),
+            ),
+            chipTheme: ChipThemeData(
+              backgroundColor: c.surfaceHigh,
+              selectedColor: c.primary.withValues(alpha: 0.16),
+              labelStyle: TextStyle(
+                fontFamily: 'almarai',
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: c.textSecondary,
+              ),
+              side: BorderSide.none,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+              ),
+              showCheckmark: false,
+            ),
+            snackBarTheme: SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: isDark ? c.surfaceVariant : c.text,
+              elevation: 0,
+              contentTextStyle: TextStyle(
+                fontFamily: 'cairo',
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: isDark ? c.text : Colors.white,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            progressIndicatorTheme: ProgressIndicatorThemeData(
+              color: c.primary,
+              linearTrackColor: c.primary.withValues(alpha: 0.14),
+              circularTrackColor: c.primary.withValues(alpha: 0.14),
+            ),
+            switchTheme: SwitchThemeData(
+              thumbColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? c.onPrimary
+                    : c.muted,
+              ),
+              trackColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? c.primary
+                    : c.surfaceVariant,
+              ),
+              trackOutlineColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? Colors.transparent
+                    : c.border,
+              ),
+            ),
+            sliderTheme: SliderThemeData(
+              activeTrackColor: c.primary,
+              inactiveTrackColor: c.primary.withValues(alpha: 0.16),
+              thumbColor: c.primary,
+              overlayColor: c.primary.withValues(alpha: 0.14),
+              trackHeight: 4,
+            ),
+            scrollbarTheme: ScrollbarThemeData(
+              thumbColor:
+                  WidgetStateProperty.all(c.muted.withValues(alpha: 0.30)),
+              radius: const Radius.circular(999),
+              thickness: WidgetStateProperty.all(4),
+            ),
+            listTileTheme: ListTileThemeData(
+              iconColor: c.textSecondary,
+              textColor: c.text,
+              titleTextStyle: TextStyle(
+                fontFamily: 'almarai',
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: c.text,
+              ),
+              subtitleTextStyle: TextStyle(
+                fontFamily: 'cairo',
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: c.muted,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            pageTransitionsTheme: const PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android: SoftSlidePageTransitionsBuilder(),
+                TargetPlatform.fuchsia: SoftSlidePageTransitionsBuilder(),
+                TargetPlatform.linux: SoftSlidePageTransitionsBuilder(),
+                TargetPlatform.windows: SoftSlidePageTransitionsBuilder(),
+                TargetPlatform.macOS: SoftSlidePageTransitionsBuilder(),
+                TargetPlatform.iOS: SoftSlidePageTransitionsBuilder(),
+              },
+            ),
           ),
           builder: (context, child) {
             Widget appWidget = child ?? const SizedBox.shrink();
@@ -188,7 +428,7 @@ class QuranApp extends StatelessWidget {
               appWidget = Scaffold(
                 backgroundColor: isDark
                     ? Colors.black
-                    : const Color(0xFFE5E7EB),
+                    : Color.lerp(c.bg, Colors.black, 0.08)!,
                 body: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 480),
@@ -303,6 +543,12 @@ class _OrchestratorState extends State<_Orchestrator>
   bool _isEngineLoading =
       false; // Tracks if ASR is compiling/extracting when user presses record
   bool _isCancellingEngineDownload = false;
+
+  /// Startup warm-up in flight. Record presses join it instead of racing it
+  /// with a second client/storage probe; on web every duplicate probe can
+  /// re-fetch the hosted SDK loader.
+  Future<void>? _engineWarmUp;
+  bool _isEngineWarmUpRunning = false;
   bool _isVoiceSearching = false;
   bool _isVoiceSearchPaused = false;
   bool _voiceSearchCancelRequested = false;
@@ -352,6 +598,7 @@ class _OrchestratorState extends State<_Orchestrator>
       apiKey: _quranLabKey,
       clientOptions: TajweedClientOptions(
         appId: PlatformCapabilities.isWindows ? 'com.recitequran.app' : null,
+        appVersion: _appVersion,
       ),
       initialConfig: AppState.instance.trackerConfig,
       initialTajweed: AppState.instance.currentMode == AppMode.tajweed,
@@ -998,7 +1245,9 @@ class _OrchestratorState extends State<_Orchestrator>
           }),
         );
       } else {
-        unawaited(_engine.warmUpInBackground(currentAppVersion: _appVersion));
+        final warmUp = _warmUpEngine();
+        _engineWarmUp = warmUp;
+        unawaited(warmUp);
       }
 
       if (mounted) setState(() => _isInit = false);
@@ -1057,6 +1306,18 @@ class _OrchestratorState extends State<_Orchestrator>
     return accepted;
   }
 
+  Future<void> _warmUpEngine() async {
+    if (!mounted || _engine.isInitialized) return;
+    _isEngineWarmUpRunning = true;
+    try {
+      await _engine.warmUpInBackground(currentAppVersion: _appVersion);
+    } catch (_) {
+      // Best effort: the record press retries preparation if this failed.
+    } finally {
+      _isEngineWarmUpRunning = false;
+    }
+  }
+
   Future<void> _runDebugSampleClip() async {
     if (!kDebugMode || !mounted) return;
     try {
@@ -1081,6 +1342,15 @@ class _OrchestratorState extends State<_Orchestrator>
         setState(() => _isEngineLoading = true);
       }
       try {
+        // Join the startup warm-up instead of racing it with another client
+        // creation + storage probe. On web every duplicate probe can re-fetch
+        // the hosted SDK loader and delay the mic.
+        final warmUp = _engineWarmUp;
+        if (warmUp != null) {
+          try {
+            await warmUp;
+          } catch (_) {}
+        }
         final ready = await _engine.prepareForCapture(
           currentAppVersion: _appVersion,
           confirmModelDownload: _confirmPrimaryModelDownload,
@@ -1255,8 +1525,10 @@ class _OrchestratorState extends State<_Orchestrator>
   /// Toggles recording on/off with hardware-safe locking.
   Future<void> _toggleRecord() async {
     if (_isEngineLoading) {
+      // A cached startup warm-up is not a cancellable download: let the press
+      // that woke it finish instead of switching engines underneath it.
+      if (_isEngineWarmUpRunning || _isCancellingEngineDownload) return;
       _recordCancelRequested = true;
-      if (_isCancellingEngineDownload) return;
       _isCancellingEngineDownload = true;
       AppState.instance.resetModelDownload();
       unawaited(
@@ -1755,93 +2027,95 @@ class _OrchestratorState extends State<_Orchestrator>
     }
   }
 
-  /// Warm, elegant splash screen with Quran ayah.
+  /// Branded splash screen with the Natlu mark, ayah and loading status.
   Widget _loadingScreen() {
     final ThemeColors c = AppState.instance.colors;
+    final bool isAr = AppState.instance.isArabic;
     if (kIsWeb) {
       return Scaffold(backgroundColor: c.bg, body: const SizedBox.expand());
     }
     return Scaffold(
       backgroundColor: c.bg,
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Spacer(flex: 3),
-
-            // ── Decorative top line ──
-            Container(
-              width: 60,
-              height: 1.5,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.transparent,
-                    c.gold.withValues(alpha: 0.4),
-                    Colors.transparent,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            children: [
+              const Spacer(flex: 3),
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: c.primary,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.auto_stories_rounded,
+                  color: c.onPrimary,
+                  size: 36,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                isAr ? 'نتلو القرآن' : 'Natlu Quran',
+                style: UiType.hero(c.text, isAr: isAr).copyWith(fontSize: 24),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                isAr ? 'اقرأ · استمع · اجتمع' : 'Read · Listen · Meet',
+                style: UiType.caption(c.muted, size: 13),
+              ),
+              const SizedBox(height: 30),
+              Text(
+                'وَلَقَدْ يَسَّرْنَا الْقُرْآنَ لِلذِّكْرِ فَهَلْ مِن مُّدَّكِرٍ',
+                textAlign: TextAlign.center,
+                textDirection: TextDirection.rtl,
+                style: TextStyle(
+                  color: c.text.withValues(alpha: 0.72),
+                  fontSize: 22,
+                  height: 1.8,
+                ),
+              ),
+              const Spacer(flex: 3),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: c.surfaceHigh,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation(c.primary),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        _initStatus,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: UiType.caption(
+                          c.textSecondary,
+                          size: 12.5,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 24),
-
-            // ── Quran Ayah ──
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'وَلَقَدْ يَسَّرْنَا الْقُرْآنَ لِلذِّكْرِ فَهَلْ مِن مُّدَّكِرٍ',
-                  style: TextStyle(
-                    color: c.text.withValues(alpha: 0.7),
-                    fontSize: 24,
-                  ),
-                  textAlign: TextAlign.center,
-                  textDirection: TextDirection.rtl,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 24),
-
-            // ── Decorative bottom line ──
-            Container(
-              width: 60,
-              height: 1.5,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.transparent,
-                    c.gold.withValues(alpha: 0.4),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-
-            const Spacer(flex: 2),
-
-            // ── Loading indicator ──
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.5,
-                valueColor: AlwaysStoppedAnimation(
-                  c.gold.withValues(alpha: 0.5),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _initStatus,
-              style: TextStyle(
-                color: c.muted.withValues(alpha: 0.5),
-                fontSize: 12,
-              ),
-            ),
-            const Spacer(flex: 1),
-          ],
+              const SizedBox(height: 28),
+            ],
+          ),
         ),
       ),
     );
@@ -1870,21 +2144,40 @@ class _OrchestratorState extends State<_Orchestrator>
         _engine.resetBuffer();
         _audio.clearBuffer();
       },
-      // TEMP: Remove after testing
-      onTempToggleEngine: () async {
-        if (_isToggling || _isEngineLoading) return;
-        if (_isRecording) await _toggleRecord();
-        if (_isVoiceSearching) await _toggleVoiceSearch();
-        if (!mounted || _isToggling || _isEngineLoading) return;
-        _isToggling = true;
-        try {
-          await _engine.tempToggleEngine();
-        } catch (e) {
-          _log('ASR', '⚠️ Temp engine toggle failed: $e');
-        } finally {
-          _isToggling = false;
-        }
-      },
+    );
+  }
+}
+
+/// Gentle fade + short slide used for all pushed routes, giving the app the
+/// calm, native feel of WhatsApp / Google Meet instead of a harsh default.
+class SoftSlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const SoftSlidePageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final Animation<double> curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: Offset(
+            Directionality.of(context) == TextDirection.rtl ? -0.04 : 0.04,
+            0,
+          ),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
     );
   }
 }

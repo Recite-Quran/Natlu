@@ -9,8 +9,8 @@ export async function onRequest(context) {
   }
 
   const code = rawCode;
-  const title = `مجلس تلاوة القرآن العظيم • رمز ${code}`;
-  const desc = 'مجلس تلاوة القرآن العظيم في تطبيق اتلو القران - Recite Quran.';
+  const title = `اجتماع تلاوة القرآن العظيم • رمز ${code}`;
+  const desc = 'اجتماع تلاوة القرآن العظيم في تطبيق اتلو القران - Recite Quran.';
   const appSchemeUrl = `natlu://maglis/${code}`;
   const playStoreUrl = 'https://play.google.com/store/apps/details?id=com.recitequran.app';
   const appStoreUrl = 'https://apps.apple.com/app/id6806614841';
@@ -24,6 +24,8 @@ export async function onRequest(context) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#047857">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0F14">
   <title>${title}</title>
   
   <!-- Open Graph / WhatsApp / Telegram Preview Cards (1200x630) -->
@@ -51,37 +53,97 @@ export async function onRequest(context) {
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Cairo:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
 
   <style>
-    /* PURE LIGHT THEME — High-Contrast, Pristine, Balanced */
+    /* LIGHT THEME (White) — High-Contrast, Pristine, Balanced */
     :root {
-      --bg: #F8FAF9;
+      --bg: #FAF8F5;
       --card-bg: #FFFFFF;
-      --card-border: #E8ECE8;
+      --card-border: #E8E2D5;
       --card-shadow: 0 4px 6px -1px rgba(15, 30, 20, 0.03), 0 24px 48px -12px rgba(15, 30, 20, 0.07);
       
-      --text-hero: #0F172A;
+      --text-hero: #1E293B;
       --text-sub: #475569;
       --text-muted: #64748B;
       
       --ayah-color: #64748B;
       
-      --code-bg: #F4F6F4;
-      --code-border: #E2E8E4;
+      --code-bg: #F4F0E8;
+      --code-border: #E2DACB;
+      --code-hover-bg: #EFE9DB;
+      --code-hover-border: #D6C9B0;
       --digit-bg: #FFFFFF;
-      --digit-border: #CBD8D0;
+      --digit-border: #D8CFBF;
       --digit-color: #047857;
       
       --primary: #047857;
       --primary-hover: #065F46;
       --primary-active: #034D37;
       --primary-shadow: 0 8px 20px -4px rgba(4, 120, 87, 0.30);
+      --btn-primary-top: #059669;
+      --btn-primary-bottom: #047857;
+      --btn-primary-hover-top: #10B981;
+      --btn-primary-hover-bottom: #059669;
+      --on-primary: #FFFFFF;
+      --icon-bg: #FFFFFF;
       
       --btn-web-bg: #FFFFFF;
-      --btn-web-border: #CBD5E1;
+      --btn-web-border: #E2DACB;
       --btn-web-text: #1E293B;
-      --btn-web-hover: #F8FAFC;
+      --btn-web-hover: #FAF8F5;
+      --btn-web-active: #F1EADB;
+      --btn-web-icon: #047857;
+      --toast-bg: #0F172A;
+      --toast-fg: #FFFFFF;
+      --glow-top: rgba(4, 120, 87, 0.07);
+      --glow-bottom: rgba(13, 148, 136, 0.04);
+    }
+
+    /* DARK THEME (Black) — mirrors the in-app OLED palette. */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0D0F14;
+        --card-bg: #151922;
+        --card-border: #232A36;
+        --card-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.40), 0 28px 56px -16px rgba(0, 0, 0, 0.60);
+
+        --text-hero: #F1F5F9;
+        --text-sub: #CBD5E1;
+        --text-muted: #94A3B8;
+
+        --ayah-color: #94A3B8;
+
+        --code-bg: #10141C;
+        --code-border: #232A36;
+        --code-hover-bg: #161C26;
+        --code-hover-border: #2E3A4C;
+        --digit-bg: #1B2230;
+        --digit-border: #2E3A4C;
+        --digit-color: #10B981;
+
+        --primary: #10B981;
+        --primary-hover: #34D399;
+        --primary-active: #059669;
+        --primary-shadow: 0 8px 20px -4px rgba(16, 185, 129, 0.32);
+        --btn-primary-top: #10B981;
+        --btn-primary-bottom: #059669;
+        --btn-primary-hover-top: #34D399;
+        --btn-primary-hover-bottom: #10B981;
+        --on-primary: #04140E;
+        --icon-bg: #1B2230;
+
+        --btn-web-bg: #151922;
+        --btn-web-border: #2A3342;
+        --btn-web-text: #E2E8F0;
+        --btn-web-hover: #1B2230;
+        --btn-web-active: #1E2736;
+        --btn-web-icon: #10B981;
+        --toast-bg: #E2E8F0;
+        --toast-fg: #0D0F14;
+        --glow-top: rgba(16, 185, 129, 0.10);
+        --glow-bottom: rgba(56, 189, 248, 0.06);
+      }
     }
 
     * {
@@ -94,8 +156,8 @@ export async function onRequest(context) {
     body {
       background-color: var(--bg);
       background-image: 
-        radial-gradient(50% 40% at 50% 0%, rgba(4, 120, 87, 0.07) 0%, transparent 100%),
-        radial-gradient(40% 30% at 50% 100%, rgba(13, 148, 136, 0.04) 0%, transparent 100%);
+        radial-gradient(50% 40% at 50% 0%, var(--glow-top) 0%, transparent 100%),
+        radial-gradient(40% 30% at 50% 100%, var(--glow-bottom) 0%, transparent 100%);
       color: var(--text-hero);
       min-height: 100vh;
       min-height: 100dvh;
@@ -145,7 +207,7 @@ export async function onRequest(context) {
       width: 58px;
       height: 58px;
       border-radius: 16px;
-      background: #FFFFFF;
+      background: var(--icon-bg);
       border: 1.5px solid var(--card-border);
       object-fit: cover;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
@@ -153,10 +215,33 @@ export async function onRequest(context) {
     }
 
     .app-name-ar {
+      font-family: "Almarai", "Cairo", sans-serif;
       font-size: 17px;
-      font-weight: 900;
+      font-weight: 800;
       color: var(--text-hero);
       line-height: 1.2;
+    }
+
+    /* Live meeting chip — mirrors the in-app Meeting lobby language */
+    .meeting-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(4, 120, 87, 0.08);
+      border: 1px solid rgba(4, 120, 87, 0.18);
+      color: var(--primary);
+      font-family: "Almarai", "Cairo", sans-serif;
+      font-size: 11.5px;
+      font-weight: 800;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .meeting-badge svg {
+      width: 14px;
+      height: 14px;
+      fill: currentColor;
     }
 
     .app-name-en {
@@ -169,8 +254,9 @@ export async function onRequest(context) {
 
     /* 3. Room Title */
     .room-title {
+      font-family: "Almarai", "Cairo", sans-serif;
       font-size: 21px;
-      font-weight: 900;
+      font-weight: 800;
       color: var(--text-hero);
       margin-bottom: 20px;
       letter-spacing: -0.2px;
@@ -200,8 +286,8 @@ export async function onRequest(context) {
     }
 
     .code-pill:hover {
-      background: #EAF0EC;
-      border-color: #B8CDC0;
+      background: var(--code-hover-bg);
+      border-color: var(--code-hover-border);
       transform: translateY(-1px);
     }
 
@@ -267,8 +353,9 @@ export async function onRequest(context) {
       gap: 8px;
       width: 100%;
       height: 52px;
-      background: linear-gradient(180deg, #058560 0%, #047857 100%);
-      color: #FFFFFF;
+      background: linear-gradient(180deg, var(--btn-primary-top) 0%, var(--btn-primary-bottom) 100%);
+      color: var(--on-primary);
+      font-family: "Almarai", "Cairo", sans-serif;
       font-size: 16px;
       font-weight: 800;
       text-decoration: none;
@@ -280,7 +367,7 @@ export async function onRequest(context) {
     }
 
     .btn-primary:hover {
-      background: linear-gradient(180deg, #059669 0%, #058560 100%);
+      background: linear-gradient(180deg, var(--btn-primary-hover-top) 0%, var(--btn-primary-hover-bottom) 100%);
       transform: translateY(-1px);
     }
 
@@ -305,6 +392,7 @@ export async function onRequest(context) {
       height: 52px;
       background: var(--btn-web-bg);
       color: var(--btn-web-text);
+      font-family: "Almarai", "Cairo", sans-serif;
       font-size: 15px;
       font-weight: 700;
       text-decoration: none;
@@ -322,13 +410,13 @@ export async function onRequest(context) {
 
     .btn-secondary:active {
       transform: scale(0.985);
-      background: #F1F5F9;
+      background: var(--btn-web-active);
     }
 
     .btn-secondary svg {
       width: 18px;
       height: 18px;
-      fill: #047857;
+      fill: var(--btn-web-icon);
     }
 
     /* 6. Store Badges (Google Play LEFT, App Store RIGHT) */
@@ -372,8 +460,8 @@ export async function onRequest(context) {
     .toast {
       position: fixed;
       bottom: 24px;
-      background: #0F172A;
-      color: #FFFFFF;
+      background: var(--toast-bg);
+      color: var(--toast-fg);
       padding: 10px 20px;
       border-radius: 20px;
       font-size: 13.5px;
@@ -406,7 +494,11 @@ export async function onRequest(context) {
     </div>
 
     <!-- 3. Room Title -->
-    <div class="room-title">مجلس تلاوة القران العظيم</div>
+    <div class="meeting-badge">
+      <svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+      <span>دعوة اجتماع مباشر</span>
+    </div>
+    <div class="room-title">اجتماع تلاوة القرآن العظيم</div>
 
     <!-- 4. Segmented 5-Digit Room Code -->
     <div class="code-container">

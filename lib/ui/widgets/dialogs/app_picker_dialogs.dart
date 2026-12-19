@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -9,184 +10,285 @@ import 'dialog_base.dart';
 class ThemeSelectionDialog extends StatefulWidget {
   final VoidCallback onThemeSelected;
 
-  const ThemeSelectionDialog({super.key, required this.onThemeSelected});
+  /// Shows a "Done" button (used when opened from Settings).
+  final bool showDoneAction;
+
+  const ThemeSelectionDialog({
+    super.key,
+    required this.onThemeSelected,
+    this.showDoneAction = false,
+  });
 
   @override
   State<ThemeSelectionDialog> createState() => _ThemeSelectionDialogState();
 }
 
+class _ThemeOption {
+  final AppTheme theme;
+  final Color bg;
+  final Color surface;
+  final Color ink;
+  final Color accent;
+  final String labelAr;
+  final String labelEn;
+  final IconData icon;
+
+  const _ThemeOption({
+    required this.theme,
+    required this.bg,
+    required this.surface,
+    required this.ink,
+    required this.accent,
+    required this.labelAr,
+    required this.labelEn,
+    required this.icon,
+  });
+}
+
 class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
-  int? _selectedIndex;
+  AppTheme? _selected;
+
+  static const List<_ThemeOption> _options = [
+    _ThemeOption(
+      theme: AppTheme.white,
+      bg: Color(0xFFFAF8F5),
+      surface: Color(0xFFFFFFFF),
+      ink: Color(0xFF1E293B),
+      accent: Color(0xFF047857),
+      labelAr: 'فاتح',
+      labelEn: 'Light',
+      icon: Icons.light_mode_rounded,
+    ),
+    _ThemeOption(
+      theme: AppTheme.sepia,
+      bg: Color(0xFFF3E9D2),
+      surface: Color(0xFFFBF4E4),
+      ink: Color(0xFF33281B),
+      accent: Color(0xFF0F766E),
+      labelAr: 'رملي',
+      labelEn: 'Sepia',
+      icon: Icons.chrome_reader_mode_rounded,
+    ),
+    _ThemeOption(
+      theme: AppTheme.black,
+      bg: Color(0xFF000000),
+      surface: Color(0xFF151922),
+      ink: Color(0xFFE2E8F0),
+      accent: Color(0xFF10B981),
+      labelAr: 'داكن',
+      labelEn: 'Dark',
+      icon: Icons.dark_mode_rounded,
+    ),
+  ];
+
+  void _pick(AppTheme theme) {
+    setState(() => _selected = theme);
+    AppState.instance.setTheme(theme);
+    Future.delayed(const Duration(milliseconds: 150), widget.onThemeSelected);
+  }
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final isAr = app.isArabic;
-    final c = app.colors;
+    final active = _selected ?? app.theme;
 
     return AppDialog(
-      title: isAr ? 'اختر مظهر التطبيق' : 'Choose App Theme',
-      banner: AppDialogInfoBanner(
-        text: isAr
-            ? 'يمكنك تغيير المظهر لاحقاً من الإعدادات'
-            : 'You can change this later in settings',
-      ),
+      title: isAr ? 'المظهر' : 'Theme',
+      subtitle:
+          isAr ? 'اختر المظهر المريح لعينيك' : 'Pick the look that suits your eyes',
       content: Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 36,
-          runSpacing: 18,
+        padding: const EdgeInsets.only(top: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _ThemeSwatch(
-              title: isAr ? 'أبيض' : 'White',
-              color: const Color(0xFFFAF8F5),
-              isSelected: _selectedIndex == 0 ||
-                  (_selectedIndex == null && app.theme == AppTheme.white),
-              c: c,
-              onTap: () {
-                setState(() => _selectedIndex = 0);
-                app.setTheme(AppTheme.white);
-                Future.delayed(
-                  const Duration(milliseconds: 150),
-                  widget.onThemeSelected,
-                );
-              },
-            ),
-            _ThemeSwatch(
-              title: isAr ? 'أسود' : 'Black',
-              color: const Color(0xFF000000),
-              isSelected: _selectedIndex == 1 ||
-                  (_selectedIndex == null && app.theme == AppTheme.black),
-              c: c,
-              onTap: () {
-                setState(() => _selectedIndex = 1);
-                app.setTheme(AppTheme.black);
-                Future.delayed(
-                  const Duration(milliseconds: 150),
-                  widget.onThemeSelected,
-                );
-              },
-            ),
+            for (int i = 0; i < _options.length; i++) ...[
+              if (i > 0) const SizedBox(width: 10),
+              Expanded(
+                child: _ThemePreviewCard(
+                  option: _options[i],
+                  selected: active == _options[i].theme,
+                  isAr: isAr,
+                  onTap: () => _pick(_options[i].theme),
+                ),
+              ),
+            ],
           ],
+        ),
+      ),
+      primaryAction: widget.showDoneAction
+          ? AppDialogActionItem(
+              label: isAr ? 'تم' : 'Done',
+              onPressed: () => Navigator.of(context).pop(),
+            )
+          : null,
+    );
+  }
+}
+
+/// Mini reading-surface preview of a theme, like WhatsApp / reading apps show.
+class _ThemePreviewCard extends StatelessWidget {
+  final _ThemeOption option;
+  final bool selected;
+  final bool isAr;
+  final VoidCallback onTap;
+
+  const _ThemePreviewCard({
+    required this.option,
+    required this.selected,
+    required this.isAr,
+    required this.onTap,
+  });
+
+  Widget _line(double alpha, double widthFactor) {
+    return FractionallySizedBox(
+      widthFactor: widthFactor,
+      child: Container(
+        height: 3,
+        decoration: BoxDecoration(
+          color: option.ink.withValues(alpha: alpha),
+          borderRadius: BorderRadius.circular(UiRadius.pill),
         ),
       ),
     );
   }
-}
-
-class _ThemeSwatch extends StatefulWidget {
-  final String title;
-  final Color color;
-  final bool isSelected;
-  final ThemeColors c;
-  final VoidCallback onTap;
-
-  const _ThemeSwatch({
-    required this.title,
-    required this.color,
-    required this.isSelected,
-    required this.c,
-    required this.onTap,
-  });
-
-  @override
-  State<_ThemeSwatch> createState() => _ThemeSwatchState();
-}
-
-class _ThemeSwatchState extends State<_ThemeSwatch>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 150),
-    );
-    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.9).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTapDown: (_) => _controller.forward(),
-      onTapUp: (_) {
-        _controller.reverse();
-        widget.onTap();
-      },
-      onTapCancel: () => _controller.reverse(),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ScaleTransition(
-            scale: _scaleAnimation,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOut,
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: widget.color,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: widget.isSelected ? widget.c.primary : widget.c.border,
-                  width: widget.isSelected ? 3 : 1.5,
-                ),
-                boxShadow: widget.isSelected
-                    ? [
-                        BoxShadow(
-                          color: widget.c.primary.withValues(alpha: 0.3),
-                          blurRadius: 15,
-                          offset: const Offset(0, 4),
-                        )
-                      ]
-                    : [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
-                          blurRadius: 8,
-                          offset: const Offset(0, 4),
-                        )
-                      ],
-              ),
-              child: widget.isSelected
-                  ? Center(
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: widget.c.primary,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.check_rounded,
-                          color: Colors.white,
-                          size: 18,
+    return AppScaleButton(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: UiMotion.normal,
+        curve: UiMotion.curve,
+        padding: const EdgeInsets.all(7),
+        decoration: BoxDecoration(
+          color: option.bg,
+          borderRadius: BorderRadius.circular(UiRadius.lg),
+          border: Border.all(
+            color: selected
+                ? option.accent
+                : option.ink.withValues(alpha: 0.10),
+            width: selected ? 2 : 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: selected ? 0.16 : 0.05),
+              blurRadius: selected ? 14 : 6,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  height: 82,
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: option.surface,
+                    borderRadius: BorderRadius.circular(UiRadius.sm),
+                    border: Border.all(
+                      color: option.ink.withValues(alpha: 0.07),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: option.accent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: option.ink.withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(UiRadius.pill),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 9),
+                      _line(0.24, 1.0),
+                      const SizedBox(height: 5),
+                      _line(0.17, 0.82),
+                      const SizedBox(height: 5),
+                      _line(0.13, 0.58),
+                      const Spacer(),
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: Container(
+                          width: 30,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: option.accent,
+                            borderRadius: BorderRadius.circular(UiRadius.hair),
+                          ),
                         ),
                       ),
-                    )
-                  : const SizedBox.shrink(),
+                    ],
+                  ),
+                ),
+                if (selected)
+                  Positioned(
+                    top: -6,
+                    right: -6,
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: option.accent,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: option.bg, width: 2),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.check_rounded,
+                        size: 11,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            widget.title,
-            style: TextStyle(
-              color: widget.isSelected ? widget.c.primary : widget.c.muted,
-              fontSize: 15,
-              fontWeight: widget.isSelected ? FontWeight.bold : FontWeight.w500,
+            const SizedBox(height: 9),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  option.icon,
+                  size: 13,
+                  color: selected
+                      ? option.accent
+                      : option.ink.withValues(alpha: 0.55),
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    isAr ? option.labelAr : option.labelEn,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: UiType.chip(
+                      selected ? option.accent : option.ink,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -219,53 +321,43 @@ class _SpeedSelectionDialogState extends State<SpeedSelectionDialog> {
     final app = AppState.instance;
     final c = app.colors;
     final isAr = app.isArabic;
-    final isDark = app.isDarkMode;
 
     return AppDialog(
-      maxWidth: 350,
-      heroIcon: const AppDialogHeroIcon(
-        icon: Icons.speed_rounded,
-        iconSize: 24,
-        isCircle: false,
-        padding: 12,
-      ),
-      title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-Scroll Speed',
-      banner: AppDialogInfoBanner(
-        icon: Icons.tune_rounded,
-        text: isAr
-            ? 'يمكنك ضبط وتغيير السرعة لاحقاً من الإعدادات'
-            : 'You can adjust speed anytime in settings',
-      ),
+      maxWidth: 348,
+      title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-scroll speed',
+      subtitle: isAr
+          ? 'حدد سرعة تمرير الصفحة أثناء القراءة'
+          : 'Choose how fast the page scrolls while you read',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _ModernSpeedTile(
+          _SpeedTile(
+            icon: Icons.eco_rounded,
             title: isAr ? 'بطيء' : 'Slow',
             speedBadge: '0.5x',
             isSelected: _selectedIndex == 1 ||
                 (_selectedIndex == null && app.autoScrollSpeed == 1),
             c: c,
-            isDark: isDark,
             onTap: () => _selectSpeed(app, 1),
           ),
           const SizedBox(height: 8),
-          _ModernSpeedTile(
+          _SpeedTile(
+            icon: Icons.balance_rounded,
             title: isAr ? 'عادي' : 'Normal',
             speedBadge: '1.0x',
             isSelected: _selectedIndex == 2 ||
                 (_selectedIndex == null && app.autoScrollSpeed == 2),
             c: c,
-            isDark: isDark,
             onTap: () => _selectSpeed(app, 2),
           ),
           const SizedBox(height: 8),
-          _ModernSpeedTile(
+          _SpeedTile(
+            icon: Icons.bolt_rounded,
             title: isAr ? 'سريع' : 'Fast',
             speedBadge: '2.0x',
             isSelected: _selectedIndex == 4 ||
                 (_selectedIndex == null && app.autoScrollSpeed == 4),
             c: c,
-            isDark: isDark,
             onTap: () => _selectSpeed(app, 4),
           ),
         ],
@@ -274,63 +366,65 @@ class _SpeedSelectionDialogState extends State<SpeedSelectionDialog> {
   }
 }
 
-class _ModernSpeedTile extends StatelessWidget {
+class _SpeedTile extends StatelessWidget {
+  final IconData icon;
   final String title;
   final String speedBadge;
   final bool isSelected;
   final ThemeColors c;
-  final bool isDark;
   final VoidCallback onTap;
 
-  const _ModernSpeedTile({
+  const _SpeedTile({
+    required this.icon,
     required this.title,
     required this.speedBadge,
     required this.isSelected,
     required this.c,
-    required this.isDark,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final app = AppState.instance;
+    final isDark = app.isDarkMode;
     return AppScaleButton(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        height: 48,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        duration: UiMotion.normal,
+        curve: UiMotion.curve,
+        height: 56,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: isSelected
-              ? c.primary.withValues(alpha: isDark ? 0.16 : 0.08)
-              : (isDark ? Colors.white.withValues(alpha: 0.04) : c.surfaceHigh),
-          borderRadius: BorderRadius.circular(15),
+              ? c.primary.withValues(alpha: isDark ? 0.18 : 0.08)
+              : (isDark
+                  ? Colors.white.withValues(alpha: 0.04)
+                  : c.surfaceHigh.withValues(alpha: 0.75)),
+          borderRadius: BorderRadius.circular(UiRadius.md),
           border: Border.all(
             color: isSelected
-                ? c.primary
-                : (isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : c.border.withValues(alpha: 0.55)),
-            width: isSelected ? 1.5 : 0.9,
+                ? c.primary.withValues(alpha: 0.7)
+                : Colors.transparent,
+            width: 1.5,
           ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: c.primary.withValues(alpha: 0.16),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ]
-              : [],
         ),
         child: Row(
           children: [
+            UiIconBadge(
+              icon: icon,
+              color: isSelected ? c.primary : c.muted,
+              size: 34,
+              iconSize: 17,
+            ),
+            const SizedBox(width: 11),
             Expanded(
               child: Text(
                 title,
-                style: TextStyle(
-                  color: isSelected ? c.primary : c.text,
-                  fontSize: 15,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: UiType.rowTitle(
+                  isSelected ? c.primary : c.text,
+                  isAr: app.isArabic,
                 ),
               ),
             ),
@@ -338,29 +432,33 @@ class _ModernSpeedTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? c.primary.withValues(alpha: 0.18)
+                    ? c.primary.withValues(alpha: isDark ? 0.20 : 0.12)
                     : (isDark
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : c.border.withValues(alpha: 0.35)),
-                borderRadius: BorderRadius.circular(8),
+                        ? Colors.white.withValues(alpha: 0.05)
+                        : c.surface),
+                borderRadius: BorderRadius.circular(UiRadius.pill),
               ),
               child: Text(
                 speedBadge,
-                style: TextStyle(
-                  color: isSelected ? c.primary : c.textSecondary,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.bold,
+                style: UiType.number(
+                  isSelected ? c.primary : c.textSecondary,
+                  size: 12,
+                  letterSpacing: 0,
                 ),
               ),
             ),
-            if (isSelected) ...[
-              const SizedBox(width: 8),
-              Icon(
-                Icons.check_circle_rounded,
-                color: c.primary,
-                size: 18,
+            const SizedBox(width: 8),
+            AnimatedSwitcher(
+              duration: UiMotion.fast,
+              child: Icon(
+                isSelected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                key: ValueKey(isSelected),
+                color: isSelected ? c.primary : c.muted.withValues(alpha: 0.5),
+                size: 20,
               ),
-            ],
+            ),
           ],
         ),
       ),

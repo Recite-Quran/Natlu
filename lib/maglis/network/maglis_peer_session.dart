@@ -102,9 +102,7 @@ class MaglisPeerSession {
   void updateActiveFloor(String? activeReciterId) {
     localStream?.getAudioTracks().forEach((t) {
       t.enabled = !isMicMuted;
-      try {
-        Helper.setMicrophoneMute(isMicMuted, t);
-      } catch (_) {}
+      unawaited(Helper.setMicrophoneMute(isMicMuted, t).catchError((_) {}));
     });
 
     // Keep all remote audio tracks enabled at full volume so all peers share audio
@@ -114,9 +112,7 @@ class MaglisPeerSession {
       final tracks = entry.value;
       for (final t in List<MediaStreamTrack>.from(tracks)) {
         t.enabled = true;
-        try {
-          Helper.setVolume(1.0, t);
-        } catch (_) {}
+        unawaited(Helper.setVolume(1.0, t).catchError((_) {}));
       }
     }
 
@@ -278,9 +274,9 @@ class MaglisPeerSession {
     if (localStream != null) {
       for (final track in localStream!.getAudioTracks()) {
         track.enabled = !isMicMuted;
-        try {
-          Helper.setMicrophoneMute(isMicMuted, track);
-        } catch (_) {}
+        unawaited(
+          Helper.setMicrophoneMute(isMicMuted, track).catchError((_) {}),
+        );
         try {
           final senders = await pc.getSenders();
           if (!senders.any((s) => s.track?.kind == 'audio')) {
@@ -430,9 +426,7 @@ class MaglisPeerSession {
         if (!list.any((t) => t.id == ev.track.id)) {
           list.add(ev.track);
         }
-        try {
-          Helper.setVolume(1.0, ev.track);
-        } catch (_) {}
+        unawaited(Helper.setVolume(1.0, ev.track).catchError((_) {}));
         if (peerStates[remoteId] !=
             RTCIceConnectionState.RTCIceConnectionStateConnected) {
           peerStates[remoteId] =
@@ -1085,9 +1079,9 @@ class MaglisPeerSession {
         if (localStream != null) {
           for (final track in localStream!.getAudioTracks()) {
             track.enabled = !isMicMuted;
-            try {
-              Helper.setMicrophoneMute(isMicMuted, track);
-            } catch (_) {}
+            unawaited(
+              Helper.setMicrophoneMute(isMicMuted, track).catchError((_) {}),
+            );
             try {
               final senders = await pc.getSenders();
               if (!senders.any((s) => s.track?.kind == 'audio')) {
@@ -1219,9 +1213,9 @@ class MaglisPeerSession {
           if (localStream != null) {
             for (final track in localStream!.getAudioTracks()) {
               track.enabled = true;
-              try {
-                Helper.setMicrophoneMute(false, track);
-              } catch (_) {}
+              unawaited(
+                Helper.setMicrophoneMute(false, track).catchError((_) {}),
+              );
               try {
                 final senders = await entry.value.getSenders();
                 if (!senders.any((s) => s.track?.kind == 'audio')) {
@@ -1242,9 +1236,7 @@ class MaglisPeerSession {
     } else {
       localStream?.getAudioTracks().forEach((t) {
         t.enabled = !muted;
-        try {
-          Helper.setMicrophoneMute(muted, t);
-        } catch (_) {}
+        unawaited(Helper.setMicrophoneMute(muted, t).catchError((_) {}));
       });
     }
   }
@@ -1321,10 +1313,8 @@ class MaglisPeerSession {
     final tracks = remoteTracks.remove(peerId);
     if (tracks != null) {
       for (final t in tracks) {
-        try {
-          t.enabled = false;
-          Helper.setVolume(0.0, t);
-        } catch (_) {}
+        t.enabled = false;
+        unawaited(Helper.setVolume(0.0, t).catchError((_) {}));
       }
     }
 

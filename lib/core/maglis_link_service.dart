@@ -35,16 +35,16 @@ class MaglisLinkService {
     final link = formatUrl(code);
     if (isArabic) {
       return '> إن الذين يتلون كتاب الله وأقاموا الصلاة وأنفقوا مما رزقناهم سرا وعلانية يرجون تجارة لن تبور\n\n'
-          'منتظرك في مجلس التلاوة في تطبيق "اتلو القران" ❤️\n\n'
+          'منتظرك في اجتماع التلاوة في تطبيق "اتلو القران" ❤️\n\n'
           '🔗 رابط الدخول:\n'
           '$link\n\n'
-          'رمز المجلس: $code';
+          'رمز الاجتماع: $code';
     } else {
       return '> Indeed, those who recite the Book of Allah and establish prayer and spend out of what We have provided them, secretly and publicly, expect a trade that will never perish.\n\n'
           'Waiting for you in our recitation circle on "Recite Quran" ❤️\n\n'
           '🔗 Direct Link:\n'
           '$link\n\n'
-          'Maglis Code: $code';
+          'Meeting Code: $code';
     }
   }
 

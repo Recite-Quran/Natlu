@@ -76,6 +76,7 @@ class AppSdkRunner {
   TajweedModel? _model;
   TajweedSession? _session;
   TajweedTakeDecoder? _decoder;
+  CalibrationProfile? _calibrationProfile;
   double? _calibratedQalqalahTau;
   ({int surah, int ayahFrom, int ayahTo})? _activeTakeRecitedRange;
   StreamSubscription<TajweedChunk>? _chunkSub;
@@ -92,6 +93,7 @@ class AppSdkRunner {
   bool _sawFinalChunk = false;
   bool _endedWithError = false;
   bool _downloadCancelled = false;
+  bool _prefetchStarted = false;
   bool _disposed = false;
 
   final StreamController<TranscriptionResult> _transcriptController =
@@ -131,7 +133,9 @@ class AppSdkRunner {
   bool get isInitialized => _model != null && !_disposed;
   int get currentStreamEpoch => _streamEpoch;
   int get minAcceptedEpoch => _minAcceptedEpoch;
+  CalibrationProfile? get calibrationProfile => _calibrationProfile;
   double? get calibratedQalqalahTau => _calibratedQalqalahTau;
+  int? get modelChunkMs => _model?.chunkMs();
   TajweedClient? get client => _client;
   TajweedSharing? get sharing => _client?.sharing;
 
@@ -211,6 +215,7 @@ class AppSdkRunner {
         final client = await _ensureClientLocked();
         _model = null;
         _decoder = null;
+        _calibrationProfile = null;
         _calibratedQalqalahTau = null;
         _activeTakeRecitedRange = null;
         await client.removeModels().timeout(_storageTimeout);
@@ -319,9 +324,18 @@ class AppSdkRunner {
       }
       _model = model;
       _decoder = TajweedTakeDecoder(vocab: model.tokens);
-      _calibratedQalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(
-        model,
-      );
+      _calibrationProfile = TajweedTakeDecoder.resolveCalibrationProfile(model);
+      _calibratedQalqalahTau = _calibrationProfile?.resolvedQalqalahTau() ??
+          TajweedTakeDecoder.resolveValidatedQalqalahTau(
+            model,
+          );
+      if (_clientFactory == null && !_prefetchStarted) {
+        _prefetchStarted = true;
+        // 4.2.2 client.model() opens cached builds immediately without prefetch;
+        // trigger a non-blocking prefetch so newer server releases stage for
+        // the next start even during short sessions.
+        unawaited(client.prefetch().catchError((_) {}));
+      }
       return model;
     });
   }
@@ -745,6 +759,7 @@ class AppSdkRunner {
     final model = _model;
     _model = null;
     _decoder = null;
+    _calibrationProfile = null;
     _calibratedQalqalahTau = null;
     _activeTakeRecitedRange = null;
     final client = _client;

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Warm linen paper matching the app's White theme background. -->
+    <color name="splash_background">#FAF8F5</color>
+</resources>

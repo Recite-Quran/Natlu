@@ -1,65 +1,100 @@
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 1. DESIGN TOKENS
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Centralized Design Tokens for all dialogs, modal sheets, and popups.
+/// Centralized design tokens for all dialogs, modal sheets, and popups.
+///
+/// Every value here delegates to the shared [UiRadius] / [UiShadow] scale so
+/// the whole app speaks one design language.
 abstract final class DialogTokens {
   // ── Radii ──
-  static const double dialogRadius = 26.0;
-  static const double sheetRadius = 28.0;
-  static const double handleRadius = 2.0;
-  static const double cardRadius = 18.0;
-  static const double buttonRadius = 12.0;
-  static const double pillRadius = 12.0;
+  static const double dialogRadius = UiRadius.sheet;
+  static const double sheetRadius = UiRadius.sheet;
+  static const double handleRadius = UiRadius.pill;
+  static const double cardRadius = UiRadius.lg;
+  static const double buttonRadius = UiRadius.md;
+  static const double pillRadius = UiRadius.pill;
 
   // ── Handle Dimensions ──
-  static const double handleWidth = 44.0;
+  static const double handleWidth = 38.0;
   static const double handleHeight = 4.0;
 
   // ── Insets & Sizing ──
-  static const double defaultDialogMaxWidth = 400.0;
-  static const double defaultSheetMaxHeightFactor = 0.85;
+  static const double defaultDialogMaxWidth = 404.0;
+  static const double defaultSheetMaxHeightFactor = 0.88;
+
+  /// The one height every bottom sheet in the app occupies.
+  static const double sheetHeightFactor = 0.65;
+
   static const EdgeInsets dialogInsetPadding =
-      EdgeInsets.symmetric(horizontal: 24, vertical: 24);
+      EdgeInsets.symmetric(horizontal: 20, vertical: 24);
   static const EdgeInsets dialogContentPadding = EdgeInsets.all(22);
 
   // ── Barrier Dimming ──
-  static final Color barrierColor = Colors.black.withValues(alpha: 0.54);
+  /// Light dim used by bottom sheets: the reading surface stays legible
+  /// behind the sheet, exactly like WhatsApp / Google Meet.
+  static const Color sheetBarrierColor = Color(0x4D000000); // black 30%
+
+  /// Palette-aware modal dim for centred dialogs: deeper on the OLED Black
+  /// theme so cards pop.
+  static Color get barrierColor => Colors.black.withValues(
+        alpha: AppState.instance.isDarkMode ? 0.72 : 0.42,
+      );
 
   // ── Borders ──
   static BorderSide borderSide(ThemeColors c, bool isDark) => BorderSide(
         color: isDark
-            ? Colors.white.withValues(alpha: 0.12)
-            : c.border.withValues(alpha: 0.28),
+            ? Colors.white.withValues(alpha: 0.08)
+            : c.border.withValues(alpha: 0.60),
         width: 1.0,
       );
 
   static BorderSide sheetBorderSide(ThemeColors c, bool isDark) => BorderSide(
         color: isDark
-            ? c.border.withValues(alpha: 0.35)
-            : c.border.withValues(alpha: 0.70),
+            ? Colors.white.withValues(alpha: 0.08)
+            : c.border.withValues(alpha: 0.65),
         width: 1.0,
       );
 
   // ── Elevation Shadows ──
-  static List<BoxShadow> dialogShadow(bool isDark) => [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.08),
-          blurRadius: 18,
-          offset: const Offset(0, 6),
-        ),
-      ];
+  static List<BoxShadow> dialogShadow(bool isDark) => UiShadow.card(isDark);
 
-  static List<BoxShadow> sheetShadow(bool isDark) => [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-          blurRadius: 16,
-          offset: const Offset(0, -4),
-        ),
-      ];
+  static List<BoxShadow> sheetShadow(bool isDark) => UiShadow.upward(isDark);
+}
+
+/// The one way this app presents a bottom sheet.
+///
+/// Every sheet — settings, surah, tajweed, error detail and the Quran Meeting
+/// sheet — goes through here, so they all share the same light dim, the same
+/// 220ms-in / 160ms-out motion and the same transparent Material wrapper.
+abstract final class AppSheets {
+  static Future<T?> show<T>(
+    BuildContext context, {
+    required WidgetBuilder builder,
+    bool useRootNavigator = false,
+    bool isDismissible = true,
+    bool enableDrag = true,
+    BoxConstraints? constraints,
+  }) {
+    return showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: useRootNavigator,
+      useSafeArea: false,
+      backgroundColor: Colors.transparent,
+      barrierColor: DialogTokens.sheetBarrierColor,
+      elevation: 0,
+      enableDrag: enableDrag,
+      isDismissible: isDismissible,
+      constraints: constraints,
+      sheetAnimationStyle: UiMotion.sheetAnimation,
+      builder: builder,
+    );
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -76,15 +111,12 @@ class AppDragHandle extends StatelessWidget {
     super.key,
     this.width = DialogTokens.handleWidth,
     this.height = DialogTokens.handleHeight,
-    this.padding = const EdgeInsets.only(top: 14, bottom: 12),
+    this.padding = const EdgeInsets.only(top: 10, bottom: 8),
   });
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final c = app.colors;
-    final isDark = app.isDarkMode;
-
+    final c = AppState.instance.colors;
     return Center(
       child: Padding(
         padding: padding,
@@ -92,101 +124,10 @@ class AppDragHandle extends StatelessWidget {
           width: width,
           height: height,
           decoration: BoxDecoration(
-            color: isDark ? c.border.withValues(alpha: 0.8) : c.border,
+            color: c.muted.withValues(alpha: 0.35),
             borderRadius: BorderRadius.circular(DialogTokens.handleRadius),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Standardized signature modal header for bottom sheets and dialogs.
-/// Displays Title + Subtitle on start, optional extra actions, and a tactile Close (X) button on end.
-class AppModalHeader extends StatelessWidget {
-  final String title;
-  final String? subtitle;
-  final Widget? leading;
-  final List<Widget>? actions;
-  final VoidCallback? onClose;
-  final bool showCloseButton;
-  final EdgeInsetsGeometry padding;
-
-  const AppModalHeader({
-    super.key,
-    required this.title,
-    this.subtitle,
-    this.leading,
-    this.actions,
-    this.onClose,
-    this.showCloseButton = true,
-    this.padding = const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final c = app.colors;
-    final isAr = app.isArabic;
-
-    return Padding(
-      padding: padding,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          if (leading != null) ...[
-            leading!,
-            const SizedBox(width: 12),
-          ],
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: isAr ? 0.0 : -0.2,
-                  ),
-                ),
-                if (subtitle != null && subtitle!.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle!,
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (actions != null) ...actions!,
-          if (showCloseButton)
-            IconButton(
-              tooltip: isAr ? 'إغلاق' : 'Close',
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              onPressed: () {
-                if (onClose != null) {
-                  onClose!();
-                } else if (Navigator.of(context).canPop()) {
-                  Navigator.of(context).pop();
-                }
-              },
-              icon: Icon(
-                Icons.close_rounded,
-                color: c.muted,
-                size: 20,
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -196,6 +137,7 @@ class AppModalHeader extends StatelessWidget {
 class AppScaleButton extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final double scaleDown;
   final Duration duration;
 
@@ -203,8 +145,9 @@ class AppScaleButton extends StatefulWidget {
     super.key,
     required this.child,
     required this.onTap,
+    this.onLongPress,
     this.scaleDown = 0.96,
-    this.duration = const Duration(milliseconds: 110),
+    this.duration = UiMotion.instant,
   });
 
   @override
@@ -221,9 +164,8 @@ class _AppScaleButtonState extends State<AppScaleButton> {
       onTapDown: (_) => setState(() => _isDown = true),
       onTapUp: (_) => setState(() => _isDown = false),
       onTapCancel: () => setState(() => _isDown = false),
-      onTap: () {
-        widget.onTap();
-      },
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: AnimatedScale(
         scale: _isDown ? widget.scaleDown : 1.0,
         duration: widget.duration,
@@ -234,7 +176,7 @@ class _AppScaleButtonState extends State<AppScaleButton> {
   }
 }
 
-/// Ultra-smooth segmented pill selector used across sheets and dialogs.
+/// Smooth segmented pill selector (iOS / Meet style).
 class AppSegmentedPillSelector extends StatelessWidget {
   final List<String> labels;
   final List<IconData>? icons;
@@ -250,37 +192,27 @@ class AppSegmentedPillSelector extends StatelessWidget {
     required this.selected,
     required this.c,
     required this.onSelected,
-    this.height = 38.0,
+    this.height = 40.0,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = AppState.instance.isDarkMode;
-
     return Container(
       height: height,
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(3.5),
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.05)
-            : Colors.black.withValues(alpha: 0.04),
+        color: isDark ? Colors.white.withValues(alpha: 0.05) : c.surfaceHigh,
         borderRadius: BorderRadius.circular(DialogTokens.pillRadius),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-          width: 0.8,
-        ),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final pillWidth = constraints.maxWidth / labels.length;
-
           return Stack(
             children: [
               AnimatedPositioned(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
+                duration: UiMotion.normal,
+                curve: UiMotion.curve,
                 left: Directionality.of(context) == TextDirection.ltr
                     ? selected * pillWidth
                     : (labels.length - 1 - selected) * pillWidth,
@@ -289,19 +221,14 @@ class AppSegmentedPillSelector extends StatelessWidget {
                 width: pillWidth,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF22293F) : Colors.white,
-                    borderRadius: BorderRadius.circular(DialogTokens.pillRadius - 2),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.12)
-                          : Colors.black.withValues(alpha: 0.06),
-                      width: 0.8,
-                    ),
+                    color: isDark ? c.surfaceVariant : c.surface,
+                    borderRadius: BorderRadius.circular(DialogTokens.pillRadius),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.06),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
+                        color: Colors.black
+                            .withValues(alpha: isDark ? 0.32 : 0.07),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
@@ -310,15 +237,9 @@ class AppSegmentedPillSelector extends StatelessWidget {
               Row(
                 children: List.generate(labels.length, (i) {
                   final isSel = i == selected;
-                  final activeColor = isDark
-                      ? const Color(0xFF10B981)
-                      : const Color(0xFF059669);
-
                   return Expanded(
                     child: GestureDetector(
-                      onTap: () {
-                        onSelected(i);
-                      },
+                      onTap: () => onSelected(i),
                       behavior: HitTestBehavior.opaque,
                       child: Center(
                         child: Row(
@@ -329,18 +250,27 @@ class AppSegmentedPillSelector extends StatelessWidget {
                               Icon(
                                 icons![i],
                                 size: 16,
-                                color: isSel ? activeColor : c.muted,
+                                color: isSel ? c.primary : c.muted,
                               ),
                               const SizedBox(width: 6),
                             ],
-                            AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 180),
-                              style: TextStyle(
-                                color: isSel ? activeColor : c.muted,
-                                fontSize: 13,
-                                fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                            Flexible(
+                              child: AnimatedDefaultTextStyle(
+                                duration: UiMotion.fast,
+                                style: TextStyle(
+                                  color: isSel ? c.text : c.muted,
+                                  fontFamily: UiFont.display,
+                                  fontSize: 13,
+                                  fontWeight:
+                                      isSel ? FontWeight.w700 : FontWeight.w500,
+                                ),
+                                child: Text(
+                                  labels[i],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                ),
                               ),
-                              child: Text(labels[i]),
                             ),
                           ],
                         ),
@@ -357,7 +287,7 @@ class AppSegmentedPillSelector extends StatelessWidget {
   }
 }
 
-/// Reusable Hero Icon badge displayed prominently at the top of dialogs.
+/// Hero icon badge displayed prominently at the top of dialogs.
 class AppDialogHeroIcon extends StatelessWidget {
   final IconData icon;
   final Color? color;
@@ -369,8 +299,8 @@ class AppDialogHeroIcon extends StatelessWidget {
     super.key,
     required this.icon,
     this.color,
-    this.iconSize = 32,
-    this.padding = 16,
+    this.iconSize = 28,
+    this.padding = 14,
     this.isCircle = true,
   });
 
@@ -382,20 +312,28 @@ class AppDialogHeroIcon extends StatelessWidget {
     final tint = color ?? c.primary;
 
     return Container(
-      padding: EdgeInsets.all(padding),
+      padding: EdgeInsets.all(padding * 0.30),
       decoration: BoxDecoration(
-        color: tint.withValues(alpha: isDark ? 0.14 : 0.09),
         shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
-        borderRadius: isCircle ? null : BorderRadius.circular(16),
-        border: Border.all(
-          color: tint.withValues(alpha: isDark ? 0.28 : 0.20),
-          width: 1,
+        borderRadius: isCircle ? null : BorderRadius.circular(UiRadius.lg),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            tint.withValues(alpha: isDark ? 0.20 : 0.13),
+            tint.withValues(alpha: isDark ? 0.09 : 0.06),
+          ],
         ),
+        border: Border.all(color: tint.withValues(alpha: 0.18)),
       ),
-      child: Icon(
-        icon,
-        color: tint,
-        size: iconSize,
+      child: Container(
+        padding: EdgeInsets.all(padding * 0.70),
+        decoration: BoxDecoration(
+          shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+          borderRadius: isCircle ? null : BorderRadius.circular(UiRadius.md),
+          color: tint.withValues(alpha: isDark ? 0.16 : 0.10),
+        ),
+        child: Icon(icon, color: tint, size: iconSize),
       ),
     );
   }
@@ -421,34 +359,33 @@ class AppDialogInfoBanner extends StatelessWidget {
     final app = AppState.instance;
     final c = app.colors;
     final isDark = app.isDarkMode;
-    final accent = accentColor ?? c.primary;
+    final accent = accentColor ?? c.muted;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: isDark ? 0.08 : 0.06),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: accent.withValues(alpha: isDark ? 0.22 : 0.15),
-          width: 0.8,
-        ),
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.045)
+            : c.surfaceHigh.withValues(alpha: 0.8),
+        borderRadius: BorderRadius.circular(UiRadius.md),
+        border: Border.all(color: accent.withValues(alpha: 0.12)),
       ),
       child: icon != null
           ? Row(
-              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(icon, size: 16, color: accent),
-                const SizedBox(width: 8),
+                Icon(icon, size: 17, color: accent),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
                     text,
                     textAlign: textAlign,
-                    style: TextStyle(
-                      color: accent,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      height: 1.35,
+                    style: UiType.caption(
+                      c.textSecondary,
+                      size: 12.5,
+                      weight: FontWeight.w500,
+                      height: 1.4,
                     ),
                   ),
                 ),
@@ -457,11 +394,11 @@ class AppDialogInfoBanner extends StatelessWidget {
           : Text(
               text,
               textAlign: textAlign,
-              style: TextStyle(
-                color: accent,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                height: 1.35,
+              style: UiType.caption(
+                c.textSecondary,
+                size: 12.5,
+                weight: FontWeight.w500,
+                height: 1.4,
               ),
             ),
     );
@@ -498,65 +435,75 @@ class AppDialogActionButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
+    final isDark = app.isDarkMode;
 
-    final primaryBtn = ElevatedButton(
-      onPressed: primary.isLoading
-          ? null
-          : () {
-              primary.onPressed();
-            },
-      style: ElevatedButton.styleFrom(
-        backgroundColor: primary.isDestructive ? c.red : c.primary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        padding: const EdgeInsets.symmetric(vertical: 13),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+    final Color face = primary.isDestructive ? c.red : c.primary;
+    final Color ink = primary.isDestructive ? Colors.white : c.onPrimary;
+
+    final primaryBtn = SizedBox(
+      height: 52,
+      child: FilledButton(
+        onPressed: primary.isLoading ? null : primary.onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: face,
+          foregroundColor: ink,
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          minimumSize: const Size(0, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+          ),
         ),
+        child: primary.isLoading
+            ? SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(ink),
+                ),
+              )
+            : FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  primary.label,
+                  maxLines: 1,
+                  style: UiType.button(ink, size: 15),
+                ),
+              ),
       ),
-      child: primary.isLoading
-          ? const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-              ),
-            )
-          : Text(
-              primary.label,
-              style: const TextStyle(
-                fontSize: 15.5,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
     );
 
     if (secondary == null) {
-      return SizedBox(
-        width: double.infinity,
-        child: primaryBtn,
-      );
+      return SizedBox(width: double.infinity, child: primaryBtn);
     }
 
-    final secondaryBtn = TextButton(
-      onPressed: secondary!.isLoading
-          ? null
-          : () {
-              secondary!.onPressed();
-            },
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(vertical: 13),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+    final secondaryBtn = SizedBox(
+      height: 52,
+      child: TextButton(
+        onPressed: secondary!.isLoading ? null : secondary!.onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: secondary!.isDestructive ? c.red : c.textSecondary,
+          backgroundColor: isDark
+              ? Colors.white.withValues(alpha: 0.045)
+              : c.surfaceHigh.withValues(alpha: 0.7),
+          minimumSize: const Size(0, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+          ),
         ),
-      ),
-      child: Text(
-        secondary!.label,
-        style: TextStyle(
-          color: secondary!.isDestructive ? c.red : c.muted,
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            secondary!.label,
+            maxLines: 1,
+            style: UiType.button(
+              secondary!.isDestructive ? c.red : c.textSecondary,
+              size: 14.5,
+            ),
+          ),
         ),
       ),
     );
@@ -564,8 +511,8 @@ class AppDialogActionButtons extends StatelessWidget {
     return Row(
       children: [
         Expanded(child: secondaryBtn),
-        const SizedBox(width: 12),
-        Expanded(child: primaryBtn),
+        const SizedBox(width: 10),
+        Expanded(flex: 1, child: primaryBtn),
       ],
     );
   }
@@ -646,7 +593,7 @@ class AppDialog extends StatelessWidget {
                   alignment: AlignmentDirectional.topEnd,
                   child: topTrailing!,
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
               ],
               if (heroIcon != null) ...[
                 Center(child: heroIcon!),
@@ -657,33 +604,27 @@ class AppDialog extends StatelessWidget {
                   title!,
                   textAlign: TextAlign.center,
                   style: titleStyle ??
-                      TextStyle(
-                        color: c.text,
-                        fontSize: titleFontSize ?? 18.5,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: isAr ? 0.0 : -0.3,
-                        height: isAr ? 1.3 : 1.2,
+                      UiType.title(
+                        c.text,
+                        isAr: isAr,
+                        size: titleFontSize ?? 19.5,
                       ),
                 ),
                 if (subtitle != null || banner != null || effectiveContent != null)
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
               ],
               if (subtitle != null) ...[
                 Text(
                   subtitle!,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: c.muted,
-                    fontSize: 14.5,
-                    height: 1.5,
-                  ),
+                  style: UiType.body(c.textSecondary, size: 14),
                 ),
                 if (banner != null || effectiveContent != null)
                   const SizedBox(height: 14),
               ],
               if (banner != null) ...[
                 banner!,
-                if (effectiveContent != null) const SizedBox(height: 16),
+                if (effectiveContent != null) const SizedBox(height: 14),
               ],
               if (effectiveContent != null) ...[
                 if (scrollable)
@@ -697,10 +638,10 @@ class AppDialog extends StatelessWidget {
                   effectiveContent,
               ],
               if (customActions != null) ...[
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
                 customActions!,
               ] else if (primaryAction != null) ...[
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
                 AppDialogActionButtons(
                   primary: primaryAction!,
                   secondary: secondaryAction,
@@ -723,11 +664,21 @@ class AppDialog extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: c.surface,
                   borderRadius: BorderRadius.circular(DialogTokens.dialogRadius),
-                  border: Border.fromBorderSide(DialogTokens.borderSide(c, isDark)),
+                  border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : c.border.withValues(alpha: 0.55),
+                    width: 1,
+                  ),
                   boxShadow: DialogTokens.dialogShadow(isDark),
                 ),
                 padding: padding,
-                child: dialogContent,
+                child: scrollable
+                    ? dialogContent
+                    : SingleChildScrollView(
+                        physics: const ClampingScrollPhysics(),
+                        child: dialogContent,
+                      ),
               ),
             ),
           );
@@ -794,9 +745,8 @@ class AppBottomSheet extends StatelessWidget {
               ? headerBuilder!(context, c, isAr, isDark)
               : header;
 
-          final effectiveChild = builder != null
-              ? builder!(context, c, isAr, isDark)
-              : child!;
+          final effectiveChild =
+              builder != null ? builder!(context, c, isAr, isDark) : child!;
 
           return Directionality(
             textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
@@ -816,8 +766,12 @@ class AppBottomSheet extends StatelessWidget {
                   borderRadius: const BorderRadius.vertical(
                     top: Radius.circular(DialogTokens.sheetRadius),
                   ),
-                  border: Border.fromBorderSide(
-                    DialogTokens.sheetBorderSide(c, isDark),
+                  border: Border(
+                    top: BorderSide(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : c.border.withValues(alpha: 0.60),
+                    ),
                   ),
                   boxShadow: DialogTokens.sheetShadow(isDark),
                 ),
@@ -861,4 +815,3 @@ class AppBottomSheet extends StatelessWidget {
     );
   }
 }
-

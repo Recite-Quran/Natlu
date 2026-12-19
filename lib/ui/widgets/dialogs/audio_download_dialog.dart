@@ -1,14 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../../audio/quran_download_service.dart';
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-/// Ultra-lightweight modal dialog for downloading Quran recitation.
-///
-/// Fingerprint:
-/// - Built on [AppDialog] and [DialogTokens] for 100% theme consistency.
-/// - Single unified Surah table with 120 FPS fixed-extent list.
-/// - Real-time zero-lag size calculation via O(1) in-memory lookup.
+/// Modal dialog for downloading Quran recitation for offline listening.
 class AudioDownloadDialog extends StatefulWidget {
   const AudioDownloadDialog({super.key});
 
@@ -66,7 +62,8 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
       _selected.fold(0.0, (sum, s) => sum + (_remainingMap[s] ?? 0.0));
 
   void _toggleSurah(int s) {
-    setState(() => _selected.contains(s) ? _selected.remove(s) : _selected.add(s));
+    setState(
+        () => _selected.contains(s) ? _selected.remove(s) : _selected.add(s));
   }
 
   void _toggleAll() {
@@ -111,16 +108,27 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
             heroIcon: AppDialogHeroIcon(
               icon: isDownloading
                   ? Icons.downloading_rounded
-                  : Icons.cloud_download_rounded,
+                  : Icons.headphones_rounded,
+              color: c.primary,
               iconSize: 26,
-              padding: 12,
+              padding: 13,
             ),
             title: isDownloading
-                ? (isAr ? 'جاري التحميل' : 'Downloading')
-                : (isAr ? 'تحميل التلاوة' : 'Download Recitation'),
-            content: isDownloading
-                ? _buildDownloading(c, isAr, isDark)
-                : _buildSelection(context, c, isAr, isDark),
+                ? (isAr ? 'جاري التنزيل' : 'Downloading')
+                : (isAr ? 'تنزيل التلاوة' : 'Download recitations'),
+            subtitle: isDownloading
+                ? null
+                : (isAr
+                    ? 'اختر السور التي تريد سماعها بدون اتصال'
+                    : 'Pick the surahs you want to listen to offline'),
+            content: AnimatedSwitcher(
+              duration: UiMotion.normal,
+              switchInCurve: UiMotion.curve,
+              switchOutCurve: Curves.easeIn,
+              child: isDownloading
+                  ? _buildDownloading(c, isAr, isDark)
+                  : _buildSelection(context, c, isAr, isDark),
+            ),
           ),
         );
       },
@@ -135,96 +143,113 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
     bool isDark,
   ) {
     final allSelected = _selected.length == 114;
+    final someSelected = _selected.isNotEmpty;
     final remainingMb = _totalRemainingMb;
-    final canDownload = _selected.isNotEmpty && remainingMb > 0;
+    final canDownload = someSelected && remainingMb > 0;
     final tableHeight =
-        (MediaQuery.sizeOf(context).height * 0.35).clamp(180.0, 260.0);
+        (MediaQuery.sizeOf(context).height * 0.34).clamp(180.0, 250.0);
+    final double textScale =
+        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
+    final double rowExtent = 48.0 + (textScale - 1.0) * 16.0;
 
     return Column(
+      key: const ValueKey('download_selection'),
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 12),
-        // Toolbar: Select All Checkbox + Surah Counter
+        const SizedBox(height: 4),
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _toggleAll,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    allSelected
-                        ? Icons.check_box_rounded
-                        : (_selected.isEmpty
-                            ? Icons.check_box_outline_blank_rounded
-                            : Icons.indeterminate_check_box_rounded),
-                    size: 20,
-                    color: allSelected || _selected.isNotEmpty ? c.primary : c.muted,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    allSelected
-                        ? (isAr ? 'إلغاء تحديد الكل' : 'Deselect All')
-                        : (isAr ? 'تحديد الكل' : 'Select All'),
-                    style: TextStyle(
-                      fontFamily: 'cairo',
-                      color: c.text,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: AppScaleButton(
+                  onTap: _toggleAll,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: someSelected
+                          ? c.primary.withValues(alpha: isDark ? 0.16 : 0.09)
+                          : (isDark
+                              ? Colors.white.withValues(alpha: 0.05)
+                              : c.surfaceHigh),
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          allSelected
+                              ? Icons.check_circle_rounded
+                              : (someSelected
+                                  ? Icons.remove_circle_outline_rounded
+                                  : Icons.radio_button_unchecked_rounded),
+                          size: 17,
+                          color: someSelected ? c.primary : c.muted,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              allSelected
+                                  ? (isAr ? 'إلغاء تحديد الكل' : 'Deselect All')
+                                  : (isAr ? 'تحديد الكل' : 'Select All'),
+                              maxLines: 1,
+                              style: UiType.chip(
+                                someSelected ? c.primary : c.text,
+                                size: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             Text(
               isAr
                   ? '${QuranTypography.toArabicDigits(_selected.length)} / ١١٤'
                   : '${_selected.length} / 114',
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: c.muted,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-              ),
+              maxLines: 1,
+              style: UiType.number(c.muted, size: 12, letterSpacing: 0.3),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-
-        // Surahs Table (120 FPS fixed-extent ListView)
+        const SizedBox(height: 10),
         Container(
           height: tableHeight,
           decoration: BoxDecoration(
             color: isDark
                 ? Colors.white.withValues(alpha: 0.03)
-                : Colors.black.withValues(alpha: 0.02),
-            borderRadius: BorderRadius.circular(DialogTokens.cardRadius),
-            border: Border.all(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : Colors.black.withValues(alpha: 0.06),
-              width: 1,
-            ),
+                : c.surfaceHigh.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(UiRadius.md),
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(DialogTokens.cardRadius),
+            borderRadius: BorderRadius.circular(UiRadius.md),
             child: ListView.builder(
               physics: const BouncingScrollPhysics(),
               itemCount: 114,
-              itemExtent: 42.0,
+              itemExtent: rowExtent,
               itemBuilder: (context, idx) {
                 final s = idx + 1;
                 final isSel = _selected.contains(s);
                 final isDown = _downloaded.contains(s);
                 final name = QuranMetadata.getSurahNameArabic(s);
-                final sizeMb =
-                    ((QuranMetadata.getAyahCount(s) * 95) / 1024).toStringAsFixed(1);
+                final sizeMb = ((QuranMetadata.getAyahCount(s) * 95) / 1024)
+                    .toStringAsFixed(1);
 
                 return Material(
-                  color: Colors.transparent,
+                  color: isSel
+                      ? c.primary.withValues(alpha: isDark ? 0.08 : 0.05)
+                      : Colors.transparent,
                   child: InkWell(
                     onTap: () => _toggleSurah(s),
                     child: Container(
@@ -235,62 +260,104 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
                                 bottom: BorderSide(
                                   color: isDark
                                       ? Colors.white.withValues(alpha: 0.05)
-                                      : Colors.black.withValues(alpha: 0.04),
-                                  width: 0.6,
+                                      : c.border.withValues(alpha: 0.45),
+                                  width: 0.7,
                                 ),
                               )
                             : null,
                       ),
                       child: Row(
                         children: [
-                          Icon(
-                            isSel
-                                ? Icons.check_box_rounded
-                                : Icons.check_box_outline_blank_rounded,
-                            size: 19,
-                            color: isSel ? c.primary : c.muted.withValues(alpha: 0.45),
+                          AnimatedContainer(
+                            duration: UiMotion.fast,
+                            width: 21,
+                            height: 21,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isSel ? c.primary : Colors.transparent,
+                              border: Border.all(
+                                color: isSel
+                                    ? c.primary
+                                    : c.muted.withValues(alpha: 0.45),
+                                width: 1.6,
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: AnimatedScale(
+                              duration: UiMotion.fast,
+                              scale: isSel ? 1 : 0,
+                              curve: Curves.easeOutBack,
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: 13,
+                                color: c.onPrimary,
+                              ),
+                            ),
                           ),
                           const SizedBox(width: 10),
-                          SizedBox(
-                            width: 24,
-                            child: Text(
-                              isAr ? QuranTypography.toArabicDigits(s) : '$s',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontFamily: 'cairo',
-                                color: c.muted,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                          Container(
+                            width: 26,
+                            height: 26,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: isSel
+                                  ? c.primary
+                                      .withValues(alpha: isDark ? 0.18 : 0.10)
+                                  : (isDark
+                                      ? Colors.white.withValues(alpha: 0.05)
+                                      : c.surface),
+                              shape: BoxShape.circle,
+                            ),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                isAr ? QuranTypography.toArabicDigits(s) : '$s',
+                                style: UiType.number(
+                                  isSel ? c.primary : c.muted,
+                                  size: 10.5,
+                                  letterSpacing: 0,
+                                ),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
+                            flex: 2,
                             child: Text(
                               name,
-                              style: TextStyle(
-                                fontFamily: 'cairo',
-                                fontSize: 14,
-                                fontWeight: isSel ? FontWeight.w600 : FontWeight.w500,
-                                color: isSel ? c.text : c.textSecondary,
-                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: UiType.rowTitle(
+                                isSel ? c.text : c.textSecondary,
+                                isAr: true,
+                              ).copyWith(fontSize: 14),
                             ),
                           ),
-                          if (isDown) ...[
-                            const Icon(
-                              Icons.check_circle_outline_rounded,
-                              size: 13,
-                              color: Color(0xFF10B981),
+                          if (isDown)
+                            Padding(
+                              padding: const EdgeInsetsDirectional.only(start: 6),
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: 14,
+                                color: c.green,
+                              ),
                             ),
-                            const SizedBox(width: 4),
-                          ],
-                          Text(
-                            isAr ? '${QuranTypography.toArabicDigits(sizeMb)} م.ب' : '$sizeMb MB',
-                            style: TextStyle(
-                              fontFamily: 'cairo',
-                              color: isDown ? const Color(0xFF10B981) : c.muted,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
+                          Flexible(
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.only(start: 8),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  isAr
+                                      ? '${QuranTypography.toArabicDigits(sizeMb)} م.ب'
+                                      : '$sizeMb MB',
+                                  maxLines: 1,
+                                  style: UiType.chip(
+                                    isDown ? c.green : c.muted,
+                                    size: 11.5,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ],
@@ -302,89 +369,101 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
             ),
           ),
         ),
-        const SizedBox(height: 14),
-
-        // Total Download Size
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              isAr ? 'حجم التحميل' : 'Download Size',
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: c.muted,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          decoration: BoxDecoration(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.045)
+                : c.surfaceHigh.withValues(alpha: 0.75),
+            borderRadius: BorderRadius.circular(UiRadius.md),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.sd_storage_rounded, size: 18, color: c.primary),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  isAr ? 'حجم التنزيل' : 'Download size',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: UiType.body(c.textSecondary, size: 13),
+                ),
               ),
-            ),
-            Text(
-              _loading
-                  ? '...'
-                  : (_selected.isEmpty
-                      ? (isAr ? '٠ م.ب' : '0 MB')
-                      : (remainingMb <= 0
-                          ? (isAr ? 'محمّلة بالكامل' : 'Cached')
-                          : (isAr
-                              ? '${QuranTypography.toArabicDigits(remainingMb.toStringAsFixed(1))} ميجابايت'
-                              : '${remainingMb.toStringAsFixed(1)} MB'))),
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: remainingMb > 0 ? c.primary : const Color(0xFF10B981),
-                fontSize: 13.5,
-                fontWeight: FontWeight.bold,
+              const SizedBox(width: 8),
+              Text(
+                _loading
+                    ? '...'
+                    : (_selected.isEmpty
+                        ? (isAr ? '٠ م.ب' : '0 MB')
+                        : (remainingMb <= 0
+                            ? (isAr ? 'محمّلة' : 'Downloaded')
+                            : (isAr
+                                ? '${QuranTypography.toArabicDigits(remainingMb.toStringAsFixed(1))} م.ب'
+                                : '${remainingMb.toStringAsFixed(1)} MB'))),
+                maxLines: 1,
+                style: UiType.number(
+                  remainingMb > 0 ? c.primary : c.green,
+                  size: 13,
+                  letterSpacing: 0,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-        const SizedBox(height: 16),
-
-        // Action Buttons: Cancel / Download
+        const SizedBox(height: 14),
         Row(
           children: [
             Expanded(
               child: TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                },
+                onPressed: () => Navigator.pop(context),
                 style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  minimumSize: const Size(0, 48),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+                    borderRadius: BorderRadius.circular(UiRadius.button),
                   ),
                 ),
                 child: Text(
                   isAr ? 'إلغاء' : 'Cancel',
-                  style: TextStyle(
-                    fontFamily: 'cairo',
-                    color: c.muted,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  maxLines: 1,
+                  style: UiType.button(c.textSecondary, size: 14.5),
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Expanded(
-              child: ElevatedButton(
+              flex: 2,
+              child: FilledButton(
                 onPressed: canDownload ? _start : null,
-                style: ElevatedButton.styleFrom(
+                style: FilledButton.styleFrom(
                   backgroundColor: c.primary,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: c.primary.withValues(alpha: 0.25),
-                  disabledForegroundColor: Colors.white.withValues(alpha: 0.5),
+                  foregroundColor: c.onPrimary,
+                  disabledBackgroundColor:
+                      c.primary.withValues(alpha: 0.35),
+                  disabledForegroundColor: c.onPrimary.withValues(alpha: 0.8),
                   elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  minimumSize: const Size(0, 48),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+                    borderRadius: BorderRadius.circular(UiRadius.button),
                   ),
                 ),
-                child: Text(
-                  isAr ? 'تحميل' : 'Download',
-                  style: const TextStyle(
-                    fontFamily: 'cairo',
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.download_rounded, size: 19, color: c.onPrimary),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          isAr ? 'تنزيل' : 'Download',
+                          maxLines: 1,
+                          style: UiType.button(c.onPrimary, size: 14.5),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -397,152 +476,187 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
   // ── Downloading View ──
   Widget _buildDownloading(ThemeColors c, bool isAr, bool isDark) {
     final srv = QuranDownloadService.instance;
-    final progress = srv.progress.value;
+    final progress = srv.progress.value.clamp(0.0, 1.0);
     final isPaused = srv.isPaused.value;
-    final percent = (progress * 100).clamp(0.0, 100.0).toStringAsFixed(1);
+    final percent = (progress * 100).toStringAsFixed(0);
     final msg = srv.statusMessage.value;
+    final accent = isPaused ? c.warning : c.primary;
 
     return Column(
+      key: const ValueKey('download_progress'),
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const SizedBox(height: 12),
+        Center(
+          child: SizedBox(
+            width: 116,
+            height: 116,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox.expand(
+                  child: CircularProgressIndicator(
+                    value: progress,
+                    strokeWidth: 7,
+                    strokeCap: StrokeCap.round,
+                    backgroundColor: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : c.border.withValues(alpha: 0.55),
+                    valueColor: AlwaysStoppedAnimation<Color>(accent),
+                  ),
+                ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isAr
+                          ? '${QuranTypography.toArabicDigits(percent)}٪'
+                          : '$percent%',
+                      style: UiType.number(c.text, size: 24, letterSpacing: 0),
+                    ),
+                    const SizedBox(height: 4),
+                    Icon(
+                      isPaused
+                          ? Icons.pause_rounded
+                          : Icons.downloading_rounded,
+                      color: accent,
+                      size: 18,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
         const SizedBox(height: 14),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            Text(
-              isAr ? '${QuranTypography.toArabicDigits(percent)}٪' : '$percent%',
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: c.primary,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                letterSpacing: -0.5,
-              ),
-            ),
-            Text(
-              isAr
-                  ? '${QuranTypography.toArabicDigits(srv.downloadedMb.value.toStringAsFixed(1))} / ${QuranTypography.toArabicDigits(srv.totalMb.value.toStringAsFixed(1))} م.ب'
-                  : '${srv.downloadedMb.value.toStringAsFixed(1)} / ${srv.totalMb.value.toStringAsFixed(1)} MB',
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: c.muted,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+        Center(
+          child: Text(
+            isAr
+                ? '${QuranTypography.toArabicDigits(srv.downloadedMb.value.toStringAsFixed(1))} / ${QuranTypography.toArabicDigits(srv.totalMb.value.toStringAsFixed(1))} م.ب'
+                : '${srv.downloadedMb.value.toStringAsFixed(1)} / ${srv.totalMb.value.toStringAsFixed(1)} MB',
+            style: UiType.number(c.textSecondary, size: 13, letterSpacing: 0.2),
+          ),
         ),
         const SizedBox(height: 10),
-        Container(
-          height: 8,
-          decoration: BoxDecoration(
-            color: isDark ? Colors.white.withValues(alpha: 0.10) : Colors.black.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(
-              value: progress.clamp(0.0, 1.0),
-              backgroundColor: Colors.transparent,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                isPaused ? const Color(0xFFF59E0B) : c.primary,
-              ),
-            ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(UiRadius.hair),
+          child: LinearProgressIndicator(
+            minHeight: 5,
+            value: progress,
+            backgroundColor:
+                c.border.withValues(alpha: isDark ? 0.35 : 0.6),
+            valueColor: AlwaysStoppedAnimation<Color>(accent),
           ),
         ),
         const SizedBox(height: 10),
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Expanded(
               child: Text(
-                msg.isNotEmpty ? msg : (isAr ? 'جاري التحميل...' : 'Downloading...'),
+                msg.isNotEmpty
+                    ? msg
+                    : (isPaused
+                        ? (isAr ? 'التنزيل متوقف مؤقتاً' : 'Download paused')
+                        : (isAr ? 'جاري التنزيل...' : 'Downloading...')),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'cairo',
-                  color: c.textSecondary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
+                style: UiType.caption(c.textSecondary, size: 12),
               ),
             ),
             const SizedBox(width: 8),
             Text(
               isAr
-                  ? '${QuranTypography.toArabicDigits(srv.completedAyahs.value)} / ${QuranTypography.toArabicDigits(srv.totalAyahs.value)}'
-                  : '${srv.completedAyahs.value} / ${srv.totalAyahs.value}',
-              style: TextStyle(
-                fontFamily: 'cairo',
-                color: c.muted,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
-              ),
+                  ? '${QuranTypography.toArabicDigits(srv.completedAyahs.value)} / ${QuranTypography.toArabicDigits(srv.totalAyahs.value)} آية'
+                  : '${srv.completedAyahs.value} / ${srv.totalAyahs.value} ayahs',
+              style: UiType.chip(c.muted, size: 11),
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         Row(
           children: [
-            TextButton(
-              onPressed: () {
-                srv.cancelDownload();
-                Navigator.pop(context);
-              },
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+            Expanded(
+              child: TextButton(
+                onPressed: () {
+                  srv.cancelDownload();
+                  Navigator.pop(context);
+                },
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(UiRadius.button),
+                  ),
                 ),
-              ),
-              child: Text(
-                isAr ? 'إلغاء' : 'Cancel',
-                style: TextStyle(
-                  fontFamily: 'cairo',
-                  color: c.red,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
+                child: Text(
+                  isAr ? 'إلغاء' : 'Cancel',
+                  maxLines: 1,
+                  style: UiType.button(c.red, size: 13.5),
                 ),
               ),
             ),
-            const Spacer(),
-            IconButton(
-              onPressed: () {
-                isPaused ? srv.resumeDownload() : srv.pauseDownload();
-              },
-              icon: Icon(
-                isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                color: c.primary,
-                size: 22,
-              ),
-              tooltip: isPaused
+            const SizedBox(width: 6),
+            Tooltip(
+              message: isPaused
                   ? (isAr ? 'استئناف' : 'Resume')
                   : (isAr ? 'إيقاف مؤقت' : 'Pause'),
-            ),
-            const SizedBox(width: 4),
-            ElevatedButton(
-              onPressed: () {
-                srv.setMinimized(true);
-                Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: c.primary,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(DialogTokens.buttonRadius),
+              child: AppScaleButton(
+                onTap: () {
+                  isPaused ? srv.resumeDownload() : srv.pauseDownload();
+                },
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: isDark ? 0.18 : 0.11),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                    color: accent,
+                    size: 22,
+                  ),
                 ),
               ),
-              child: Text(
-                isAr ? 'تصغير' : 'Minimize',
-                style: const TextStyle(
-                  fontFamily: 'cairo',
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: FilledButton(
+                onPressed: () {
+                  srv.setMinimized(true);
+                  Navigator.pop(context);
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.primary,
+                  foregroundColor: c.onPrimary,
+                  elevation: 0,
+                  minimumSize: const Size(0, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(UiRadius.button),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.picture_in_picture_alt_rounded,
+                      size: 17,
+                      color: c.onPrimary,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          isAr ? 'تصغير' : 'Minimize',
+                          maxLines: 1,
+                          style: UiType.button(c.onPrimary, size: 13.5),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

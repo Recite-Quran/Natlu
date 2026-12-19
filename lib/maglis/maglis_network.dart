@@ -276,9 +276,9 @@ class MaglisNetworkEngine {
       if (!kIsWeb &&
           (defaultTargetPlatform == TargetPlatform.android ||
               defaultTargetPlatform == TargetPlatform.iOS)) {
-        try {
-          Helper.setMicrophoneMute(false, track);
-        } catch (_) {}
+        unawaited(
+          Helper.setMicrophoneMute(false, track).catchError((_) {}),
+        );
       }
     });
     _peerSession.isMicMuted = false;

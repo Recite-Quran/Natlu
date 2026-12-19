@@ -1,22 +1,35 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/app_state.dart';
+import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 1. APP GUIDE & HOW-TO DIALOG
+// 1. APP GUIDE & WELCOME TOUR
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Ultra-lightweight user guide explaining:
-/// 1. Voice recitation with mic & word status colors.
-/// 2. Hifz / Hide Verse Mode (revealing words on recitation).
-/// 3. Audio recitation & word pronunciation.
-/// 4. Voice search inside Surah list.
-/// 5. Quran Maglis live peer rooms.
-class AppGuideDialog extends StatelessWidget {
+class _GuideStep {
+  final IconData icon;
+  final String titleAr;
+  final String titleEn;
+  final String bodyAr;
+  final String bodyEn;
+
+  const _GuideStep({
+    required this.icon,
+    required this.titleAr,
+    required this.titleEn,
+    required this.bodyAr,
+    required this.bodyEn,
+  });
+}
+
+/// First-run welcome tour: a few friendly pages that explain reading,
+/// reciting, memorizing and the Quran Meeting.
+class AppGuideDialog extends StatefulWidget {
   const AppGuideDialog({super.key});
 
-  /// Displays the AppGuideDialog modal centered with zero eye strain.
+  /// Displays the welcome tour and persists that the user has seen it.
   static Future<void> show(BuildContext context) async {
     await showDialog<void>(
       context: context,
@@ -30,202 +43,303 @@ class AppGuideDialog extends StatelessWidget {
   }
 
   @override
+  State<AppGuideDialog> createState() => _AppGuideDialogState();
+}
+
+class _AppGuideDialogState extends State<AppGuideDialog> {
+  final PageController _pageCtrl = PageController();
+  int _index = 0;
+
+  static const List<_GuideStep> _steps = [
+    _GuideStep(
+      icon: Icons.auto_stories_rounded,
+      titleAr: 'اقرأ المصحف كما تحب',
+      titleEn: 'Read your way',
+      bodyAr:
+          'تنقل بين صفحات المصحف أو قائمة الآيات، واختر أي سورة من الفهرس، وأكمل من حيث توقفت.',
+      bodyEn:
+          'Scroll the Mushaf or switch to the verse list. Pick any surah and continue right where you left off.',
+    ),
+    _GuideStep(
+      icon: Icons.mic_rounded,
+      titleAr: 'اتلُ وتلقَّ التصحيح',
+      titleEn: 'Recite with live feedback',
+      bodyAr:
+          'اضغط زر الميكروفون وابدأ التلاوة: الكلمات الصحيحة تصبح خضراء، والأخطاء حمراء، والملاحظات التجويدية صفراء — اضغط عليها لمعرفة السبب.',
+      bodyEn:
+          'Tap the mic and recite: correct words turn green, mistakes red, and Tajweed notes yellow — tap a note to see why.',
+    ),
+    _GuideStep(
+      icon: Icons.visibility_off_rounded,
+      titleAr: 'احفظ واستمع',
+      titleEn: 'Memorize & listen',
+      bodyAr:
+          'اضغط أيقونة العين لإخفاء الكلمات، وتظهر كلما تلوتها بشكل صحيح. اضغط رقم الآية أو أي كلمة لسماع النطق الصحيح.',
+      bodyEn:
+          'Tap the eye to hide words — they reveal as you recite them correctly. Tap an ayah number or any word to hear it.',
+    ),
+    _GuideStep(
+      icon: Icons.videocam_rounded,
+      titleAr: 'اجتمع بمعلمك أو طلابك',
+      titleEn: 'Meet your teacher',
+      bodyAr:
+          'ابدأ أو انضم إلى اجتماع القرآن برمز من 5 أرقام: صوت مباشر، مصحف متزامن، وحتى 4 أفراد.',
+      bodyEn:
+          'Start or join a Quran meeting with a 5-digit code: live voice, synced Mushaf, and up to 4 people.',
+    ),
+  ];
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _isLast => _index == _steps.length - 1;
+
+  void _next() {
+    if (_isLast) {
+      Navigator.of(context).pop();
+    } else {
+      _pageCtrl.nextPage(
+        duration: UiMotion.slow,
+        curve: UiMotion.curve,
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
     final isAr = app.isArabic;
     final isDark = app.isDarkMode;
+    final List<Color> accents = [c.primary, c.indigo, c.gold, c.secondary];
+    final double textScale =
+        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.6);
+    final double stepHeight = 290 + (textScale - 1.0) * 130;
 
-    final divider = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5.5),
-      child: Divider(
-        height: 1,
-        thickness: 0.7,
-        color: c.border.withValues(alpha: isDark ? 0.16 : 0.22),
-      ),
-    );
-
-    return AppDialog(
-      maxWidth: 395,
-      scrollable: true,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-      topTrailing: IconButton(
-        onPressed: () => Navigator.of(context).pop(),
-        icon: Icon(Icons.close_rounded, color: c.muted, size: 20),
-        visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      ),
-      content: Container(
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: c.surfaceHigh.withValues(alpha: isDark ? 0.35 : 0.55),
-          borderRadius: BorderRadius.circular(DialogTokens.cardRadius),
-          border: Border.fromBorderSide(DialogTokens.borderSide(c, isDark)),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Column(
-          children: [
-            // 1. Voice Recitation & Colors
-            _buildRow(
-              icon: Icons.mic_rounded,
-              iconColor: c.primary,
-              title: isAr ? 'التسميع الصوتي' : 'Voice Recitation',
-              c: c,
-              extra: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return Directionality(
+      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 404),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(DialogTokens.dialogRadius),
+            border: Border.all(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : c.border.withValues(alpha: 0.55),
+            ),
+            boxShadow: DialogTokens.dialogShadow(isDark),
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
                 children: [
-                  Text(
-                    isAr
-                        ? 'اضغط زر الميكروفون بالأسفل وابدأ القراءة بصوتك.'
-                        : 'Tap the bottom Mic button and start reciting aloud.',
-                    style: TextStyle(color: c.textSecondary, fontSize: 11.5, height: 1.35),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: c.primary.withValues(alpha: isDark ? 0.16 : 0.09),
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                    child: Text(
+                      isAr
+                          ? '${QuranTypography.toArabicDigits(_index + 1)} من ${QuranTypography.toArabicDigits(_steps.length)}'
+                          : '${_index + 1} of ${_steps.length}',
+                      style: UiType.chip(c.primary, size: 11.5),
+                    ),
                   ),
-                  const SizedBox(height: 5),
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: [
-                      _buildChip(c.green, isAr ? 'أخضر: صحيح' : 'Green: Correct', c, isDark),
-                      _buildChip(c.warning, isAr ? 'أصفر: تجويد (اضغط للشرح)' : 'Yellow: Tajweed (tap to view)', c, isDark),
-                      _buildChip(c.red, isAr ? 'أحمر: خطأ' : 'Red: Error', c, isDark),
-                    ],
+                  const Spacer(),
+                  IconButton(
+                    tooltip: isAr ? 'إغلاق' : 'Close',
+                    visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(
+                      backgroundColor: isDark
+                          ? Colors.white.withValues(alpha: 0.07)
+                          : c.surfaceHigh,
+                      foregroundColor: c.textSecondary,
+                      shape: const CircleBorder(),
+                      minimumSize: const Size(38, 38),
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 18),
                   ),
                 ],
               ),
-            ),
-            divider,
-
-            // 2. Hifz / Hide Verse Mode
-            _buildRow(
-              icon: Icons.visibility_off_rounded,
-              iconColor: const Color(0xFF6366F1),
-              title: isAr ? 'وضع الحفظ (إخفاء الآيات)' : 'Hifz Mode (Hide Verses)',
-              text: isAr
-                  ? 'اضغط أيقونة العين لإخفاء الكلمات، وتظهر فور نطقك الصحيح لها.'
-                  : 'Tap the Eye icon to hide words; they reveal as you recite correctly.',
-              c: c,
-            ),
-            divider,
-
-            // 3. Audio Recitation
-            _buildRow(
-              icon: Icons.play_circle_fill_rounded,
-              iconColor: isDark ? c.gold : const Color(0xFFD97706),
-              title: isAr ? 'تشغيل الصوت' : 'Audio Playback',
-              text: isAr
-                  ? 'اضغط رقم الآية للاستماع للشيخ، واضغط أي كلمة لسماع نطقها.'
-                  : 'Tap Ayah number to hear recitation, or tap any word to hear pronunciation.',
-              c: c,
-            ),
-            divider,
-
-            // 4. Voice Search
-            _buildRow(
-              icon: Icons.graphic_eq_rounded,
-              iconColor: const Color(0xFF10B981),
-              title: isAr ? 'البحث الصوتي' : 'Voice Search',
-              text: isAr
-                  ? 'زر داخل قائمة السور للبحث الصوتي عن أي آية بمجرد نطقها.'
-                  : 'Recite any verse inside the Surah list to jump to it instantly.',
-              c: c,
-            ),
-            divider,
-
-            // 5. Quran Maglis
-            _buildRow(
-              icon: Icons.groups_rounded,
-              iconColor: const Color(0xFF2563EB),
-              title: isAr ? 'مجلس القرآن' : 'Quran Maglis',
-              text: isAr
-                  ? 'تلاوة جماعية مباشرة بمكالمة صوتية وتصفح مشترك عبر رمز (5 أرقام).'
-                  : 'Recite together live with open voice call & synced pages via a 5-digit code.',
-              c: c,
-            ),
-          ],
+              SizedBox(
+                height: stepHeight,
+                child: PageView.builder(
+                  controller: _pageCtrl,
+                  itemCount: _steps.length,
+                  onPageChanged: (i) => setState(() => _index = i),
+                  itemBuilder: (context, i) => _buildStep(
+                    _steps[i],
+                    accents[i % accents.length],
+                    c,
+                    isAr,
+                    isDark,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(_steps.length, (i) {
+                  final active = i == _index;
+                  return AnimatedContainer(
+                    duration: UiMotion.normal,
+                    curve: UiMotion.curve,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    width: active ? 24 : 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? c.primary
+                          : c.muted.withValues(alpha: isDark ? 0.35 : 0.25),
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  if (!_isLast)
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 50),
+                          foregroundColor: c.muted,
+                          backgroundColor: isDark
+                              ? Colors.white.withValues(alpha: 0.04)
+                              : c.surfaceHigh.withValues(alpha: 0.6),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(UiRadius.button),
+                          ),
+                        ),
+                        child: Text(
+                          isAr ? 'تخطي' : 'Skip',
+                          maxLines: 1,
+                          style: UiType.button(c.muted, size: 14),
+                        ),
+                      ),
+                    ),
+                  if (!_isLast) const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: c.primary,
+                        foregroundColor: c.onPrimary,
+                        elevation: 0,
+                        minimumSize: const Size(0, 50),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(UiRadius.button),
+                        ),
+                      ),
+                      onPressed: _next,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _isLast
+                                  ? (isAr ? 'ابدأ الآن' : 'Get started')
+                                  : (isAr ? 'التالي' : 'Next'),
+                              maxLines: 1,
+                              style: UiType.button(c.onPrimary, size: 14.5),
+                            ),
+                            const SizedBox(width: 6),
+                            UiForwardArrow(color: c.onPrimary, size: 17),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-      primaryAction: AppDialogActionItem(
-        label: isAr ? 'فهمت' : 'Got it',
-        onPressed: () => Navigator.of(context).pop(),
       ),
     );
   }
 
-  Widget _buildChip(Color color, String label, ThemeColors c, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: isDark ? 0.16 : 0.10),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: color.withValues(alpha: isDark ? 0.38 : 0.28),
-          width: 0.8,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+  Widget _buildStep(
+    _GuideStep step,
+    Color accent,
+    ThemeColors c,
+    bool isAr,
+    bool isDark,
+  ) {
+    return SingleChildScrollView(
+      physics: const ClampingScrollPhysics(),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          const SizedBox(height: 8),
           Container(
-            width: 5.5,
-            height: 5.5,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            width: 92,
+            height: 92,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  accent.withValues(alpha: isDark ? 0.26 : 0.15),
+                  accent.withValues(alpha: isDark ? 0.08 : 0.05),
+                ],
+              ),
+              border: Border.all(color: accent.withValues(alpha: 0.18)),
+            ),
+            alignment: Alignment.center,
+            child: Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: accent.withValues(alpha: isDark ? 0.22 : 0.13),
+              ),
+              alignment: Alignment.center,
+              child: Icon(step.icon, size: 31, color: accent),
+            ),
           ),
-          const SizedBox(width: 4.5),
+          const SizedBox(height: 20),
           Text(
-            label,
-            style: TextStyle(
-              color: isDark ? c.text : color,
-              fontSize: 10.6,
-              fontWeight: FontWeight.w600,
+            isAr ? step.titleAr : step.titleEn,
+            textAlign: TextAlign.center,
+            style: UiType.title(c.text, isAr: isAr, size: 20.5),
+          ),
+          const SizedBox(height: 9),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              isAr ? step.bodyAr : step.bodyEn,
+              textAlign: TextAlign.center,
+              style: UiType.body(
+                c.muted,
+                size: 14,
+                weight: FontWeight.w500,
+                height: 1.65,
+              ),
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildRow({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required ThemeColors c,
-    String? text,
-    Widget? extra,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            color: iconColor.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 16.5, color: iconColor),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 1.5),
-              if (text != null)
-                Text(
-                  text,
-                  style: TextStyle(color: c.textSecondary, fontSize: 11.5, height: 1.35),
-                ),
-              if (extra != null) extra,
-            ],
-          ),
-        ),
-      ],
     );
   }
 }
@@ -234,7 +348,7 @@ class AppGuideDialog extends StatelessWidget {
 typedef WhatsNewDialog = AppGuideDialog;
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 2. MAGLIS HOW-TO EXPLANATION DIALOG
+// 2. MEETING HOW-TO EXPLANATION DIALOG
 // ══════════════════════════════════════════════════════════════════════════════
 
 class MaglisExplanationDialog extends StatelessWidget {
@@ -260,111 +374,148 @@ class MaglisExplanationDialog extends StatelessWidget {
     final c = app.colors;
 
     final purpose = isAr
-        ? 'مجلس قرآني مباشر بالصوت وتزامن المصحف (حتى 4 أفراد) للتسميع والتصحيح بين المعلم والطلاب.'
-        : 'A live Quran Maglis with open voice & synced Mushaf (up to 4 peers) to recite and correct together.';
+        ? 'مكالمة صوتية مباشرة مع مصحف متزامن (حتى 4 أفراد) للتسميع والتصحيح معاً.'
+        : 'A live voice call with a synced Mushaf (up to 4 people) to recite and correct together.';
 
     return AppDialog(
-      heroIcon: const AppDialogHeroIcon(
-        icon: Icons.groups_rounded,
-        iconSize: 30,
-        padding: 12,
+      heroIcon: AppDialogHeroIcon(
+        icon: Icons.videocam_rounded,
+        color: c.primary,
+        iconSize: 28,
+        padding: 14,
       ),
-      title: isAr ? 'مجلس القرآن المجيد' : 'The Glorious Quran Maglis',
-      banner: AppDialogInfoBanner(
-        text: purpose,
-      ),
+      title: isAr ? 'اجتماع القرآن' : 'Quran meeting',
+      subtitle: purpose,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildStepRow(
             number: '1',
-            title: isAr ? 'الرمز (5 أرقام)' : '5-Digit Maglis Code',
+            icon: Icons.pin_rounded,
+            isLast: false,
+            title: isAr ? 'رمز من 5 أرقام' : '5-digit code',
             body: isAr
-                ? '• المعلم: يضغط "عقد المجلس" ويشارك الرمز مع الطلاب.\n• الطالب: يضغط "دخول المجلس" ويكتب الرمز للانضمام فوراً.'
-                : '• Teacher: Taps "Open Maglis" and shares the code.\n• Student: Taps "Join Maglis", types code, and enters instantly.',
+                ? 'المضيف يبدأ اجتماعاً جديداً ويشارك الرمز، والضيف يكتب الرمز للانضمام.'
+                : 'The host starts a new meeting and shares the code. Guests type the code to join.',
             c: c,
+            isAr: isAr,
           ),
-          const SizedBox(height: 10),
           _buildStepRow(
             number: '2',
-            title: isAr ? 'التسميع والتصحيح' : 'Reciting & Guiding',
+            icon: Icons.graphic_eq_rounded,
+            isLast: false,
+            title: isAr ? 'صوت مباشر وتلاوة' : 'Live voice & recitation',
             body: isAr
-                ? '• الصوت مسموع للجميع للمحادثة والتوجيه كمكالمة حية.\n• عند ضغط زر "التسجيل"، يظهر مصحفك وتلاوتك للجميع.'
-                : '• Voice call is live for everyone to listen and guide.\n• Tap "Record" to broadcast your recitation and verses live.',
+                ? 'الصوت مسموع للجميع، وعند ضغط الميكروفون تظهر تلاوتك وصفحتك للجميع.'
+                : 'Everyone can hear each other. Tap the mic to share your recitation and page with the group.',
             c: c,
+            isAr: isAr,
+          ),
+          _buildStepRow(
+            number: '3',
+            icon: Icons.groups_rounded,
+            isLast: true,
+            title: isAr ? 'حتى 4 أفراد' : 'Up to 4 people',
+            body: isAr
+                ? 'مجموعة صغيرة مناسبة للتسميع والتصحيح بين المعلم والطلاب.'
+                : 'A small circle made for reciting and correcting between a teacher and students.',
+            c: c,
+            isAr: isAr,
           ),
         ],
       ),
       primaryAction: AppDialogActionItem(
-        label: isAr ? 'فهمت، لنبدأ' : "Got it, let's start",
-        onPressed: () {
-          Navigator.of(context).pop();
-        },
+        label: isAr ? 'فهمت، لنبدأ' : 'Got it',
+        onPressed: () => Navigator.of(context).pop(),
       ),
     );
   }
 
   Widget _buildStepRow({
     required String number,
+    required IconData icon,
+    required bool isLast,
     required String title,
     required String body,
     required ThemeColors c,
+    required bool isAr,
   }) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: c.surfaceHigh,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: c.border.withValues(alpha: 0.35),
-          width: 0.9,
-        ),
-      ),
+    final isDark = AppState.instance.isDarkMode;
+    return IntrinsicHeight(
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              color: c.primary,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              number,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
+          Column(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: c.primary.withValues(alpha: isDark ? 0.22 : 0.13),
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  number,
+                  style: UiType.number(c.primary, size: 12, letterSpacing: 0),
+                ),
               ),
-            ),
+              if (!isLast)
+                Expanded(
+                  child: Container(
+                    width: 2,
+                    margin: const EdgeInsets.symmetric(vertical: 4),
+                    decoration: BoxDecoration(
+                      color: c.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 14),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.045)
+                      : c.surfaceHigh.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(UiRadius.md),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  body,
-                  style: TextStyle(
-                    color: c.muted,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    height: 1.35,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(icon, size: 15, color: c.primary),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: UiType.rowTitle(c.text, isAr: isAr)
+                                .copyWith(fontSize: 13.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      body,
+                      style: UiType.caption(
+                        c.muted,
+                        size: 12.5,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ],
