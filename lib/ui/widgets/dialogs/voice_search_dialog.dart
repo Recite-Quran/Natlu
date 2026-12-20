@@ -9,7 +9,6 @@ import '../../../verse_list/verse_span_builder.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-/// Voice search modal dialog — recite any Ayah and jump straight to it.
 class VoiceSearchDialog extends StatefulWidget {
   final VoidCallback onStop;
   final ValueListenable<bool>? isLoading;
@@ -28,7 +27,6 @@ class VoiceSearchDialog extends StatefulWidget {
     this.onHoldChanged,
   });
 
-  /// Displays the VoiceSearchDialog modal.
   static void show(
     BuildContext context, {
     required VoidCallback onStop,
@@ -256,57 +254,64 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final c = app.colors;
-    final isAr = app.isArabic;
-    final isDark = app.isDarkMode;
     final size = MediaQuery.sizeOf(context);
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.escape): _cancelSearch,
-      },
-      child: Focus(
-        autofocus: true,
-        child: RepaintBoundary(
-          child: Dialog(
-            backgroundColor: Colors.transparent,
-            elevation: 0,
-            insetPadding: DialogTokens.dialogInsetPadding,
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: 460,
-                maxHeight: size.height * 0.82,
-              ),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(DialogTokens.dialogRadius),
-                border: isDark
-                    ? Border.all(
-                        color: Colors.white.withValues(alpha: 0.07),
-                        width: 1,
-                      )
-                    : null,
-                boxShadow: DialogTokens.dialogShadow(isDark),
-              ),
-              child: Directionality(
-                textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 14, horizontal: 18),
-                  child: widget.isLoading != null
-                      ? ValueListenableBuilder<bool>(
-                          valueListenable: widget.isLoading!,
-                          builder: (_, loading, __) => loading
-                              ? _buildLoadingState(c, isAr)
-                              : _buildContent(c, isAr),
-                        )
-                      : _buildContent(c, isAr),
+    return ListenableBuilder(
+      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      builder: (context, _) {
+        final c = app.colors;
+        final isAr = app.isArabic;
+        final isDark = app.isDarkMode;
+
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.escape): _cancelSearch,
+          },
+          child: Focus(
+            autofocus: true,
+            child: RepaintBoundary(
+              child: Dialog(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                insetPadding: DialogTokens.dialogInsetPadding,
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: 460,
+                    maxHeight: size.height * 0.82,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.surface,
+                    borderRadius:
+                        BorderRadius.circular(DialogTokens.dialogRadius),
+                    border: isDark
+                        ? Border.all(
+                            color: Colors.white.withValues(alpha: 0.07),
+                            width: 1,
+                          )
+                        : null,
+                    boxShadow: DialogTokens.dialogShadow(isDark),
+                  ),
+                  child: Directionality(
+                    textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 14, horizontal: 18),
+                      child: widget.isLoading != null
+                          ? ValueListenableBuilder<bool>(
+                              valueListenable: widget.isLoading!,
+                              builder: (_, loading, __) => loading
+                                  ? _buildLoadingState(c, isAr)
+                                  : _buildContent(c, isAr),
+                            )
+                          : _buildContent(c, isAr),
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -324,9 +329,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
           ),
           const SizedBox(height: 16),
           Text(
-            isAr
-                ? 'جاري تجهيز البحث الصوتي...'
-                : 'Preparing voice search...',
+            isAr ? 'جاري تجهيز البحث الصوتي...' : 'Preparing voice search...',
             textAlign: TextAlign.center,
             style: UiType.title(c.text, isAr: isAr, size: 16.5),
           ),
@@ -569,6 +572,8 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
   Widget _buildCountdownGraceBanner(ThemeColors c, bool isAr) {
     final isDark = AppState.instance.isDarkMode;
+    final Color pausedInk = _isCountdownPaused ? c.onPrimary : c.textSecondary;
+
     return Container(
       decoration: BoxDecoration(
         color: _isCountdownPaused
@@ -639,19 +644,14 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                                 ? Icons.play_arrow_rounded
                                 : Icons.pause_rounded,
                             size: 14,
-                            color: _isCountdownPaused
-                                ? Colors.white
-                                : c.textSecondary,
+                            color: pausedInk,
                           ),
                           const SizedBox(width: 4),
                           Text(
                             _isCountdownPaused
                                 ? (isAr ? 'استئناف' : 'Resume')
                                 : (isAr ? 'إيقاف' : 'Hold'),
-                            style: UiType.chip(
-                              _isCountdownPaused ? Colors.white : c.textSecondary,
-                              size: 11.5,
-                            ),
+                            style: UiType.chip(pausedInk, size: 11.5),
                           ),
                         ],
                       ),
@@ -762,7 +762,8 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                   ],
                   Expanded(
                     child: Directionality(
-                      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+                      textDirection:
+                          isAr ? TextDirection.rtl : TextDirection.ltr,
                       child: Text(
                         surahTitle,
                         maxLines: 1,

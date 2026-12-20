@@ -6,11 +6,6 @@ import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
 import 'dialog_service.dart';
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 1. SETTINGS ROW TILE
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Minimal setting row that handles trailing controls and sub-sliders.
 class SettingTile extends StatelessWidget {
   final IconData? icon;
   final Widget? iconWidget;
@@ -124,7 +119,6 @@ class SettingTile extends StatelessWidget {
   }
 }
 
-/// Offline Quran Recitation & Timings download row for settings.
 class QuranDownloadTile extends StatelessWidget {
   final ThemeColors c;
   final bool isAr;
@@ -172,8 +166,7 @@ class QuranDownloadTile extends StatelessWidget {
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           value: progress.clamp(0.0, 1.0),
-                          valueColor:
-                              AlwaysStoppedAnimation<Color>(c.primary),
+                          valueColor: AlwaysStoppedAnimation<Color>(c.primary),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -197,24 +190,17 @@ class QuranDownloadTile extends StatelessWidget {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 2. SETTINGS PAGE & SHEET
-// ══════════════════════════════════════════════════════════════════════════════
-
 class _SettingsEntry {
   final Widget child;
-
   const _SettingsEntry({required this.child});
 }
 
 class _SettingsSection {
   final String title;
   final List<_SettingsEntry> entries;
-
   const _SettingsSection({required this.title, required this.entries});
 }
 
-/// Full settings tab. Also used inside [SettingsSheet] when opened as a modal.
 class SettingsPage extends StatefulWidget {
   final double bottomPadding;
 
@@ -344,12 +330,6 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
   }
 
-  /// Telegram contact tile in the same card shape as the setting rows.
-  ///
-  /// The label auto-fits down to [UiAutoText.minFontSize] across up to three
-  /// lines so the whole sentence always appears. On narrow phones the
-  /// "Message" pill gives way to a compact external-link icon, handing the
-  /// saved width to the title instead of squeezing it.
   Widget _buildTelegramTile(
     BuildContext context,
     ThemeColors c,
@@ -437,7 +417,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// Small text label used in the bottom row (How to Use · Reset Settings).
   Widget _bottomLabel(
     BuildContext context,
     ThemeColors c, {
@@ -473,7 +452,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// Small text labels at the bottom: How to Use · Reset Settings.
   Widget _buildBottomLabels(BuildContext context, ThemeColors c, bool isAr) {
     final app = AppState.instance;
     return Padding(
@@ -513,12 +491,16 @@ class _SettingsPageState extends State<SettingsPage> {
                 final prefs = await SharedPreferences.getInstance();
                 final savedSurah = prefs.getInt('last_surah');
                 final savedAyah = prefs.getInt('last_ayah');
+                final savedMushafPage = prefs.getInt('last_mushaf_page');
                 await prefs.clear();
                 if (savedSurah != null) {
                   await prefs.setInt('last_surah', savedSurah);
                 }
                 if (savedAyah != null) {
                   await prefs.setInt('last_ayah', savedAyah);
+                }
+                if (savedMushafPage != null) {
+                  await prefs.setInt('last_mushaf_page', savedMushafPage);
                 }
                 if (context.mounted) {
                   await app.load();
@@ -548,7 +530,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// Settings modal bottom sheet: wraps [SettingsPage] for reading mode.
 class SettingsSheet extends StatelessWidget {
   const SettingsSheet({super.key});
 
@@ -557,8 +538,6 @@ class SettingsSheet extends StatelessWidget {
     return AppBottomSheet(
       maxHeightFactor: 0.65,
       isFixed: false,
-      // headerBuilder (not header) so the title and close key repaint the
-      // instant the theme or language changes while the sheet is open.
       headerBuilder: (context, c, isAr, isDark) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 14, 8),
         child: Row(
@@ -593,10 +572,6 @@ class SettingsSheet extends StatelessWidget {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 3. FONT SIZE & AUTO-SCROLL SLIDERS
-// ══════════════════════════════════════════════════════════════════════════════
-
 class FontSliderTile extends StatefulWidget {
   final ThemeColors c;
   final AppState app;
@@ -619,7 +594,21 @@ class _FontSliderTileState extends State<FontSliderTile> {
   @override
   void initState() {
     super.initState();
-    _localSize = widget.app.fontSize;
+    _localSize = widget.app.fontSize.clamp(16.0, 42.0);
+    widget.app.fontSizeNotifier.addListener(_onExternalChange);
+  }
+
+  void _onExternalChange() {
+    final next = widget.app.fontSize.clamp(16.0, 42.0);
+    if (mounted && (next - _localSize).abs() > 0.01) {
+      setState(() => _localSize = next);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.app.fontSizeNotifier.removeListener(_onExternalChange);
+    super.dispose();
   }
 
   @override
@@ -649,7 +638,9 @@ class _FontSliderTileState extends State<FontSliderTile> {
           borderRadius: BorderRadius.circular(UiRadius.xs),
         ),
         child: Text(
-          _localSize.toStringAsFixed(0),
+          isAr
+              ? QuranTypography.toArabicDigits(_localSize.toStringAsFixed(0))
+              : _localSize.toStringAsFixed(0),
           style: UiType.number(c.primary, size: 12, letterSpacing: 0),
         ),
       ),
@@ -725,7 +716,25 @@ class _AutoScrollSliderTileState extends State<AutoScrollSliderTile> {
   @override
   void initState() {
     super.initState();
-    _localSpeed = widget.app.autoScrollSpeed.toDouble();
+    _localSpeed = widget.app.autoScrollSpeed
+        .clamp(0, AppState.speedLabels.length - 1)
+        .toDouble();
+    widget.app.addListener(_onExternalChange);
+  }
+
+  void _onExternalChange() {
+    final next = widget.app.autoScrollSpeed
+        .clamp(0, AppState.speedLabels.length - 1)
+        .toDouble();
+    if (mounted && (next - _localSpeed).abs() > 0.01) {
+      setState(() => _localSpeed = next);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.app.removeListener(_onExternalChange);
+    super.dispose();
   }
 
   @override

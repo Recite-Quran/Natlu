@@ -1,62 +1,56 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+
 import '../core/app_state.dart';
+import '../core/onboarding_coach.dart';
+import '../core/maglis_link_service.dart';
 import '../maglis/maglis_controller.dart';
 import '../maglis/maglis_core.dart';
-import '../core/maglis_link_service.dart';
 import 'design/ui_style.dart';
 import 'widgets/dialogs/app_guide_dialogs.dart';
 import 'widgets/dialogs/dialog_base.dart';
+import 'widgets/first_run_hints.dart';
 
-/// Cosmetic, UI-side anchor for the running meeting clock.
-///
-/// Set when the meeting sheet first shows a live session and cleared when the
-/// session ends; nothing in the recitation engine depends on it.
-abstract final class MeetingClock {
-  static DateTime? _startedAt;
+Color _contrastInk(Color bg) =>
+    bg.computeLuminance() > 0.45 ? Colors.black : Colors.white;
 
-  static void sync(bool inSession) {
-    if (inSession && _startedAt == null) _startedAt = DateTime.now();
-    if (!inSession) _startedAt = null;
-  }
+/// Neutral elevated fill that avoids warm beige/yellow tinting on Light & Sepia
+/// while staying crisp on OLED Dark.
+Color _subtleFill(ThemeColors c, bool isDark) => isDark
+    ? Colors.white.withValues(alpha: 0.08)
+    : c.text.withValues(alpha: 0.055);
 
-  static DateTime? get startedAt => _startedAt;
-}
+/// Ultra-subtle neutral border hairline.
+Color _hairlineBorder(ThemeColors c, bool isDark) => isDark
+    ? Colors.white.withValues(alpha: 0.10)
+    : c.text.withValues(alpha: 0.09);
 
-/// Quran Meeting — one bottom sheet, two states.
-///
-/// The sheet always occupies the same 65% of the screen and the Mushaf stays
-/// visible (and readable) above it, exactly like a WhatsApp or Google Meet
-/// join panel: no window switch, no tutorial, nothing to learn.
-///  · Lobby — a title row, a single "New meeting" action and a "Join with a
-///    code" row. The fastest path from reading to meeting is two taps.
-///  · Meeting room — a compact dark stage with participant tiles and a
-///    control bar (mic, audio, invite, leave).
-///
-/// Dismissing the sheet — swipe down, tap the dim area or the down key —
-/// only minimises the meeting. The session keeps running and the dock's
-/// return key reopens the very same sheet.
+bool _isMobilePlatform() =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
+
+/// Quran Meeting Entry & Live Session Sheet — built directly on [AppBottomSheet].
 class MeetingScreen extends StatefulWidget {
   final String? initialCode;
 
   const MeetingScreen({super.key, this.initialCode});
 
-  /// The speaker choice outlives the sheet, because the meeting does.
-  static bool speakerEnabled = true;
+  /// Mirrors [MaglisPlatform.isSpeakerOn] for backward compatibility.
+  static bool get speakerEnabled => MaglisPlatform.isSpeakerOn;
+  static set speakerEnabled(bool value) {
+    unawaited(MaglisPlatform.setUserSpeaker(value));
+  }
 
-  /// Opens the meeting sheet over the Mushaf.
-  ///
-  /// Presented through [AppSheets] so it shares the app's single sheet
-  /// language: light dim, 65%-style motion, drag to dismiss.
+  /// Opens the meeting entry sheet over the Mushaf.
   static Future<void> open(BuildContext context, {String? initialCode}) {
     return AppSheets.show<void>(
       context,
       useRootNavigator: true,
-      // Keeps the sheet clear of the on-screen keyboard and centred on
-      // tablets, while the Mushaf stays visible above it.
       constraints: const BoxConstraints(maxWidth: 560),
       builder: (_) => MeetingScreen(initialCode: initialCode),
     );
@@ -70,37 +64,55 @@ class _MeetingScreenState extends State<MeetingScreen> {
   final TextEditingController _codeCtrl = TextEditingController();
   final FocusNode _codeFocus = FocusNode();
 
-  bool _micOn = true;
-  bool _speakerOn = true;
   bool _busy = false;
   bool _joining = false;
+  bool _hadFiveDigits = false;
 
-  /// Short-lived in-sheet message. A real SnackBar would render under the
-  /// sheet, so the sheet carries its own lightweight toast.
   String? _toast;
   Timer? _toastTimer;
-
-  /// Tracks the session edge so the "you can minimise me" hint fires exactly
-  /// once, the moment a meeting goes live.
-  bool _wasInSession = false;
 
   @override
   void initState() {
     super.initState();
+    _codeCtrl.addListener(_onCodeChanged);
+
     final code = widget.initialCode;
-    _micOn = !MaglisController.instance.isMicMuted;
-    _speakerOn = MeetingScreen.speakerEnabled;
     if (code != null && code.isNotEmpty) {
-      _codeCtrl.text = code;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !MaglisController.instance.inSession) _join();
-      });
+      final extracted = _extractRoomCode(code) ?? '';
+      _codeCtrl.text = extracted;
+      _hadFiveDigits = extracted.length == 5;
+      if (extracted.length == 5) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final maglis = MaglisController.instance;
+          if (!maglis.inSession) {
+            _join();
+          } else if (maglis.roomCode != extracted) {
+            _showToast(
+              _isAr
+                  ? 'أنت بالفعل في اجتماع آخر'
+                  : 'You are already in another meeting',
+            );
+          }
+        });
+      }
     }
+
+
+  }
+
+  void _onCodeChanged() {
+    final bool isFive = _codeCtrl.text.trim().length == 5;
+    if (isFive && !_hadFiveDigits) {
+      HapticFeedback.selectionClick();
+    }
+    _hadFiveDigits = isFive;
   }
 
   @override
   void dispose() {
     _toastTimer?.cancel();
+    _codeCtrl.removeListener(_onCodeChanged);
     _codeCtrl.dispose();
     _codeFocus.dispose();
     super.dispose();
@@ -108,35 +120,49 @@ class _MeetingScreenState extends State<MeetingScreen> {
 
   bool get _isAr => AppState.instance.isArabic;
 
+  bool get _isLocked => _busy || _joining || MaglisController.instance.isLeaving;
+
   // ── Actions ────────────────────────────────────────────────────────────────
 
   Future<void> _startNewMeeting() async {
-    if (_busy) return;
+    if (_isLocked) return;
+    _codeFocus.unfocus();
+    OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry);
     setState(() => _busy = true);
     HapticFeedback.mediumImpact();
-    final ok = await MaglisController.instance.startSession(isHost: true);
+    final app = AppState.instance;
+    final ok = await MaglisController.instance.startSession(
+      isHost: true,
+      page: app.currentMushafPage.value,
+      surah: app.lastSurah,
+      ayah: app.lastAyah,
+    );
     if (!mounted) return;
     setState(() => _busy = false);
     if (ok) {
-      await MaglisController.instance.setMicMuted(!_micOn);
-      unawaited(MaglisPlatform.setSpeaker(_speakerOn));
+      unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
-      _showSnack(
+      _showToast(
         _isAr
             ? 'تعذر بدء الاجتماع. تحقق من الصلاحيات والاتصال.'
-            : 'Could not start the meeting. Check permissions and connection.',
+            : 'Could not start meeting. Check permissions and connection.',
       );
     }
   }
 
   Future<void> _join() async {
-    if (_busy || _joining) return;
-    final code = _codeCtrl.text.trim();
-    if (code.length < 5) {
-      _showSnack(_isAr ? 'أدخل رمزًا صحيحًا' : 'Enter a valid code');
+    if (_isLocked) return;
+    final code = _extractRoomCode(_codeCtrl.text) ?? _codeCtrl.text.trim();
+    if (code.length != 5) {
+      _codeFocus.requestFocus();
+      _showToast(_isAr ? 'أدخل رمزاً من ٥ أرقام' : 'Enter a 5-digit code');
       return;
     }
+    if (_codeCtrl.text != code) {
+      _codeCtrl.text = code;
+    }
     _codeFocus.unfocus();
+    OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry);
     setState(() => _joining = true);
     final app = AppState.instance;
     final result = await MaglisController.instance.verifyAndJoinRoom(
@@ -149,52 +175,48 @@ class _MeetingScreenState extends State<MeetingScreen> {
     setState(() => _joining = false);
     if (result == MaglisJoinResult.success) {
       HapticFeedback.mediumImpact();
-      await MaglisController.instance.setMicMuted(!_micOn);
-      unawaited(MaglisPlatform.setSpeaker(_speakerOn));
+      unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
       final String msg = switch (result) {
         MaglisJoinResult.notFound =>
-          _isAr ? 'لم يتم العثور على هذه الغرفة' : 'Room not found',
+          _isAr ? 'لم يتم العثور على هذا الاجتماع' : 'Meeting not found',
         MaglisJoinResult.full =>
-          _isAr ? 'الغرفة ممتلئة (٤ أفراد كحد أقصى)' : 'Room is full (max 4)',
-        _ =>
-          _isAr
-              ? 'تعذر الانضمام. تحقق من الاتصال وحاول مرة أخرى.'
-              : 'Could not join. Check your connection and try again.',
+          _isAr ? 'الاجتماع ممتلئ (٤ كحد أقصى)' : 'Meeting is full (max 4)',
+        _ => _isAr
+            ? 'تعذر الانضمام. تحقق من الاتصال وحاول مجدداً.'
+            : 'Could not join. Check connection and try again.',
       };
-      _showSnack(msg);
+      _showToast(msg);
     }
   }
 
-  /// Ends the meeting for everyone's device and closes the sheet.
-  Future<void> _leave() async {
-    HapticFeedback.heavyImpact();
-    final NavigatorState nav = Navigator.of(context);
-    if (nav.canPop()) nav.pop();
-    await MaglisController.instance.leaveSession();
+  Future<void> _pasteCode() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final code = _extractRoomCode(data?.text ?? '');
+      if (code != null) {
+        HapticFeedback.selectionClick();
+        _codeCtrl.value = TextEditingValue(
+          text: code,
+          selection: TextSelection.collapsed(offset: code.length),
+        );
+      } else {
+        _showToast(
+          _isAr
+              ? 'لا يوجد رمز اجتماع في الحافظة'
+              : 'No meeting code found in clipboard',
+        );
+      }
+    } catch (_) {
+      _showToast(
+        _isAr ? 'تعذر القراءة من الحافظة' : 'Could not read clipboard',
+      );
+    }
   }
 
-  void _invite() {
-    final code = MaglisController.instance.roomCode;
-    if (code.isEmpty) return;
-    SharePlus.instance.share(
-      ShareParams(
-        text: MaglisLinkService.formatInviteText(code, isArabic: _isAr),
-      ),
-    );
-  }
-
-  void _copyCode() {
-    final code = MaglisController.instance.roomCode;
-    if (code.isEmpty) return;
-    Clipboard.setData(ClipboardData(text: MaglisLinkService.formatUrl(code)));
-    HapticFeedback.selectionClick();
-    _showSnack(_isAr ? 'تم نسخ رابط الدعوة' : 'Invite link copied');
-  }
-
-  void _showSnack(
+  void _showToast(
     String msg, {
-    Duration duration = const Duration(milliseconds: 2400),
+    Duration duration = const Duration(milliseconds: 2000),
   }) {
     if (!mounted) return;
     _toastTimer?.cancel();
@@ -205,204 +227,472 @@ class _MeetingScreenState extends State<MeetingScreen> {
     });
   }
 
-  /// Swipe-down / barrier / down-key: minimise, never end the session.
-  void _minimize() {
+  void _close() {
     final NavigatorState nav = Navigator.of(context);
     if (nav.canPop()) nav.pop();
   }
 
-  // ── Build ──────────────────────────────────────────────────────────────────
+  void _showHelp() {
+    showDialog<void>(
+      context: context,
+      barrierColor: DialogTokens.barrierColor,
+      builder: (_) => const MaglisExplanationDialog(),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      // Session, theme and language: the sheet must repaint the instant any
-      // of them changes, exactly like the rest of the app.
-      listenable: Listenable.merge([
-        MaglisController.instance.sessionListenable,
-        AppState.instance.themeNotifier,
-        AppState.instance.languageNotifier,
-      ]),
-      builder: (context, _) {
-        final inSession = MaglisController.instance.inSession;
-        MeetingClock.sync(inSession);
-        final app = AppState.instance;
-        final c = app.colors;
-        final isDark = app.isDarkMode;
-
-        // The moment a meeting goes live, tell the reader the sheet can be
-        // minimised to the Mushaf without ending it. Fired after the frame so
-        // it never calls setState during build.
-        if (inSession && !_wasInSession) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _showSnack(
-              _isAr
-                  ? 'يستمر الاجتماع — اسحب للأسفل أو اضغط ↓ لقراءة المصحف'
-                  : 'The meeting keeps running — swipe down or tap ↓ to read the Mushaf',
-              duration: const Duration(milliseconds: 4200),
-            );
-          });
-        }
-        _wasInSession = inSession;
-
-        return Directionality(
-          textDirection: _isAr ? TextDirection.rtl : TextDirection.ltr,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final double screenH = MediaQuery.sizeOf(context).height;
-              final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
-              final double baseH = constraints.maxHeight.isFinite
-                  ? constraints.maxHeight
-                  : screenH;
-              // The live room takes the app's one sheet height (or the whole
-              // space above the keyboard). The lobby wraps its own content,
-              // so the sheet never floats over empty space.
-              final double sheetH = keyboard > 0
-                  ? (screenH - keyboard)
-                  : baseH * DialogTokens.sheetHeightFactor;
-              final bool hug = !inSession && keyboard <= 0;
-
-              return AnimatedPadding(
-                duration: UiMotion.fast,
-                curve: Curves.easeOutCubic,
-                padding: EdgeInsets.only(bottom: keyboard),
-                child: AnimatedSize(
-                  duration: UiMotion.normal,
-                  curve: Curves.easeOutCubic,
-                  // Bottom-aligned so the sheet visibly grows upward out of
-                  // the dock instead of snapping between two sizes.
-                  alignment: Alignment.bottomCenter,
-                  clipBehavior: Clip.hardEdge,
-                  child: AnimatedContainer(
-                    key: const ValueKey('meeting_sheet'),
-                    duration: UiMotion.fast,
-                    curve: Curves.easeOutCubic,
-                    height: hug ? null : sheetH,
-                    width: double.infinity,
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      color: inSession ? const Color(0xFF0F1116) : c.surface,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(UiRadius.sheet),
-                      ),
-                      border: Border(
-                        top: BorderSide(
-                          color: inSession
-                              ? Colors.white.withValues(alpha: 0.10)
-                              : isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : c.border.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      boxShadow: DialogTokens.sheetShadow(isDark),
+    final maglis = MaglisController.instance;
+    return AppBottomSheet(
+      isFixed: false,
+      extraListenable: maglis,
+      builder: (context, c, isAr, isDark) {
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              child: maglis.inSession
+                  ? _CallSessionSheet(
+                      onHide: _close,
+                      onLeave: () async {
+                        final nav = Navigator.of(context);
+                        if (nav.canPop()) nav.pop();
+                        await MaglisController.instance.leaveSession();
+                      },
+                    )
+                  : _MeetingEntryBody(
+                      c: c,
+                      isDark: isDark,
+                      isAr: isAr,
+                      codeCtrl: _codeCtrl,
+                      codeFocus: _codeFocus,
+                      busy: _busy,
+                      joining: _joining,
+                      onNewMeeting: _startNewMeeting,
+                      onJoin: _join,
+                      onPaste: _pasteCode,
+                      onHelp: _showHelp,
+                      onClose: _close,
                     ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: SafeArea(
-                        top: false,
-                        child: Column(
-                          mainAxisSize: hug
-                              ? MainAxisSize.min
-                              : MainAxisSize.max,
-                          children: [
-                            _SheetGrabber(dark: inSession),
-                            if (hug)
-                              _buildStage(
-                                content: _Lobby(
-                                  isAr: _isAr,
-                                  codeCtrl: _codeCtrl,
-                                  codeFocus: _codeFocus,
-                                  busy: _busy,
-                                  joining: _joining,
-                                  onNewMeeting: _startNewMeeting,
-                                  onJoin: _join,
-                                  onHelp: _showHelp,
-                                  onClose: _minimize,
-                                ),
-                              )
-                            else
-                              Expanded(
-                                child: _buildStage(
-                                  content: inSession
-                                      ? _MeetingRoom(
-                                          isAr: _isAr,
-                                          micOn: !_isMicMuted,
-                                          speakerOn: _speakerOn,
-                                          onMinimize: _minimize,
-                                          onToggleMic: _toggleMic,
-                                          onToggleSpeaker: _toggleSpeaker,
-                                          onInvite: _invite,
-                                          onCopy: _copyCode,
-                                          onLeave: _leave,
-                                        )
-                                      : SingleChildScrollView(
-                                          physics:
-                                              const ClampingScrollPhysics(),
-                                          child: _Lobby(
-                                            isAr: _isAr,
-                                            codeCtrl: _codeCtrl,
-                                            codeFocus: _codeFocus,
-                                            busy: _busy,
-                                            joining: _joining,
-                                            onNewMeeting: _startNewMeeting,
-                                            onJoin: _join,
-                                            onHelp: _showHelp,
-                                            onClose: _minimize,
-                                          ),
-                                        ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
+            ),
+            _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
+          ],
         );
       },
     );
   }
+}
 
-  /// The sheet body: [content] plus the floating in-sheet toast.
-  ///
-  /// The toast is [Positioned], so the [Stack] takes its size from the
-  /// non-positioned content — which is what lets the lobby hug itself.
-  Widget _buildStage({required Widget content}) {
-    return Stack(
+// ══════════════════════════════════════════════════════════════════════════════
+// 1. ENTRY SHEET — DIRECT, MODERN, ZERO FLUFF
+// ══════════════════════════════════════════════════════════════════════════════
+
+class _MeetingEntryBody extends StatelessWidget {
+  final ThemeColors c;
+  final bool isDark;
+  final bool isAr;
+  final TextEditingController codeCtrl;
+  final FocusNode codeFocus;
+  final bool busy;
+  final bool joining;
+  final VoidCallback onNewMeeting;
+  final VoidCallback onJoin;
+  final VoidCallback onPaste;
+  final VoidCallback onHelp;
+  final VoidCallback onClose;
+
+  const _MeetingEntryBody({
+    required this.c,
+    required this.isDark,
+    required this.isAr,
+    required this.codeCtrl,
+    required this.codeFocus,
+    required this.busy,
+    required this.joining,
+    required this.onNewMeeting,
+    required this.onJoin,
+    required this.onPaste,
+    required this.onHelp,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final Color fieldFill = _subtleFill(c, isDark);
+    final Color line = _hairlineBorder(c, isDark);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        content,
-        Positioned(
-          left: 16,
-          right: 16,
-          top: 4,
-          child: IgnorePointer(
-            child: AnimatedSwitcher(
-              duration: UiMotion.fast,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, -0.35),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+          child: Row(
+            children: [
+              _HeaderCircleAction(
+                icon: Icons.help_outline_rounded,
+                c: c,
+                isDark: isDark,
+                onTap: onHelp,
+              ),
+              Expanded(
+                child: Text(
+                  isAr ? 'الاجتماع' : 'Meeting',
+                  textAlign: TextAlign.center,
+                  style: UiType.title(c.text, isAr: isAr, size: 17),
                 ),
               ),
-              child: _toast == null
-                  ? const SizedBox.shrink(key: ValueKey('no_toast'))
-                  : _ToastPill(key: const ValueKey('toast'), text: _toast!),
+              _HeaderCircleAction(
+                icon: Icons.close_rounded,
+                c: c,
+                isDark: isDark,
+                onTap: onClose,
+              ),
+            ],
+          ),
+        ),
+
+        // Non-blocking first-time inline tip (managed by OnboardingCoach)
+        const ContextualInlineTip(
+          tipId: CoachTipId.meetingEntry,
+          textAr: 'أنشئ غرفة وشارك رمزها، أو أدخل رمزاً من ٥ أرقام للانضمام.',
+          textEn: 'Create a room and share its code, or enter a 5-digit code to join.',
+          padding: EdgeInsets.fromLTRB(18, 4, 18, 2),
+        ),
+
+        // 1. Primary "New meeting" button
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+          child: SizedBox(
+            height: 50,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: c.primary,
+                foregroundColor: c.onPrimary,
+                disabledBackgroundColor: c.primary.withValues(alpha: 0.45),
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: (busy || joining) ? null : onNewMeeting,
+              child: busy
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: c.onPrimary,
+                      ),
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        MeetingLogoIcon(
+                          size: 20,
+                          color: c.onPrimary,
+                          lensColor: c.onPrimary,
+                        ),
+                        const SizedBox(width: 9),
+                        Text(
+                          isAr ? 'اجتماع جديد' : 'New meeting',
+                          style: UiType.button(c.onPrimary, size: 15),
+                        ),
+                      ],
+                    ),
             ),
+          ),
+        ),
+
+        // Clean "or" separator
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
+            children: [
+              Expanded(child: Container(height: 1, color: line)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  isAr ? 'أو' : 'or',
+                  style: UiType.caption(c.muted, size: 12),
+                ),
+              ),
+              Expanded(child: Container(height: 1, color: line)),
+            ],
+          ),
+        ),
+
+        // 2. Join with room code
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: codeCtrl,
+            builder: (context, value, _) {
+              final String trimmed = value.text.trim();
+              final bool ready = trimmed.length == 5;
+              final bool hasText = trimmed.isNotEmpty;
+
+              return Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 50,
+                      child: TextField(
+                        controller: codeCtrl,
+                        focusNode: codeFocus,
+                        keyboardType: TextInputType.number,
+                        textInputAction: TextInputAction.done,
+                        textDirection: hasText
+                            ? TextDirection.ltr
+                            : (isAr ? TextDirection.rtl : TextDirection.ltr),
+                        inputFormatters: const [_MeetingCodeInputFormatter()],
+                        onSubmitted: (_) {
+                          if (ready) onJoin();
+                        },
+                        style: UiType.display(
+                          c.text,
+                          size: 16,
+                          weight: FontWeight.w700,
+                          letterSpacing: hasText ? 3.0 : 0,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: isAr ? 'رمز الاجتماع' : 'Meeting ID',
+                          hintTextDirection:
+                              isAr ? TextDirection.rtl : TextDirection.ltr,
+                          hintStyle: UiType.caption(c.muted, size: 14),
+                          filled: true,
+                          fillColor: fieldFill,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 13,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.dialpad_rounded,
+                            size: 19,
+                            color: ready ? c.primary : c.muted,
+                          ),
+                          suffixIcon: hasText
+                              ? IconButton(
+                                  icon: Icon(
+                                    Icons.cancel_rounded,
+                                    size: 18,
+                                    color: c.muted,
+                                  ),
+                                  onPressed: () {
+                                    HapticFeedback.selectionClick();
+                                    codeCtrl.clear();
+                                  },
+                                )
+                              : TextButton(
+                                  onPressed: onPaste,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: c.primary,
+                                    minimumSize: const Size(48, 40),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    isAr ? 'لصق' : 'Paste',
+                                    style: UiType.display(
+                                      c.primary,
+                                      size: 13,
+                                      weight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(color: line, width: 1),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(color: line, width: 1),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: c.primary,
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 50,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: c.primary,
+                        foregroundColor: c.onPrimary,
+                        disabledBackgroundColor: fieldFill,
+                        disabledForegroundColor: c.muted,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: (!ready || busy || joining) ? null : onJoin,
+                      child: joining
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: c.onPrimary,
+                              ),
+                            )
+                          : Text(
+                              isAr ? 'انضمام' : 'Join',
+                              style: UiType.button(
+                                ready ? c.onPrimary : c.muted,
+                                size: 14.5,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],
     );
   }
+}
 
-  bool get _isMicMuted => MaglisController.instance.isMicMuted;
+class _HeaderCircleAction extends StatelessWidget {
+  final IconData icon;
+  final ThemeColors c;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _HeaderCircleAction({
+    required this.icon,
+    required this.c,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _subtleFill(c, isDark),
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 34,
+          height: 34,
+          child: Icon(icon, size: 19, color: c.textSecondary),
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 2. COMPACT 2-ROW LIVE SESSION SHEET
+//    Row 1: Hide pill · Live room count · Tappable room code (zero overflow)
+//    Row 2: 4 aligned eye-comfort controls (Audio · Mute · Invite · End/Leave)
+// ══════════════════════════════════════════════════════════════════════════════
+
+class _CallSessionSheet extends StatefulWidget {
+  final VoidCallback onHide;
+  final Future<void> Function() onLeave;
+
+  const _CallSessionSheet({
+    required this.onHide,
+    required this.onLeave,
+  });
+
+  @override
+  State<_CallSessionSheet> createState() => _CallSessionSheetState();
+}
+
+class _CallSessionSheetState extends State<_CallSessionSheet> {
+  final GlobalKey _inviteAnchorKey = GlobalKey();
+  bool _justCopied = false;
+  String? _toast;
+  Timer? _toastTimer;
+  Timer? _copyTimer;
+
+  bool get _isAr => AppState.instance.isArabic;
+
+  @override
+  void dispose() {
+    _toastTimer?.cancel();
+    _copyTimer?.cancel();
+    super.dispose();
+  }
+
+  void _showToast(
+    String msg, {
+    Duration duration = const Duration(milliseconds: 1800),
+  }) {
+    if (!mounted) return;
+    _toastTimer?.cancel();
+    setState(() => _toast = msg);
+    _toastTimer = Timer(duration, () {
+      if (!mounted) return;
+      setState(() => _toast = null);
+    });
+  }
+
+  void _copyCode() {
+    final code = MaglisController.instance.roomCode;
+    if (code.isEmpty) return;
+    OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom);
+    Clipboard.setData(ClipboardData(text: MaglisLinkService.formatUrl(code)));
+    HapticFeedback.selectionClick();
+    _copyTimer?.cancel();
+    setState(() => _justCopied = true);
+    _copyTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (mounted) setState(() => _justCopied = false);
+    });
+    _showToast(_isAr ? 'تم نسخ رابط الاجتماع' : 'Meeting link copied');
+  }
+
+  Rect? _shareOrigin() {
+    final ctx = _inviteAnchorKey.currentContext ?? context;
+    final render = ctx.findRenderObject();
+    if (render is RenderBox && render.hasSize) {
+      final offset = render.localToGlobal(Offset.zero);
+      if (render.size.width > 0 && render.size.height > 0) {
+        return offset & render.size;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _invite() async {
+    final maglis = MaglisController.instance;
+    if (maglis.participantCount >= 4) {
+      HapticFeedback.selectionClick();
+      _showToast(_isAr ? 'الاجتماع ممتلئ (٤/٤)' : 'Meeting is full (4/4)');
+      return;
+    }
+    final code = maglis.roomCode;
+    if (code.isEmpty) return;
+    HapticFeedback.lightImpact();
+    OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom);
+    final text = MaglisLinkService.formatInviteText(code, isArabic: _isAr);
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: text,
+          sharePositionOrigin: _shareOrigin(),
+        ),
+      );
+    } catch (_) {
+      if (mounted) _copyCode();
+    }
+  }
 
   Future<void> _toggleMic() async {
     HapticFeedback.lightImpact();
@@ -412,936 +702,338 @@ class _MeetingScreenState extends State<MeetingScreen> {
 
   Future<void> _toggleSpeaker() async {
     HapticFeedback.lightImpact();
-    final next = !_speakerOn;
-    setState(() {
-      _speakerOn = next;
-      MeetingScreen.speakerEnabled = next;
-    });
-    await MaglisPlatform.setSpeaker(next);
-  }
-
-  void _showHelp() {
-    showDialog(
-      context: context,
-      builder: (_) => const MaglisExplanationDialog(),
+    final next = !MaglisPlatform.isSpeakerOn;
+    await MaglisPlatform.setUserSpeaker(next);
+    if (!mounted) return;
+    _showToast(
+      next
+          ? (_isAr ? 'مكبر الصوت مفعّل' : 'Speaker on')
+          : (_isMobilePlatform()
+              ? (_isAr ? 'سماعة الأذن' : 'Earpiece')
+              : (_isAr ? 'تم كتم الصوت الوارد' : 'Audio muted')),
+      duration: const Duration(milliseconds: 1500),
     );
   }
-}
 
-// ═════════════════════════════════════════════════════════════════════════════
-// SHEET CHROME
-// ═════════════════════════════════════════════════════════════════════════════
+  Future<void> _retryConnections() async {
+    HapticFeedback.lightImpact();
+    _showToast(_isAr ? 'جاري إعادة الاتصال...' : 'Reconnecting...');
+    await MaglisController.instance.retryConnections();
+  }
 
-/// Grab bar at the top of the sheet — the universal "drag me" affordance.
-class _SheetGrabber extends StatelessWidget {
-  /// Fixed so the sheet can subtract it when sizing the room stage.
-  static const double height = 20;
+  Future<void> _leave() async {
+    if (MaglisController.instance.isLeaving) return;
+    HapticFeedback.heavyImpact();
+    await widget.onLeave();
+  }
 
-  final bool dark;
-
-  const _SheetGrabber({required this.dark});
+  String _formatMemberCount(int count, bool isAr) {
+    final int clamped = count.clamp(1, 4);
+    return isAr
+        ? '${QuranTypography.toArabicDigits(clamped)}/٤'
+        : '$clamped/4';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    return SizedBox(
-      height: height,
-      child: Center(
-        child: Container(
-          width: 38,
-          height: 4,
-          decoration: BoxDecoration(
-            color: dark
-                ? Colors.white.withValues(alpha: 0.24)
-                : c.muted.withValues(alpha: 0.34),
-            borderRadius: BorderRadius.circular(UiRadius.pill),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Small round icon key used in the sheet header.
-class _SheetIconButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  const _SheetIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    final isDark = AppState.instance.isDarkMode;
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 400),
-      child: UiPressable(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          onTap();
-        },
-        scale: 0.92,
-        child: Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : c.surfaceHigh,
-            borderRadius: BorderRadius.circular(UiRadius.xs),
-            border: Border.all(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.07)
-                  : c.border,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 18, color: c.textSecondary),
-        ),
-      ),
-    );
-  }
-}
-
-/// Lightweight in-sheet toast. Sits over the content so the message is never
-/// hidden behind the sheet like a SnackBar would be.
-class _ToastPill extends StatelessWidget {
-  final String text;
-
-  const _ToastPill({super.key, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.center,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        decoration: BoxDecoration(
-          color: const Color(0xE61C1E24),
-          borderRadius: BorderRadius.circular(UiRadius.pill),
-          boxShadow: UiShadow.floating(true),
-        ),
-        child: Text(
-          text,
-          maxLines: 2,
-          textAlign: TextAlign.center,
-          style: UiType.display(
-            Colors.white,
-            size: 12.5,
-            weight: FontWeight.w600,
-            height: 1.3,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// LOBBY
-// ═════════════════════════════════════════════════════════════════════════════
-class _Lobby extends StatelessWidget {
-  final bool isAr;
-  final TextEditingController codeCtrl;
-  final FocusNode codeFocus;
-  final bool busy;
-  final bool joining;
-  final VoidCallback onNewMeeting;
-  final VoidCallback onJoin;
-  final VoidCallback onHelp;
-  final VoidCallback onClose;
-
-  const _Lobby({
-    required this.isAr,
-    required this.codeCtrl,
-    required this.codeFocus,
-    required this.busy,
-    required this.joining,
-    required this.onNewMeeting,
-    required this.onJoin,
-    required this.onHelp,
-    required this.onClose,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    final isDark = AppState.instance.isDarkMode;
-    // No scroll view here on purpose: the sheet wraps this column, so the
-    // lobby is exactly as tall as its content. The caller adds the scroll
-    // wrapper only while the keyboard is open.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Discreet utility keys, top-right — the sheet's only chrome.
-          Row(
-            children: [
-              const Spacer(),
-              _SheetIconButton(
-                icon: Icons.help_outline_rounded,
-                tooltip: isAr ? 'التعليمات' : 'How it works',
-                onTap: onHelp,
-              ),
-              const SizedBox(width: 6),
-              _SheetIconButton(
-                icon: Icons.close_rounded,
-                tooltip: isAr ? 'إغلاق' : 'Close',
-                onTap: onClose,
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          // The join-screen hero: one clear identity, centred, exactly like
-          // the pre-join card in Meet and Zoom.
-          Center(
-            child: Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    c.primary,
-                    Color.lerp(c.primary, c.secondary, 0.55)!,
-                  ],
-                ),
-                boxShadow: UiShadow.glow(
-                  c.primary,
-                  alpha: isDark ? 0.30 : 0.22,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.videocam_rounded,
-                color: Colors.white,
-                size: 26,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            isAr ? 'اجتماع القرآن' : 'Quran Meeting',
-            textAlign: TextAlign.center,
-            style: UiType.title(c.text, isAr: isAr, size: 20),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            isAr
-                ? 'مصحف واحد · صوت مباشر · حتى ٤ أفراد'
-                : 'One Mushaf · live voice · up to 4 people',
-            textAlign: TextAlign.center,
-            style: UiType.caption(c.textSecondary, size: 12.5),
-          ),
-          const SizedBox(height: 18),
-          _PrimaryAction(
-            label: isAr ? 'اجتماع جديد' : 'New meeting',
-            busy: busy,
-            onTap: onNewMeeting,
-          ),
-          const SizedBox(height: 14),
-          _OrDivider(isAr: isAr, c: c),
-          const SizedBox(height: 14),
-          _JoinCard(
-            isAr: isAr,
-            codeCtrl: codeCtrl,
-            codeFocus: codeFocus,
-            joining: joining,
-            onJoin: onJoin,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The universal "or" separator between two mutually exclusive actions —
-/// the cue people already know from every sign-in and join screen.
-class _OrDivider extends StatelessWidget {
-  final bool isAr;
-  final ThemeColors c;
-
-  const _OrDivider({required this.isAr, required this.c});
-
-  @override
-  Widget build(BuildContext context) {
-    final Color line = c.border.withValues(alpha: 0.55);
-    return Row(
-      children: [
-        Expanded(child: Container(height: 1, color: line)),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Text(
-            isAr ? 'أو' : 'or',
-            style: UiType.caption(c.muted, size: 11.5),
-          ),
-        ),
-        Expanded(child: Container(height: 1, color: line)),
-      ],
-    );
-  }
-}
-
-class _PrimaryAction extends StatelessWidget {
-  final String label;
-  final bool busy;
-  final VoidCallback onTap;
-
-  const _PrimaryAction({
-    required this.label,
-    required this.busy,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    return SizedBox(
-      height: 52,
-      child: FilledButton(
-        style: FilledButton.styleFrom(
-          backgroundColor: c.primary,
-          foregroundColor: c.onPrimary,
-          disabledBackgroundColor: c.primary.withValues(alpha: 0.6),
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(UiRadius.md),
-          ),
-          textStyle: const TextStyle(
-            fontFamily: UiFont.display,
-            fontSize: 15.5,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        onPressed: busy ? null : onTap,
-        child: busy
-            ? SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.4,
-                  color: c.onPrimary,
-                ),
-              )
-            : Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.videocam_rounded, size: 21),
-                  const SizedBox(width: 9),
-                  Text(label),
-                ],
-              ),
-      ),
-    );
-  }
-}
-
-class _JoinCard extends StatelessWidget {
-  final bool isAr;
-  final TextEditingController codeCtrl;
-  final FocusNode codeFocus;
-  final bool joining;
-  final VoidCallback onJoin;
-
-  const _JoinCard({
-    required this.isAr,
-    required this.codeCtrl,
-    required this.codeFocus,
-    required this.joining,
-    required this.onJoin,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    final isDark = AppState.instance.isDarkMode;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.045)
-            : c.surfaceHigh,
-        borderRadius: BorderRadius.circular(UiRadius.lg),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.07)
-              : c.border.withValues(alpha: 0.7),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.dialpad_rounded,
-                size: 16,
-                color: c.textSecondary.withValues(alpha: 0.85),
-              ),
-              const SizedBox(width: 7),
-              Text(
-                isAr ? 'الانضمام برمز' : 'Join with a code',
-                style: UiType.rowTitle(c.textSecondary, isAr: isAr),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 48,
-                  child: TextField(
-                    controller: codeCtrl,
-                    focusNode: codeFocus,
-                    keyboardType: TextInputType.number,
-                    maxLength: 5,
-                    textInputAction: TextInputAction.done,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    textAlign: TextAlign.center,
-                    onSubmitted: (_) => onJoin(),
-                    style: UiType.display(
-                      c.text,
-                      size: 18,
-                      weight: FontWeight.w800,
-                      letterSpacing: 6,
-                    ),
-                    decoration: InputDecoration(
-                      counterText: '',
-                      hintText: '•••••',
-                      hintStyle: UiType.display(
-                        c.muted.withValues(alpha: 0.45),
-                        size: 18,
-                        weight: FontWeight.w800,
-                        letterSpacing: 6,
-                      ),
-                      filled: true,
-                      fillColor: isDark
-                          ? Colors.white.withValues(alpha: 0.05)
-                          : c.surface,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(UiRadius.md),
-                        borderSide: BorderSide.none,
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(UiRadius.md),
-                        borderSide: BorderSide.none,
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(UiRadius.md),
-                        borderSide: BorderSide(color: c.primary, width: 1.6),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 9),
-              SizedBox(
-                height: 48,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: c.primary.withValues(
-                      alpha: joining ? 0.6 : 1,
-                    ),
-                    foregroundColor: c.onPrimary,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(UiRadius.md),
-                    ),
-                    textStyle: const TextStyle(
-                      fontFamily: UiFont.display,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  onPressed: joining ? null : onJoin,
-                  child: joining
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: c.onPrimary,
-                          ),
-                        )
-                      : Text(isAr ? 'انضم' : 'Join'),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// MEETING ROOM
-// ═════════════════════════════════════════════════════════════════════════════
-class _MeetingRoom extends StatelessWidget {
-  final bool isAr;
-  final bool micOn;
-  final bool speakerOn;
-  final VoidCallback onMinimize;
-  final VoidCallback onToggleMic;
-  final VoidCallback onToggleSpeaker;
-  final VoidCallback onInvite;
-  final VoidCallback onCopy;
-  final VoidCallback onLeave;
-
-  const _MeetingRoom({
-    required this.isAr,
-    required this.micOn,
-    required this.speakerOn,
-    required this.onMinimize,
-    required this.onToggleMic,
-    required this.onToggleSpeaker,
-    required this.onInvite,
-    required this.onCopy,
-    required this.onLeave,
-  });
-
-  @override
-  Widget build(BuildContext context) {
+    final app = AppState.instance;
     final maglis = MaglisController.instance;
-    final int remotes = (maglis.participantCount - 1).clamp(0, 3);
-    final bool someoneRemoteReciting = maglis.isRemoteReciting;
-    // Alone? Meet, Zoom and Telegram all explain the room code at this exact
-    // moment, because "what do I do now" is the first question a host asks.
-    final bool isAlone = maglis.participantCount <= 1;
 
-    return Column(
-      children: [
-        _RoomTopBar(
-          isAr: isAr,
-          code: maglis.roomCode,
-          peerCount: maglis.participantCount,
-          onMinimize: onMinimize,
-          onCopy: onCopy,
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: _ParticipantGrid(
-              isAr: isAr,
-              remoteCount: remotes,
-              localReciting: maglis.isLocalReciting,
-              remoteReciting: someoneRemoteReciting,
-              micOn: micOn,
-            ),
-          ),
-        ),
-        // While someone is reciting, surface the shared Mushaf position — the
-        // one thing that makes this a Quran meeting rather than a voice call.
-        if (someoneRemoteReciting) ...[
-          _MushafSyncStrip(
-            isAr: isAr,
-            surah: maglis.remoteSurah,
-            page: maglis.remotePage,
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (isAlone) ...[
-          _AloneStrip(
-            isAr: isAr,
-            code: maglis.roomCode,
-            onCopy: onCopy,
-          ),
-          const SizedBox(height: 8),
-        ],
-        _ControlBar(
-          isAr: isAr,
-          micOn: micOn,
-          speakerOn: speakerOn,
-          onToggleMic: onToggleMic,
-          onToggleSpeaker: onToggleSpeaker,
-          onInvite: onInvite,
-          onLeave: onLeave,
-        ),
-      ],
-    );
-  }
-}
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        app.themeNotifier,
+        app.languageNotifier,
+        maglis,
+        MaglisPlatform.speakerNotifier,
+      ]),
+      builder: (context, _) {
+        final ThemeColors c = app.colors;
+        final bool isDark = app.isDarkMode;
+        final bool isAr = app.isArabic;
+        final bool isMobile = _isMobilePlatform();
+        final bool micOn = !maglis.isMicMuted;
+        final bool speakerOn = MaglisPlatform.isSpeakerOn;
+        final int count =
+            (maglis.participantCount > 0 ? maglis.participantCount : 1)
+                .clamp(1, 4);
+        final bool isFull = maglis.participantCount >= 4;
+        final double tintAlpha = isDark ? 0.20 : 0.12;
+        final String displayCode = maglis.roomCode.isEmpty
+            ? '-----'
+            : formatMaglisCode(maglis.roomCode, isArabic: isAr);
+        final String countLabel = _formatMemberCount(count, isAr);
+        final Color chipBg = _subtleFill(c, isDark);
 
-class _RoomTopBar extends StatelessWidget {
-  final bool isAr;
-  final String code;
-  final int peerCount;
-  final VoidCallback onMinimize;
-  final VoidCallback onCopy;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 1. Clean borderless typographic header (zero pills / zero grey boxes)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      return FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.center,
+                        child: ConstrainedBox(
+                          constraints:
+                              BoxConstraints(minWidth: constraints.maxWidth),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              // Start: Zoom meeting badge · Room ID (tap to copy) | Live count
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 24,
+                                    height: 24,
+                                    decoration: BoxDecoration(
+                                      color: c.primary,
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: MeetingLogoIcon(
+                                      size: 14,
+                                      color: c.onPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  InkWell(
+                                    onTap: _copyCode,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 4,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Directionality(
+                                            textDirection: TextDirection.ltr,
+                                            child: Text(
+                                              displayCode,
+                                              style: UiType.display(
+                                                _justCopied
+                                                    ? c.primary
+                                                    : c.text,
+                                                size: 16,
+                                                weight: FontWeight.w700,
+                                                letterSpacing: 1.0,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Icon(
+                                            _justCopied
+                                                ? Icons.check_rounded
+                                                : Icons.copy_rounded,
+                                            size: 14,
+                                            color: _justCopied
+                                                ? c.primary
+                                                : c.muted,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    child: Container(
+                                      width: 1,
+                                      height: 14,
+                                      color: _hairlineBorder(c, isDark),
+                                    ),
+                                  ),
+                                  Semantics(
+                                    label: isAr
+                                        ? 'المشاركون في الغرفة: $count من 4'
+                                        : 'Participants in room: $count of 4',
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: c.green,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Icon(
+                                          Icons.people_outline_rounded,
+                                          size: 16,
+                                          color: c.textSecondary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Directionality(
+                                          textDirection: TextDirection.ltr,
+                                          child: AnimatedSwitcher(
+                                            duration: UiMotion.fast,
+                                            child: Text(
+                                              countLabel,
+                                              key: ValueKey(countLabel),
+                                              style: UiType.display(
+                                                c.textSecondary,
+                                                size: 13.5,
+                                                weight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(width: 12),
 
-  const _RoomTopBar({
-    required this.isAr,
-    required this.code,
-    required this.peerCount,
-    required this.onMinimize,
-    required this.onCopy,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
-      child: Row(
-        children: [
-          _RoomIconButton(
-            // Minimising always points down — the sheet slides back down
-            // toward the Mushaf beneath it, in both languages. The tooltip
-            // names the destination, not the gesture, so readers know the
-            // meeting survives the trip.
-            icon: Icons.keyboard_arrow_down_rounded,
-            tooltip: isAr ? 'العودة للمصحف' : 'Back to Mushaf',
-            onTap: onMinimize,
-          ),
-          const SizedBox(width: 8),
-          // Room identity on the left: the code, one tap from being copied.
-          _CodeChip(code: code, onCopy: onCopy),
-          const Spacer(),
-          // Live status on the right: elapsed time, then who is here.
-          _ElapsedChip(startedAt: MeetingClock.startedAt),
-          const SizedBox(width: 6),
-          _CountChip(
-            icon: Icons.people_alt_rounded,
-            label: '$peerCount',
-            tooltip: isAr
-                ? (peerCount == 1 ? 'مشارك واحد' : '$peerCount مشاركين')
-                : (peerCount == 1 ? '1 person' : '$peerCount people'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The room code as a tappable pill — tapping copies the invite link.
-class _CodeChip extends StatelessWidget {
-  final String code;
-  final VoidCallback onCopy;
-
-  const _CodeChip({required this.code, required this.onCopy});
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: 'Copy',
-      waitDuration: const Duration(milliseconds: 400),
-      child: GestureDetector(
-        onTap: onCopy,
-        child: Container(
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.07),
-            borderRadius: BorderRadius.circular(UiRadius.pill),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.tag_rounded,
-                size: 13,
-                color: Colors.white.withValues(alpha: 0.6),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                code.isEmpty ? '-----' : code,
-                style: UiType.display(
-                  Colors.white,
-                  size: 12.5,
-                  letterSpacing: 2,
+                              // End: Clean borderless Hide button
+                              InkWell(
+                                onTap: widget.onHide,
+                                borderRadius: BorderRadius.circular(8),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        isAr ? 'إخفاء' : 'Hide',
+                                        style: UiType.display(
+                                          c.textSecondary,
+                                          size: 13.5,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 18,
+                                        color: c.textSecondary,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Icon(
-                Icons.copy_rounded,
-                size: 12,
-                color: Colors.white.withValues(alpha: 0.5),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Small dark pill used for the room's status chips.
-class _CountChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String tooltip;
-
-  const _CountChip({
-    required this.icon,
-    required this.label,
-    required this.tooltip,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 400),
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 9),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(UiRadius.pill),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: Colors.white.withValues(alpha: 0.75)),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: UiType.display(
-                Colors.white.withValues(alpha: 0.8),
-                size: 11.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The shared Mushaf position while someone is reciting. This is the one
-/// element that tells the room apart from an ordinary voice call: the page
-/// you are all following, live.
-class _MushafSyncStrip extends StatelessWidget {
-  final bool isAr;
-  final int surah;
-  final int page;
-
-  const _MushafSyncStrip({
-    required this.isAr,
-    required this.surah,
-    required this.page,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    const Color live = Color(0xFF3DDC84);
-    final String surahName = isAr
-        ? QuranMetadata.getSurahNameArabic(surah)
-        : QuranMetadata.getSurahNameEnglish(surah);
-    final String pageText =
-        isAr ? QuranTypography.toArabicDigits(page) : '$page';
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(UiRadius.md),
-          border: Border.all(color: live.withValues(alpha: 0.25)),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.menu_book_rounded, size: 16, color: live),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                isAr
-                    ? '$surahName · صفحة $pageText'
-                    : '$surahName · page $pageText',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: UiType.display(
-                  Colors.white.withValues(alpha: 0.88),
-                  size: 12,
-                  weight: FontWeight.w600,
+                Divider(
+                  height: 1,
+                  thickness: 0.7,
+                  color: _hairlineBorder(c, isDark),
                 ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              isAr ? 'متزامن' : 'synced',
-              style: UiType.display(
-                live.withValues(alpha: 0.85),
-                size: 10.5,
-                weight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+                const SizedBox(height: 12),
 
-/// The "you are the only one here" prompt. Shown while the host waits, it
-/// turns the room code from a mystery number into an obvious next action —
-/// the same cue Meet, Zoom and Telegram show before the first guest arrives.
-class _AloneStrip extends StatelessWidget {
-  final bool isAr;
-  final String code;
-  final VoidCallback onCopy;
-
-  const _AloneStrip({
-    required this.isAr,
-    required this.code,
-    required this.onCopy,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: GestureDetector(
-        onTap: onCopy,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
-            borderRadius: BorderRadius.circular(UiRadius.md),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.people_alt_rounded,
-                    size: 15,
-                    color: Colors.white.withValues(alpha: 0.75),
+                if (maglis.natFailedPeer != null)
+                  _ReconnectBar(
+                    c: c,
+                    isDark: isDark,
+                    isAr: isAr,
+                    onRetry: _retryConnections,
                   ),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: Text(
-                      isAr
-                          ? 'شارك الرمز لينضم الآخرون'
-                          : 'Share the code so others can join',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: UiType.display(
-                        Colors.white.withValues(alpha: 0.82),
-                        size: 11.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    code,
-                    style: UiType.display(
-                      Colors.white,
-                      size: 16,
-                      weight: FontWeight.w800,
-                      letterSpacing: 3,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.copy_rounded,
-                    size: 14,
-                    color: Colors.white.withValues(alpha: 0.6),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
 
-// ── Participant tiles ────────────────────────────────────────────────────────
-class _ParticipantGrid extends StatelessWidget {
-  final bool isAr;
-  final int remoteCount;
-  final bool localReciting;
-  final bool remoteReciting;
-  final bool micOn;
+                const ContextualInlineTip(
+                  tipId: CoachTipId.meetingRoom,
+                  textAr: 'شارك الرمز لدعوة حتى ٤ أفراد، واضغط إخفاء لمتابعة المصحف.',
+                  textEn: 'Share the code to invite up to 4 people — tap Hide to read the Mushaf.',
+                  padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
+                ),
 
-  const _ParticipantGrid({
-    required this.isAr,
-    required this.remoteCount,
-    required this.localReciting,
-    required this.remoteReciting,
-    required this.micOn,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final tiles = <Widget>[
-      _ParticipantTile(
-        name: isAr ? 'أنت' : 'You',
-        reciting: localReciting,
-        muted: !micOn,
-        isLocal: true,
-        isAr: isAr,
-      ),
-      for (int i = 0; i < remoteCount; i++)
-        _ParticipantTile(
-          name: isAr ? 'مشارك ${i + 1}' : 'Guest ${i + 1}',
-          reciting: remoteReciting,
-          muted: false,
-          isLocal: false,
-          isAr: isAr,
-        ),
-    ];
-
-    // Explicit rows of Expanded tiles instead of a Wrap with computed sizes:
-    // the grid fills the stage at any width/height and can never spill into a
-    // surprise extra run from rounding.
-    return LayoutBuilder(
-      builder: (context, box) {
-        final int columns = tiles.length <= 1 ? 1 : 2;
-        final int rows = (tiles.length / columns).ceil();
-        const double gap = 10;
-        return Column(
-          children: [
-            for (int r = 0; r < rows; r++) ...[
-              if (r > 0) const SizedBox(height: gap),
-              Expanded(
-                child: Row(
-                  children: [
-                    for (int col = 0; col < columns; col++) ...[
-                      if (col > 0) const SizedBox(width: gap),
+                // 2. Compact 4-button dock: Audio · Mute · Invite · End/Leave
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: Row(
+                    children: [
                       Expanded(
-                        child: () {
-                          final int i = r * columns + col;
-                          return i < tiles.length
-                              ? tiles[i]
-                              : const SizedBox.shrink();
-                        }(),
+                        child: _CallDockButton(
+                          icon: speakerOn
+                              ? Icons.volume_up_outlined
+                              : (isMobile
+                                  ? Icons.hearing_rounded
+                                  : Icons.volume_off_outlined),
+                          label: speakerOn
+                              ? (isAr ? 'مكبر الصوت' : 'Audio')
+                              : (isMobile
+                                  ? (isAr ? 'سماعة الأذن' : 'Earpiece')
+                                  : (isAr ? 'مكتوم' : 'Off')),
+                          bg: speakerOn
+                              ? c.primary.withValues(alpha: tintAlpha)
+                              : chipBg,
+                          fg: speakerOn ? c.primary : c.textSecondary,
+                          labelColor: speakerOn ? c.primary : c.textSecondary,
+                          onTap: _toggleSpeaker,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _CallDockButton(
+                          icon: micOn
+                              ? Icons.mic_none_rounded
+                              : Icons.mic_off_rounded,
+                          label: micOn
+                              ? (isAr ? 'كتم' : 'Mute')
+                              : (isAr ? 'إلغاء الكتم' : 'Unmute'),
+                          bg: micOn
+                              ? chipBg
+                              : c.error.withValues(alpha: tintAlpha),
+                          fg: micOn ? c.text : c.error,
+                          labelColor: micOn ? c.textSecondary : c.error,
+                          onTap: _toggleMic,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _inviteAnchorKey,
+                          child: _CallDockButton(
+                            icon: isFull
+                                ? Icons.group_outlined
+                                : Icons.ios_share_rounded,
+                            label: isFull
+                                ? (isAr ? 'ممتلئ' : 'Full')
+                                : (isAr ? 'دعوة' : 'Invite'),
+                            bg: chipBg,
+                            fg: isFull ? c.muted : c.text,
+                            labelColor: c.textSecondary,
+                            onTap: _invite,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _CallDockButton(
+                          icon: Icons.call_end_rounded,
+                          label: maglis.isHost
+                              ? (isAr ? 'إنهاء' : 'End')
+                              : (isAr ? 'مغادرة' : 'Leave'),
+                          bg: c.error,
+                          fg: _contrastInk(c.error),
+                          labelColor: c.error,
+                          onTap: _leave,
+                        ),
                       ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
+            _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
           ],
         );
       },
@@ -1349,488 +1041,232 @@ class _ParticipantGrid extends StatelessWidget {
   }
 }
 
-class _ParticipantTile extends StatelessWidget {
-  final String name;
-  final bool reciting;
-  final bool muted;
-  final bool isLocal;
-  final bool isAr;
+class _CallDockButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color bg;
+  final Color fg;
+  final Color labelColor;
+  final VoidCallback onTap;
 
-  const _ParticipantTile({
-    required this.name,
-    required this.reciting,
-    required this.muted,
-    required this.isLocal,
-    required this.isAr,
+  const _CallDockButton({
+    required this.icon,
+    required this.label,
+    required this.bg,
+    required this.fg,
+    required this.labelColor,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    const Color speaking = Color(0xFF3DDC84);
-    return LayoutBuilder(builder: (context, box) {
-      final bool compact = box.maxHeight < 138;
-      final double avatarSize = compact ? 40 : 52;
-      return AnimatedContainer(
-        duration: UiMotion.fast,
-        curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(
-          // A soft tonal lift instead of a flat slab — the reciter's tile
-          // warms to green, exactly the cue Meet uses for the active speaker.
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: reciting
-                ? const [Color(0xFF1B2A21), Color(0xFF131A16)]
-                : const [Color(0xFF21252D), Color(0xFF15181D)],
-          ),
-          borderRadius: BorderRadius.circular(UiRadius.lg),
-          border: Border.all(
-            color: reciting
-                ? speaking.withValues(alpha: 0.85)
-                : Colors.white.withValues(alpha: 0.08),
-            width: reciting ? 1.6 : 1,
-          ),
-        ),
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(13),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                UiPulseRing(
-                  color: speaking,
-                  size: avatarSize,
-                  enabled: reciting,
-                  maxScale: 1.30,
-                  child: AnimatedContainer(
-                    duration: UiMotion.fast,
-                    curve: Curves.easeOutCubic,
-                    width: avatarSize,
-                    height: avatarSize,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: reciting
-                          ? speaking.withValues(alpha: 0.20)
-                          : Colors.white.withValues(alpha: 0.08),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      name.isEmpty
-                          ? '?'
-                          : String.fromCharCode(name.runes.first),
-                      style: UiType.display(
-                        Colors.white,
-                        size: compact ? 16 : 19,
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  bottom: -2,
-                  right: -2,
-                  child: Container(
-                    width: compact ? 18 : 20,
-                    height: compact ? 18 : 20,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF12141A),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: const Color(0xFF1A1D23),
-                        width: 2,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                      size: compact ? 9 : 10,
-                      color: muted
-                          ? const Color(0xFFFF6B6B)
-                          : Colors.white.withValues(alpha: 0.7),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: compact ? 7 : 9),
-            // Frosted name pill; a green dot marks the current reciter.
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3.5),
+            AnimatedContainer(
+              duration: UiMotion.fast,
+              width: double.infinity,
+              height: 42,
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.28),
-                borderRadius: BorderRadius.circular(UiRadius.pill),
+                color: bg,
+                borderRadius: BorderRadius.circular(13),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (reciting) ...[
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: const BoxDecoration(
-                        color: speaking,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                  ],
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 112),
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: UiType.display(
-                        Colors.white,
-                        size: compact ? 11 : 12,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+              alignment: Alignment.center,
+              child: Icon(icon, size: 20, color: fg),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: UiType.display(
+                labelColor,
+                size: 11,
+                weight: FontWeight.w600,
               ),
             ),
-            if (!compact) ...[
-              const SizedBox(height: 5),
-              AnimatedOpacity(
-                duration: UiMotion.fast,
-                opacity: reciting ? 1 : 0,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: speaking.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(UiRadius.xs),
-                  ),
-                  child: Text(
-                    isAr ? 'يتلو الآن' : 'Reciting',
-                    style: UiType.display(
-                      speaking,
-                      size: 10.5,
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ],
         ),
-      );
-    });
+      ),
+    );
   }
 }
 
-// ── Control bar ─────────────────────────────────────────────────────────────
-class _ControlBar extends StatelessWidget {
+class _ReconnectBar extends StatelessWidget {
+  final ThemeColors c;
+  final bool isDark;
   final bool isAr;
-  final bool micOn;
-  final bool speakerOn;
-  final VoidCallback onToggleMic;
-  final VoidCallback onToggleSpeaker;
-  final VoidCallback onInvite;
-  final VoidCallback onLeave;
+  final VoidCallback onRetry;
 
-  const _ControlBar({
+  const _ReconnectBar({
+    required this.c,
+    required this.isDark,
     required this.isAr,
-    required this.micOn,
-    required this.speakerOn,
-    required this.onToggleMic,
-    required this.onToggleSpeaker,
-    required this.onInvite,
-    required this.onLeave,
+    required this.onRetry,
   });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1B1D22),
-          borderRadius: BorderRadius.circular(UiRadius.lg),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _ControlButton(
-                icon: micOn ? Icons.mic_rounded : Icons.mic_off_rounded,
-                label: isAr ? 'ميكروفون' : 'Mic',
-                active: micOn,
-                onTap: onToggleMic,
-              ),
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      child: Material(
+        color: _subtleFill(c, isDark),
+        borderRadius: BorderRadius.circular(UiRadius.xs),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onRetry,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              children: [
+                Icon(Icons.wifi_off_rounded, size: 14, color: c.warning),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    isAr
+                        ? 'الاتصال ضعيف مع أحد المشاركين'
+                        : 'Weak connection with a participant',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: UiType.display(
+                      c.text,
+                      size: 11.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  isAr ? 'إعادة' : 'Retry',
+                  style: UiType.display(
+                    c.warning,
+                    size: 11.5,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+              ],
             ),
-            Expanded(
-              child: _ControlButton(
-                icon: speakerOn
-                    ? Icons.volume_up_rounded
-                    : Icons.volume_off_rounded,
-                label: isAr ? 'الصوت' : 'Audio',
-                active: speakerOn,
-                onTap: onToggleSpeaker,
-              ),
-            ),
-            Expanded(
-              child: _ControlButton(
-                icon: Icons.person_add_alt_1_rounded,
-                label: isAr ? 'دعوة' : 'Invite',
-                active: true,
-                onTap: onInvite,
-              ),
-            ),
-            Expanded(
-              child: _LeaveButton(
-                label: isAr ? 'مغادرة' : 'Leave',
-                onTap: onLeave,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _ControlButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
+class _ToastPillOverlay extends StatelessWidget {
+  final String? toast;
+  final ThemeColors c;
+  final double topOffset;
 
-  const _ControlButton({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.onTap,
+  const _ToastPillOverlay({
+    required this.toast,
+    required this.c,
+    required this.topOffset,
   });
 
   @override
   Widget build(BuildContext context) {
-    // Circular tonal key, the Meet / Telegram shape. Muted turns the whole
-    // key red so "you are not being heard" is impossible to miss.
-    const Color danger = Color(0xFFFF6B6B);
-    final Color fg = active ? Colors.white : danger;
-    final Color bg = active
-        ? Colors.white.withValues(alpha: 0.10)
-        : danger.withValues(alpha: 0.18);
-    return Tooltip(
-      message: label,
-      waitDuration: const Duration(milliseconds: 400),
-      child: UiPressable(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          onTap();
-        },
-        scale: 0.92,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-                alignment: Alignment.center,
-                child: Icon(icon, size: 20, color: fg),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: UiType.display(
-                  Colors.white.withValues(alpha: 0.72),
-                  size: 10,
-                  weight: FontWeight.w600,
+    return Positioned(
+      left: 16,
+      right: 16,
+      top: topOffset,
+      child: IgnorePointer(
+        child: AnimatedSwitcher(
+          duration: UiMotion.fast,
+          child: toast == null
+              ? const SizedBox.shrink(key: ValueKey('no_toast'))
+              : Align(
+                  key: const ValueKey('toast'),
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.text,
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                    child: Text(
+                      toast!,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      style: UiType.display(
+                        c.surface,
+                        size: 12,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );
   }
 }
 
-class _LeaveButton extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
+// ══════════════════════════════════════════════════════════════════════════════
+// INPUT HELPERS
+// ══════════════════════════════════════════════════════════════════════════════
 
-  const _LeaveButton({required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: label,
-      waitDuration: const Duration(milliseconds: 400),
-      child: UiPressable(
-        onTap: () {
-          HapticFeedback.heavyImpact();
-          onTap();
-        },
-        scale: 0.92,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFE5484D),
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: const Icon(
-                  Icons.call_end_rounded,
-                  size: 20,
-                  color: Colors.white,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: UiType.display(
-                  Colors.white.withValues(alpha: 0.72),
-                  size: 10,
-                  weight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+String _normalizeAllDigits(String input) {
+  String out = normalizeArabicDigits(input);
+  const String persian = '۰۱۲۳۴۵۶۷۸۹';
+  for (int i = 0; i < persian.length; i++) {
+    out = out.replaceAll(persian[i], '$i');
   }
+  return out;
 }
 
-// ── Small pieces ────────────────────────────────────────────────────────────
-class _RoomIconButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
+String? _extractRoomCode(String raw) {
+  final normalized = _normalizeAllDigits(raw).trim();
+  if (normalized.isEmpty) return null;
 
-  const _RoomIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 400),
-      child: UiPressable(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          onTap();
-        },
-        scale: 0.92,
-        child: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.07),
-            borderRadius: BorderRadius.circular(UiRadius.sm),
-          ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 21, color: Colors.white),
-        ),
-      ),
-    );
-  }
-}
-
-class _ElapsedChip extends StatefulWidget {
-  final DateTime? startedAt;
-
-  const _ElapsedChip({required this.startedAt});
-
-  @override
-  State<_ElapsedChip> createState() => _ElapsedChipState();
-}
-
-class _ElapsedChipState extends State<_ElapsedChip> {
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ElapsedChip oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.startedAt != oldWidget.startedAt) _sync();
-  }
-
-  void _sync() {
-    _timer?.cancel();
-    _timer = null;
-    if (widget.startedAt != null) {
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
+  final uriMatch = RegExp(r'(?:https?://|natlu://)\S+').firstMatch(normalized);
+  if (uriMatch != null) {
+    final uri = Uri.tryParse(uriMatch.group(0)!);
+    if (uri != null) {
+      final fromUri = MaglisLinkService.extractRoomCode(uri);
+      if (fromUri != null) return fromUri;
     }
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  final exactFive = RegExp(r'(?<!\d)(\d{5})(?!\d)').firstMatch(normalized);
+  if (exactFive != null) return exactFive.group(1);
 
-  String get _elapsed {
-    final started = widget.startedAt;
-    if (started == null) return '';
-    final d = DateTime.now().difference(started);
-    final h = d.inHours;
-    final m = d.inMinutes.remainder(60);
-    final s = d.inSeconds.remainder(60);
-    final two = (int v) => v.toString().padLeft(2, '0');
-    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
-  }
+  final digitsOnly = normalized.replaceAll(RegExp(r'\D'), '');
+  if (digitsOnly.length == 5) return digitsOnly;
+  return null;
+}
+
+class _MeetingCodeInputFormatter extends TextInputFormatter {
+  const _MeetingCodeInputFormatter();
 
   @override
-  Widget build(BuildContext context) {
-    final started = widget.startedAt;
-    return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(UiRadius.pill),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              color: started == null
-                  ? Colors.white.withValues(alpha: 0.4)
-                  : const Color(0xFF3DDC84),
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            started == null ? '--:--' : _elapsed,
-            style: UiType.display(
-              Colors.white.withValues(alpha: 0.72),
-              size: 11,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final raw = newValue.text;
+    final extracted = _extractRoomCode(raw);
+    if (extracted != null && raw.length > 5) {
+      return TextEditingValue(
+        text: extracted,
+        selection: TextSelection.collapsed(offset: extracted.length),
+      );
+    }
+    final normalized = _normalizeAllDigits(raw).replaceAll(RegExp(r'\D'), '');
+    final clamped =
+        normalized.length > 5 ? normalized.substring(0, 5) : normalized;
+    return TextEditingValue(
+      text: clamped,
+      selection: TextSelection.collapsed(offset: clamped.length),
     );
   }
 }

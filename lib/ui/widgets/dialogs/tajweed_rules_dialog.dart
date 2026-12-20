@@ -4,11 +4,9 @@ import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-/// Modal dialog for toggling Tajweed verification rules.
 class TajweedRulesDialog extends StatefulWidget {
   const TajweedRulesDialog({super.key});
 
-  /// Displays the Tajweed rules dialog modally.
   static Future<void> show(BuildContext context) {
     return showDialog<void>(
       context: context,
@@ -96,9 +94,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     String? noticeEn,
     bool supportedOnFallback,
   })> _visibleRulesFor(bool isUsingFallback) => isUsingFallback
-      ? _rules
-          .where((r) => r.supportedOnFallback)
-          .toList(growable: false)
+      ? _rules.where((r) => r.supportedOnFallback).toList(growable: false)
       : _rules;
 
   bool _isChecked(String key) => switch (key) {
@@ -146,8 +142,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
         checkTashkeel: selectAll,
         checkGhunnah: selectAll,
         checkShaddah: selectAll,
-        // Preserve Qalqalah preference when hidden on fallback so Primary picks
-        // up the user's prior choice automatically if it recovers.
         checkQalqalah: isUsingFallback ? _config.checkQalqalah : selectAll,
         checkLetterSwap: selectAll,
       );
@@ -164,7 +158,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
       app.dismissTajweedBanner();
     } else {
       app.setMode(AppMode.tajweed);
-      app.showTajweedBanner();
     }
     Navigator.of(context).pop();
   }
@@ -189,7 +182,11 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
       builder: (context, isUsingFallback, _) {
         final visibleRules = _visibleRulesFor(isUsingFallback);
         final allSelected = _allSelectedFor(visibleRules);
-        final checkedCount = visibleRules.where((r) => _isChecked(r.key)).length;
+        final checkedCount =
+            visibleRules.where((r) => _isChecked(r.key)).length;
+        final String countBadge = isAr
+            ? '${QuranTypography.toArabicDigits(checkedCount)}/${QuranTypography.toArabicDigits(visibleRules.length)}'
+            : '$checkedCount/${visibleRules.length}';
 
         return Directionality(
           textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
@@ -215,7 +212,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 2),
-                // ── Toolbar: Select All Toggle ──
                 Material(
                   color: c.primary.withValues(alpha: isDark ? 0.14 : 0.08),
                   borderRadius: BorderRadius.circular(UiRadius.md),
@@ -235,9 +231,8 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                             height: 22,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: allSelected
-                                  ? c.primary
-                                  : Colors.transparent,
+                              color:
+                                  allSelected ? c.primary : Colors.transparent,
                               border: Border.all(
                                 color: allSelected ? c.primary : c.muted,
                                 width: 1.6,
@@ -277,8 +272,9 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                               borderRadius: BorderRadius.circular(UiRadius.pill),
                             ),
                             child: Text(
-                              '${QuranTypography.toArabicDigits(checkedCount)}/${QuranTypography.toArabicDigits(visibleRules.length)}',
-                              style: UiType.number(c.primary, size: 11),
+                              countBadge,
+                              style: UiType.number(c.primary,
+                                  size: 11, letterSpacing: 0),
                             ),
                           ),
                         ],
@@ -287,7 +283,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                // ── Rules list ──
                 Container(
                   decoration: BoxDecoration(
                     color: isDark
@@ -318,8 +313,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                                         color: isDark
                                             ? Colors.white
                                                 .withValues(alpha: 0.05)
-                                            : c.border
-                                                .withValues(alpha: 0.45),
+                                            : c.border.withValues(alpha: 0.45),
                                         width: 0.8,
                                       ),
                                     )
@@ -377,7 +371,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   }
 }
 
-/// Small animated toggle indicator used by rule rows.
 class _RuleCheck extends StatelessWidget {
   final bool isSelected;
   final Color color;

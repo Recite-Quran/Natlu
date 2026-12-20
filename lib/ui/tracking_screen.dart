@@ -14,6 +14,7 @@ import 'design/ui_style.dart';
 import 'widgets/dialogs/dialog_service.dart';
 import 'widgets/first_run_hints.dart';
 import '../core/app_state.dart';
+import '../core/onboarding_coach.dart';
 import 'meeting_screen.dart';
 import 'widgets/mic_bar.dart';
 import '../mushaf/mushaf_view.dart';
@@ -110,7 +111,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     AppState.instance.mushafModeNotifier.addListener(_onMushafModeChanged);
     AppState.instance.currentMushafPage.addListener(_onMushafPageChanged);
 
-    // Warm up Surah timings and Ayah 1 audio in memory/disk in the background for zero-latency instant play
     unawaited(QuranTimingService.instance
         .ensureSurahLoaded(widget.controller.targetSurah));
     if (!PlatformCapabilities.isWeb) {
@@ -148,7 +148,6 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     if (!isDesktop) {
       if (state == AppLifecycleState.resumed) {
-        // Re-assert immersive sticky fullscreen mode whenever app regains focus or is resumed
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       } else if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.inactive ||
@@ -156,15 +155,12 @@ class _TrackingScreenState extends State<TrackingScreen>
         if (widget.isRecording || QuranAudioService.instance.isSingleWordMode) {
           QuranAudioService.instance.stop();
         } else if (state == AppLifecycleState.paused) {
-          // TODO(playstore-fgs): While FOREGROUND_SERVICE_MEDIA_PLAYBACK is disabled,
-          // allow audio on screen-off/lock (like v1.2.0+22) and stop if user minimized app.
           if (defaultTargetPlatform == TargetPlatform.android) {
             unawaited(_checkAndStopAudioIfMinimized());
           } else if (defaultTargetPlatform != TargetPlatform.iOS) {
             QuranAudioService.instance.stop();
           }
         }
-        // Microphone recording and voice search are suspended.
         if (widget.isRecording) {
           widget.onToggleRecord();
         }
@@ -211,9 +207,6 @@ class _TrackingScreenState extends State<TrackingScreen>
       controller: widget.controller,
       isRecording: widget.isRecording,
       isRecordingListenable: _isRecordingNotifier,
-      // The built-in badge moves down on recording (and cannot know about a
-      // Maglis session), so it is disabled here and replaced by our own
-      // always-steady badge that stays put during a meeting session.
       showBottomPageNumber: false,
     );
   }
@@ -236,6 +229,10 @@ class _TrackingScreenState extends State<TrackingScreen>
       AppState.instance.dismissBanner();
       final int targetAyah = widget.controller.activeAyah.value ?? 1;
       _lastAyah = targetAyah;
+      OnboardingCoach.instance.requestMainTip(
+        CoachTipId.recordingTools,
+        replaceOpeningTour: true,
+      );
     }
 
     if (widget.isVoiceSearching && !oldWidget.isVoiceSearching) {
@@ -263,6 +260,23 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   void _onControllerUpdate() {
+    if (widget.isRecording &&
+        AppState.instance.currentMode == AppMode.tajweed &&
+        !OnboardingCoach.instance.isSeen(CoachTipId.yellowTajweedWord)) {
+      final int surah = widget.controller.targetSurah;
+      final int? ayah = widget.controller.activeAyah.value;
+      if (ayah != null) {
+        for (int i = 0; i < 60; i++) {
+          if (widget.controller.isWordYellow(ayah, i, surah: surah)) {
+            OnboardingCoach.instance.requestMainTip(
+              CoachTipId.yellowTajweedWord,
+              replaceOpeningTour: true,
+            );
+            break;
+          }
+        }
+      }
+    }
     final newSurah = widget.controller.targetSurah;
     if (newSurah == _lastSurah) return;
     _lastSurah = newSurah;
@@ -351,28 +365,28 @@ class _TrackingScreenState extends State<TrackingScreen>
       onToggleRecord: widget.onToggleRecord,
       onVoiceSearchToggle: widget.onVoiceSearchToggle,
       onPick: (n, {ayah}) async {
-          QuranAudioService.instance.stop();
-          if (widget.isRecording) {
-            widget.onToggleRecord();
-          }
-          if (Navigator.of(context).canPop()) {
-            Navigator.pop(context);
-          }
-          if (!mounted) return;
+        QuranAudioService.instance.stop();
+        if (widget.isRecording) {
+          widget.onToggleRecord();
+        }
+        if (Navigator.of(context).canPop()) {
+          Navigator.pop(context);
+        }
+        if (!mounted) return;
 
-          final targetAyah = ayah ?? 1;
-          widget.controller.setCoordinate(
-            n,
-            targetAyah,
-            preserveOtherSurahStates: true,
-            clearTargetSurah: false,
-          );
-          MushafProvider.instance.syncPositionAndPage(n, targetAyah);
-          unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
-          unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
+        final targetAyah = ayah ?? 1;
+        widget.controller.setCoordinate(
+          n,
+          targetAyah,
+          preserveOtherSurahStates: true,
+          clearTargetSurah: false,
+        );
+        MushafProvider.instance.syncPositionAndPage(n, targetAyah);
+        unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
+        unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
 
-          _lastAyah = targetAyah;
-        },
+        _lastAyah = targetAyah;
+      },
     );
   }
 
@@ -411,11 +425,9 @@ class _TrackingScreenState extends State<TrackingScreen>
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Main Verse Content (Mushaf View or Verse List View - preserved across auto-scroll toggles)
                     if (verseContentChild != null) verseContentChild,
 
-                    // Bottom Action Bar (Unified Glassmorphic Command Dock)
-                    // Disappears during auto-scroll for zero-distraction teleprompter reading!
+                    // Bottom Action Bar
                     AnimatedPositioned(
                       duration: UiMotion.slow,
                       curve: Curves.easeOutCubic,
@@ -424,7 +436,8 @@ class _TrackingScreenState extends State<TrackingScreen>
                       right: 0,
                       child: AnimatedOpacity(
                         duration: UiMotion.normal,
-                        opacity: (!app.isMushafMode && isAutoScrolling) ? 0.0 : 1.0,
+                        opacity:
+                            (!app.isMushafMode && isAutoScrolling) ? 0.0 : 1.0,
                         child: IgnorePointer(
                           ignoring: !app.isMushafMode && isAutoScrolling,
                           child: AnimatedBuilder(
@@ -451,15 +464,17 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 },
                                 isBlur: app.isBlurMode,
                                 onToggleBlur: () {
+                                  OnboardingCoach.instance
+                                      .markSeen(CoachTipId.recordingTools);
                                   app.toggleBlurMode();
-                                  if (app.isBlurMode) {
-                                    app.showBlurBanner(true);
-                                  } else {
+                                  if (!app.isBlurMode) {
                                     app.dismissBanner();
                                   }
                                 },
                                 isTajweed: app.currentMode == AppMode.tajweed,
                                 onToggleTajweed: () {
+                                  OnboardingCoach.instance
+                                      .markSeen(CoachTipId.recordingTools);
                                   DialogService.showTajweedSettings(context);
                                 },
                                 surahName: surahName,
@@ -476,11 +491,8 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 maglisPeerCount: peerCount,
                                 isRemoteReciting: maglis.isRemoteReciting,
                                 onMaglisTap: () async {
-
                                   app.recordMaglisTap();
-
                                   await MeetingScreen.open(context);
-
                                 },
                                 onMaglisExitTap: () async {
                                   if (widget.isRecording) {
@@ -490,8 +502,8 @@ class _TrackingScreenState extends State<TrackingScreen>
                                   await maglis.leaveSession();
                                   app.showBanner(AppBannerInfo(
                                     id: 'maglis_left',
-                                    messageAr: 'تمت مغادرة المجلس بنجاح',
-                                    messageEn: 'Left Maglis session',
+                                    messageAr: 'تمت مغادرة الاجتماع بنجاح',
+                                    messageEn: 'Left meeting session',
                                     icon: Icons.exit_to_app_rounded,
                                   ));
                                 },
@@ -502,13 +514,17 @@ class _TrackingScreenState extends State<TrackingScreen>
                       ),
                     ),
 
-                    // Auto-Scroll / Pause button in Verse List mode (occupies the exact spot as Page Number in Mushaf layout)
-                    if (!app.isMushafMode && !widget.isRecording && !widget.isVoiceSearching)
+                    // Auto-Scroll / Pause button in Verse List mode
+                    if (!app.isMushafMode &&
+                        !widget.isRecording &&
+                        !widget.isVoiceSearching)
                       AnimatedPositioned(
                         duration: UiMotion.slow,
                         curve: Curves.easeOutCubic,
                         left: pageLabelLeft - 13.0,
-                        bottom: isAutoScrolling ? (bottom + 18.0 - 13.0) : (bottom + 60.0 - 13.0),
+                        bottom: isAutoScrolling
+                            ? (bottom + 18.0 - 13.0)
+                            : (bottom + 60.0 - 13.0),
                         child: _AutoScrollFloatingButton(
                           isAutoScrolling: isAutoScrolling,
                           c: c,
@@ -520,10 +536,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                         ),
                       ),
 
-                    // Steady Mushaf page-number badge. Replaces the built-in
-                    // one so it never moves while recording inside a meeting
-                    // (Maglis) session, while keeping the normal reading
-                    // drop-down animation in solo recitation.
+                    // Steady Mushaf page-number badge
                     if (app.isMushafMode)
                       Positioned.fill(
                         child: _MushafPageBadge(
@@ -531,25 +544,23 @@ class _TrackingScreenState extends State<TrackingScreen>
                         ),
                       ),
 
-                    // Modern Floating Slide-Up Banner (Scoped listener prevents full screen rebuilds)
+                    // Modern Floating Slide-Up Banner
                     ValueListenableBuilder<AppBannerInfo?>(
                       valueListenable: app.bannerNotifier,
                       builder: (context, activeBanner, _) =>
                           _buildModernBottomBanner(c, app, bottom, activeBanner),
                     ),
 
-                    // Floating Download Progress Pill (appears when download dialog is minimized)
+                    // Floating Download Progress Pill (floats cleanly ABOVE dock)
                     _buildMinimizedDownloadPill(c, app, bottom),
 
-                    // One-time first-run orientation: a dock legend, then a
-                    // single line about the Mushaf. Shown once, ever.
-                    if (!widget.isRecording)
-                      Positioned(
-                        left: 16,
-                        right: 16,
-                        bottom: bottom + 70,
-                        child: const FirstRunHints(),
-                      ),
+                    // Non-blocking contextual coach marks (Phase 1 & Phase 2)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: bottom + 70,
+                      child: FirstRunHints(isRecording: widget.isRecording),
+                    ),
 
                     // TEMP: Engine toggle pill for testing (remove later)
                     if (widget.onTempToggleEngine != null)
@@ -593,6 +604,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   /// Floating pill shown when Quran audio download is minimized.
+  /// Positioned above [BottomActionBar] so it never overlaps the dock.
   Widget _buildMinimizedDownloadPill(
       ThemeColors c, AppState app, double bottom) {
     return ListenableBuilder(
@@ -614,7 +626,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         final isDark = app.isDarkMode;
 
         return Positioned(
-          bottom: bottom + 12,
+          bottom: bottom + 74,
           left: 16,
           right: 16,
           child: Center(
@@ -625,18 +637,18 @@ class _TrackingScreenState extends State<TrackingScreen>
                 onTap: () => AudioDownloadDialog.show(context),
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                    color: isDark ? c.surfaceHigh : c.surface,
                     borderRadius: BorderRadius.circular(UiRadius.sheet),
                     border: Border.all(
-                      color: c.primary.withValues(alpha: isDark ? 0.40 : 0.25),
+                      color: c.primary.withValues(alpha: isDark ? 0.40 : 0.28),
                       width: 1.2,
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: isDark ? 0.35 : 0.12),
+                        color:
+                            Colors.black.withValues(alpha: isDark ? 0.35 : 0.10),
                         blurRadius: 12,
                         offset: const Offset(0, 4),
                       ),
@@ -655,15 +667,19 @@ class _TrackingScreenState extends State<TrackingScreen>
                         ),
                       ),
                       const SizedBox(width: 10),
-                      Text(
-                        isAr
-                            ? 'جاري تحميل التلاوة: ${QuranTypography.toArabicDigits(percent)}٪'
-                            : 'Downloading Audio: $percent%',
-                        style: TextStyle(
-                          fontFamily: UiFont.body,
-                          color: c.text,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
+                      Flexible(
+                        child: Text(
+                          isAr
+                              ? 'جاري تحميل التلاوة: ${QuranTypography.toArabicDigits(percent)}٪'
+                              : 'Downloading Audio: $percent%',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: UiFont.body,
+                            color: c.text,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -687,9 +703,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     return QuranMetadata.getSurahNameEnglish(surahNum);
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Modern Floating Slide-Up Banner (Slides UP from bottom toolbar for all notices)
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildModernBottomBanner(
       ThemeColors c, AppState app, double bottom, AppBannerInfo? activeBanner) {
     final bool isDark = app.isDarkMode;
@@ -708,13 +721,13 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (banner.customColor != null) {
       accentColor = banner.customColor!(c, isDark);
     } else if (banner.isWarning) {
-      accentColor = isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
+      accentColor = c.warning;
     } else {
       accentColor = c.primary;
     }
 
     final Color iconColor =
-        (banner.isWarning && isDark) ? const Color(0xFFFBBF24) : accentColor;
+        (banner.isWarning && isDark) ? c.gold : accentColor;
     final String message = isAr ? banner.messageAr : banner.messageEn;
 
     return AnimatedPositioned(
@@ -825,9 +838,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 }
 
-/// Floating tactical button occupying the exact spot where the Mushaf page number sits.
-/// - In idle state: displays speed label (e.g. 1.0x) with scroll chevron; tap starts scroll, hold sets speed.
-/// - During auto-scroll: transforms smoothly into a Pause button; tap stops auto-scroll.
+/// Theme-adaptive floating auto-scroll button for Verse List mode.
 class _AutoScrollFloatingButton extends StatefulWidget {
   final bool isAutoScrolling;
   final ThemeColors c;
@@ -853,34 +864,26 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
 
   @override
   Widget build(BuildContext context) {
+    final c = widget.c;
     final isDark = widget.app.isDarkMode;
     final isScroll = widget.isAutoScrolling;
 
-    // Matches the styling and color semantics of the mic bar buttons (like community/maglis button)
     final Color bgColor = isScroll
-        ? const Color(0xFF10B981).withValues(alpha: isDark ? 0.22 : 0.15)
-        : (isDark ? const Color(0xFF1B2430) : const Color(0xFFF1F5F9));
+        ? c.primary.withValues(alpha: isDark ? 0.22 : 0.15)
+        : c.surfaceHigh;
 
     final Color borderColor = isScroll
-        ? const Color(0xFF10B981).withValues(alpha: isDark ? 0.75 : 0.60)
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.10)
-            : Colors.black.withValues(alpha: 0.08));
+        ? c.primary.withValues(alpha: isDark ? 0.75 : 0.60)
+        : c.border;
 
-    final Color iconColor = isScroll
-        ? (isDark ? const Color(0xFF10B981) : const Color(0xFF059699))
-        : (isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B));
+    final Color iconColor = isScroll ? c.primary : c.text;
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isDown = true),
       onTapUp: (_) => setState(() => _isDown = false),
       onTapCancel: () => setState(() => _isDown = false),
-      onTap: () {
-        widget.onTap();
-      },
-      onLongPress: () {
-        widget.onLongPress();
-      },
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       behavior: HitTestBehavior.opaque,
       child: Container(
         width: 56,
@@ -919,11 +922,6 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
   }
 }
 
-/// Steady page-number badge for the Mushaf.
-///
-/// Mirrors the built-in badge's look and its gentle drop while solo-recording,
-/// but stays perfectly still during a Maglis (meeting) session so pressing
-/// record never nudges the page number.
 class _MushafPageBadge extends StatelessWidget {
   final ValueListenable<bool> isRecordingListenable;
 
@@ -933,9 +931,6 @@ class _MushafPageBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
-    // Same safe-area + viewport math as MushafView so the badge lands at the
-    // exact spot the built-in one occupied — including wide/tablet screens
-    // where the Mushaf page is narrower than the window.
     final padding = MediaQuery.paddingOf(context);
     final viewPadding = MediaQuery.viewPaddingOf(context);
     final double safeTop = math.max(padding.top, viewPadding.top);
@@ -974,13 +969,10 @@ class _MushafPageBadge extends StatelessWidget {
       builder: (context, child) {
         final bool recording = isRecordingListenable.value;
         final bool inMaglis = MaglisController.instance.inSession;
-        // Solo recitation: drop below the dock. During a meeting session the
-        // page number stays perfectly put while recording toggles.
         final bool drop = recording && !inMaglis;
         return TweenAnimationBuilder<double>(
           tween: Tween<double>(end: drop ? 33.0 : 0.0),
-          duration:
-              reduceMotion ? Duration.zero : UiMotion.slow,
+          duration: reduceMotion ? Duration.zero : UiMotion.slow,
           curve: Curves.easeInOutCubic,
           builder: (context, dy, child) =>
               Transform.translate(offset: Offset(0, dy), child: child),

@@ -53,21 +53,16 @@ class BottomActionBar extends StatelessWidget {
       ? MicBarMode.maglis
       : (isRecording ? MicBarMode.recording : MicBarMode.normal);
 
-  static ThemeColors get _c => AppState.instance.colors;
+  Color _btnBg(bool isDark, {bool isActive = false}) => isActive
+      ? c.primary.withValues(alpha: isDark ? 0.24 : 0.16)
+      : c.surfaceHigh;
 
-  static Color _btnBg(bool isDark, {bool isActive = false}) => isActive
-      ? _c.primary.withValues(alpha: isDark ? 0.24 : 0.16)
-      : _c.surfaceHigh;
+  Color _btnBorder(bool isDark, {bool isActive = false}) => isActive
+      ? c.primary.withValues(alpha: isDark ? 0.75 : 0.60)
+      : c.border;
 
-  static Color _btnBorder(bool isDark, {bool isActive = false}) => isActive
-      ? _c.primary.withValues(alpha: isDark ? 0.75 : 0.60)
-      : _c.border;
- 
- 
-
-  static Color _btnFg(bool isDark, {bool isActive = false}) => isActive
-      ? _c.primary
-      : _c.text;
+  Color _btnFg(bool isDark, {bool isActive = false}) =>
+      isActive ? c.primary : c.text;
 
   @override
   Widget build(BuildContext context) {
@@ -89,7 +84,6 @@ class BottomActionBar extends StatelessWidget {
             const double borderW = 1.1;
             const double rightTuck = 4.0;
             final double btnHeight = isNarrow ? 36.0 : 38.0;
-            final double returnBtnSize = isNarrow ? 38.0 : 44.0;
 
             const double protrusion = 4.5;
             final double recHeight = dockHeight + (protrusion * 2.0);
@@ -97,7 +91,6 @@ class BottomActionBar extends StatelessWidget {
 
             final double stdBtnWidth = isNarrow ? 38.0 : 42.0;
             final double gap = isNarrow ? 5.0 : 6.0;
-            final double maglisGap = isNarrow ? 4.0 : 5.0;
 
             final double normalWidth =
                 math.max(0.0, math.min(maxW - 20.0, 480.0));
@@ -109,13 +102,7 @@ class BottomActionBar extends StatelessWidget {
                 gap +
                 stdBtnWidth +
                 1.0;
-
-            // Reserves room for the external return-to-meeting button on the
-            // left of the dock (never overlaps, never hidden on narrow screens).
-            final double maglisWidth = math.max(
-              0.0,
-              maxW - 16.0 - returnBtnSize - 10.0,
-            );
+            final double maglisWidth = recordingWidth + gap + stdBtnWidth;
 
             final double targetWidth = switch (mode) {
               MicBarMode.recording => recordingWidth,
@@ -123,26 +110,27 @@ class BottomActionBar extends StatelessWidget {
               MicBarMode.normal => normalWidth,
             };
 
+            final double miniCloseW = isNarrow ? 32.0 : 36.0;
+            final double miniDockWidth =
+                (hPad * 2.0) + (borderW * 2.0) + stdBtnWidth + gap + miniCloseW;
+
             final double normalRightMargin =
                 math.max(10.0, (maxW - normalWidth) / 2.0);
-            final double rightMargin =
-                mode == MicBarMode.maglis ? 8.0 : normalRightMargin;
+            final double maxSafeMaglisRight = math.max(
+              8.0,
+              maxW - maglisWidth - miniDockWidth - 16.0,
+            );
+            final double rightMargin = mode == MicBarMode.maglis
+                ? math.min(normalRightMargin, maxSafeMaglisRight)
+                : normalRightMargin;
 
             final double minNormalActionWidth =
                 (stdBtnWidth * 2.0) + (gap * 2.0) + 68.0;
-            // The maglis row uses Expanded cells (the code box scales down via
-            // FittedBox), so it can safely compress this far before the
-            // non-overflow guard steps in on extreme split-screen widths.
-            const double minMaglisActionWidth = 110.0;
 
-            final Color pillBg =
-                _c.surface;
+            final Color pillBg = c.surface;
             final Color pillBorder = isRecording
-                ? _c.red.withValues(alpha: isDark ? 0.55 : 0.45)
- 
-                : _c.border;
-     
- 
+                ? c.red.withValues(alpha: isDark ? 0.55 : 0.45)
+                : c.border;
 
             return Padding(
               padding: EdgeInsets.only(
@@ -166,322 +154,307 @@ class BottomActionBar extends StatelessWidget {
                           clipBehavior: Clip.none,
                           alignment: Alignment.centerRight,
                           children: [
-                      // 1. Rectangular-Pill Back Chassis
-                      AnimatedContainer(
-                        duration: UiMotion.fast,
-                        curve: Curves.easeOutCubic,
-                        width: targetWidth,
-                        height: dockHeight,
-                        margin: const EdgeInsets.only(right: rightTuck),
-                        padding: const EdgeInsets.only(left: hPad),
-                        decoration: BoxDecoration(
-                          color: pillBg,
-                          borderRadius: BorderRadius.circular(dockRadius),
-                          border: Border.all(
-                            color: pillBorder,
-                            width: borderW,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: isRecording
-                                  ? _c.red.withValues(
-                                      alpha: isDark ? 0.22 : 0.14,
-                                    )
-                                  : Colors.black.withValues(
-                                      alpha: isDark ? 0.40 : 0.08,
-                                    ),
-                              blurRadius: 14,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Directionality(
-                          textDirection: TextDirection.rtl,
-                          child: Row(
-                            children: [
-                              SizedBox(
-                                width: micWidth - rightTuck - borderW,
-                              ),
-                              SizedBox(
-                                width:
-                                    mode == MicBarMode.maglis ? maglisGap : gap,
-                              ),
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: UiMotion.fast,
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
-                                  layoutBuilder:
-                                      (currentChild, previousChildren) {
-                                    return Stack(
-                                      clipBehavior: Clip.hardEdge,
-                                      alignment: Alignment.centerRight,
-                                      children: [
-                                        ...previousChildren.map(
-                                          (w) => IgnorePointer(child: w),
-                                        ),
-                                        if (currentChild != null) currentChild,
-                                      ],
-                                    );
-                                  },
-                                  child: switch (mode) {
-                                    // CASE 1: SOLO RECORDING
-                                    MicBarMode.recording =>
-                                      SingleChildScrollView(
-                                        key: const ValueKey('mode_recording'),
-                                        scrollDirection: Axis.horizontal,
-                                        physics:
-                                            const NeverScrollableScrollPhysics(),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _buildActionButton(
-                                              child: Icon(
-                                                isBlur
-                                                    ? Icons
-                                                        .visibility_off_rounded
-                                                    : Icons.visibility_rounded,
-                                                size: 18.5,
-                                                color: _btnFg(
-                                                  isDark,
-                                                  isActive: isBlur,
-                                                ),
-                                              ),
-                                              tooltip: isAr
-                                                  ? 'إخفاء الآيات'
-                                                  : 'Hide Verses',
-                                              isActive: isBlur,
-                                              isDark: isDark,
-                                              width: stdBtnWidth,
-                                              height: btnHeight,
-                                              dockHeight: dockHeight,
-                                              onTap: onToggleBlur,
-                                            ),
-                                            SizedBox(width: gap),
-                                            _buildActionButton(
-                                              child: Icon(
-                                                isTajweed
-                                                    ? Icons
-                                                        .record_voice_over_rounded
-                                                    : Icons
-                                                        .record_voice_over_outlined,
-                                                size: 18.5,
-                                                color: _btnFg(
-                                                  isDark,
-                                                  isActive: isTajweed,
-                                                ),
-                                              ),
-                                              tooltip: isAr
-                                                  ? 'أحكام التجويد'
-                                                  : 'Tajweed Rules',
-                                              isActive: isTajweed,
-                                              isDark: isDark,
-                                              width: stdBtnWidth,
-                                              height: btnHeight,
-                                              dockHeight: dockHeight,
-                                              onTap: onToggleTajweed,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-
-                                    // CASE 2: MAGLIS SESSION
-                                    MicBarMode.maglis =>
-                                      _NonOverflowingActionRow(
-                                        key: const ValueKey('mode_maglis'),
-                                        minWidth: minMaglisActionWidth,
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              flex: 10,
-                                              child: _buildActionButton(
-                                                child: Icon(
-                                                  isBlur
-                                                      ? Icons
-                                                          .visibility_off_rounded
-                                                      : Icons
-                                                          .visibility_rounded,
-                                                  size: 18.0,
-                                                  color: _btnFg(
-                                                    isDark,
-                                                    isActive: isBlur,
-                                                  ),
-                                                ),
-                                                tooltip: isAr
-                                                    ? 'إخفاء الآيات'
-                                                    : 'Hide Verses',
-                                                isActive: isBlur,
-                                                isDark: isDark,
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                onTap: onToggleBlur,
-                                              ),
-                                            ),
-                                            SizedBox(width: maglisGap),
-                                            Expanded(
-                                              flex: 10,
-                                              child: _buildActionButton(
-                                                child: Icon(
-                                                  isTajweed
-                                                      ? Icons
-                                                          .record_voice_over_rounded
-                                                      : Icons
-                                                          .record_voice_over_outlined,
-                                                  size: 18.0,
-                                                  color: _btnFg(
-                                                    isDark,
-                                                    isActive: isTajweed,
-                                                  ),
-                                                ),
-                                                tooltip: isAr
-                                                    ? 'أحكام التجويد'
-                                                    : 'Tajweed Rules',
-                                                isActive: isTajweed,
-                                                isDark: isDark,
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                onTap: onToggleTajweed,
-                                              ),
-                                            ),
-                                            SizedBox(width: maglisGap),
-                                            Expanded(
-                                              flex: 10,
-                                              child: _buildActionButton(
-                                                child: _EmptyMushafIcon(
-                                                  size: 18.0,
-                                                  color: _btnFg(isDark),
-                                                ),
-                                                tooltip: isAr
-                                                    ? 'اختيار السورة'
-                                                    : 'Select Surah',
-                                                isActive: false,
-                                                isDark: isDark,
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                onTap: onSurahTap,
-                                              ),
-                                            ),
-                                            SizedBox(width: maglisGap),
-                                            Expanded(
-                                              flex: 25,
-                                              child: _buildMaglisSessionBox(
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                isDark: isDark,
-                                                isAr: isAr,
-                                                isNarrow: isNarrow,
-                                              ),
-                                            ),
-                                            SizedBox(width: maglisGap),
-                                            Expanded(
-                                              flex: 11,
-                                              child: _buildLeaveButton(
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                isAr: isAr,
-                                                onTap: onMaglisExitTap ?? () {},
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-
-                                    // CASE 3: NORMAL READING
-                                    // Minimal dock: settings, meeting, surah,
-                                    // record — reading stays the hero. The
-                                    // meeting key is styled exactly like the
-                                    // settings key so both read as standard
-                                    // dock buttons.
-                                    MicBarMode.normal =>
-                                      Directionality(
-                                        textDirection: TextDirection.ltr,
-                                        child: _NonOverflowingActionRow(
-                                          key: const ValueKey('mode_normal'),
-                                          minWidth: minNormalActionWidth,
-                                          child: Row(
-                                            children: [
-                                              _buildActionButton(
-                                                child: Icon(
-                                                  Icons.settings_rounded,
-                                                  size: isNarrow ? 18.0 : 19.0,
-                                                  color: _btnFg(isDark),
-                                                ),
-                                                tooltip: isAr
-                                                    ? 'الإعدادات'
-                                                    : 'Settings',
-                                                isActive: false,
-                                                isDark: isDark,
-                                                width: stdBtnWidth,
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                onTap: onSettingsTap,
-                                              ),
-                                              SizedBox(width: gap),
-                                              _buildActionButton(
-                                                child: Icon(
-                                                  Icons.videocam_rounded,
-                                                  size: isNarrow ? 18.0 : 19.0,
-                                                  color: _btnFg(isDark),
-                                                ),
-                                                tooltip: isAr
-                                                    ? 'اجتماع القرآن'
-                                                    : 'Quran Meeting',
-                                                isActive: false,
-                                                isDark: isDark,
-                                                width: stdBtnWidth,
-                                                height: btnHeight,
-                                                dockHeight: dockHeight,
-                                                onTap: () {
-                                                  HapticFeedback.selectionClick();
-                                                  onMaglisTap?.call();
-                                                },
-                                              ),
-                                              SizedBox(width: gap),
-                                              Expanded(
-                                                child: _buildSurahPill(
-                                                  isDark: isDark,
-                                                  isAr: isAr,
-                                                  isNarrow: isNarrow,
-                                                  height: btnHeight,
-                                                  dockHeight: dockHeight,
-                                                ),
-                                              ),
-                                            ],
+                            // 1. Rectangular-Pill Back Chassis
+                            AnimatedContainer(
+                              duration: UiMotion.fast,
+                              curve: Curves.easeOutCubic,
+                              width: targetWidth,
+                              height: dockHeight,
+                              margin: const EdgeInsets.only(right: rightTuck),
+                              padding: const EdgeInsets.only(left: hPad),
+                              decoration: BoxDecoration(
+                                color: pillBg,
+                                borderRadius: BorderRadius.circular(dockRadius),
+                                border: Border.all(
+                                  color: pillBorder,
+                                  width: borderW,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: isRecording
+                                        ? c.red.withValues(
+                                            alpha: isDark ? 0.22 : 0.14,
+                                          )
+                                        : Colors.black.withValues(
+                                            alpha: isDark ? 0.40 : 0.08,
                                           ),
-                                        ),
+                                    blurRadius: 14,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Directionality(
+                                textDirection: TextDirection.rtl,
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: micWidth - rightTuck - borderW,
+                                    ),
+                                    SizedBox(width: gap),
+                                    Expanded(
+                                      child: AnimatedSwitcher(
+                                        duration: UiMotion.fast,
+                                        switchInCurve: Curves.easeOutCubic,
+                                        switchOutCurve: Curves.easeInCubic,
+                                        layoutBuilder: (
+                                          currentChild,
+                                          previousChildren,
+                                        ) {
+                                          return Stack(
+                                            clipBehavior: Clip.hardEdge,
+                                            alignment: Alignment.centerRight,
+                                            children: [
+                                              ...previousChildren.map(
+                                                (w) => IgnorePointer(child: w),
+                                              ),
+                                              if (currentChild != null)
+                                                currentChild,
+                                            ],
+                                          );
+                                        },
+                                        child: switch (mode) {
+                                          // CASE 1: SOLO RECORDING
+                                          MicBarMode.recording =>
+                                            SingleChildScrollView(
+                                              key: const ValueKey(
+                                                  'mode_recording'),
+                                              scrollDirection: Axis.horizontal,
+                                              physics:
+                                                  const NeverScrollableScrollPhysics(),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  _buildActionButton(
+                                                    child: Icon(
+                                                      isBlur
+                                                          ? Icons
+                                                              .visibility_off_rounded
+                                                          : Icons
+                                                              .visibility_rounded,
+                                                      size: 18.5,
+                                                      color: _btnFg(
+                                                        isDark,
+                                                        isActive: isBlur,
+                                                      ),
+                                                    ),
+                                                    tooltip: isAr
+                                                        ? 'إخفاء الآيات'
+                                                        : 'Hide Verses',
+                                                    isActive: isBlur,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    onTap: onToggleBlur,
+                                                  ),
+                                                  SizedBox(width: gap),
+                                                  _buildActionButton(
+                                                    child: Icon(
+                                                      isTajweed
+                                                          ? Icons
+                                                              .record_voice_over_rounded
+                                                          : Icons
+                                                              .record_voice_over_outlined,
+                                                      size: 18.5,
+                                                      color: _btnFg(
+                                                        isDark,
+                                                        isActive: isTajweed,
+                                                      ),
+                                                    ),
+                                                    tooltip: isAr
+                                                        ? 'أحكام التجويد'
+                                                        : 'Tajweed Rules',
+                                                    isActive: isTajweed,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    onTap: onToggleTajweed,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+
+                                          // CASE 2: MAGLIS SESSION (shrunk like recording + small Surah selector)
+                                          MicBarMode.maglis =>
+                                            SingleChildScrollView(
+                                              key: const ValueKey('mode_maglis'),
+                                              scrollDirection: Axis.horizontal,
+                                              physics:
+                                                  const NeverScrollableScrollPhysics(),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  _buildActionButton(
+                                                    child: Icon(
+                                                      isBlur
+                                                          ? Icons
+                                                              .visibility_off_rounded
+                                                          : Icons
+                                                              .visibility_rounded,
+                                                      size: 18.5,
+                                                      color: _btnFg(
+                                                        isDark,
+                                                        isActive: isBlur,
+                                                      ),
+                                                    ),
+                                                    tooltip: isAr
+                                                        ? 'إخفاء الآيات'
+                                                        : 'Hide Verses',
+                                                    isActive: isBlur,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    onTap: onToggleBlur,
+                                                  ),
+                                                  SizedBox(width: gap),
+                                                  _buildActionButton(
+                                                    child: Icon(
+                                                      isTajweed
+                                                          ? Icons
+                                                              .record_voice_over_rounded
+                                                          : Icons
+                                                              .record_voice_over_outlined,
+                                                      size: 18.5,
+                                                      color: _btnFg(
+                                                        isDark,
+                                                        isActive: isTajweed,
+                                                      ),
+                                                    ),
+                                                    tooltip: isAr
+                                                        ? 'أحكام التجويد'
+                                                        : 'Tajweed Rules',
+                                                    isActive: isTajweed,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    onTap: onToggleTajweed,
+                                                  ),
+                                                  SizedBox(width: gap),
+                                                  _buildActionButton(
+                                                    child: _EmptyMushafIcon(
+                                                      size: 18.0,
+                                                      color: _btnFg(isDark),
+                                                    ),
+                                                    tooltip: isAr
+                                                        ? 'اختيار السورة'
+                                                        : 'Select Surah',
+                                                    isActive: false,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    onTap: onSurahTap,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+
+                                          // CASE 3: NORMAL READING
+                                          MicBarMode.normal => Directionality(
+                                              textDirection: TextDirection.ltr,
+                                              child: _NonOverflowingActionRow(
+                                                key: const ValueKey(
+                                                    'mode_normal'),
+                                                minWidth: minNormalActionWidth,
+                                                child: Row(
+                                                  children: [
+                                                    _buildActionButton(
+                                                      child: Icon(
+                                                        Icons.settings_rounded,
+                                                        size: isNarrow
+                                                            ? 18.0
+                                                            : 19.0,
+                                                        color: _btnFg(isDark),
+                                                      ),
+                                                      tooltip: isAr
+                                                          ? 'الإعدادات'
+                                                          : 'Settings',
+                                                      isActive: false,
+                                                      isDark: isDark,
+                                                      width: stdBtnWidth,
+                                                      height: btnHeight,
+                                                      dockHeight: dockHeight,
+                                                      onTap: onSettingsTap,
+                                                    ),
+                                                    SizedBox(width: gap),
+                                                    _buildActionButton(
+                                                      child: MeetingLogoIcon(
+                                                        size: isNarrow
+                                                            ? 19.0
+                                                            : 20.0,
+                                                        color: _btnFg(isDark),
+                                                      ),
+                                                      tooltip: isAr
+                                                          ? 'اجتماع القرآن'
+                                                          : 'Quran Meeting',
+                                                      isActive: false,
+                                                      isDark: isDark,
+                                                      width: stdBtnWidth,
+                                                      height: btnHeight,
+                                                      dockHeight: dockHeight,
+                                                      onTap: () {
+                                                        HapticFeedback
+                                                            .selectionClick();
+                                                        onMaglisTap?.call();
+                                                      },
+                                                    ),
+                                                    SizedBox(width: gap),
+                                                    Expanded(
+                                                      child: _buildSurahPill(
+                                                        isDark: isDark,
+                                                        isAr: isAr,
+                                                        isNarrow: isNarrow,
+                                                        height: btnHeight,
+                                                        dockHeight: dockHeight,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                        },
                                       ),
-                                  },
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
+                            ),
 
-                      // 2. Protruding Hero Record Key (Flush with right edge)
-                      Positioned(
-                        top: 0.0,
-                        bottom: 0.0,
-                        right: 0.0,
-                        child: _buildMicButton(
-                          width: micWidth,
-                          height: recHeight,
-                          isDark: isDark,
-                        ),
-                      ),
+                            // 2. Protruding Hero Record Key (Flush with right edge)
+                            Positioned(
+                              top: 0.0,
+                              bottom: 0.0,
+                              right: 0.0,
+                              child: _buildMicButton(
+                                width: micWidth,
+                                height: recHeight,
+                                isDark: isDark,
+                              ),
+                            ),
                           ],
                         ),
                       ),
                     ),
                     if (mode == MicBarMode.maglis)
                       Positioned(
-                        left: 0,
-                        bottom: 4.5 + ((dockHeight - returnBtnSize) / 2),
-                        child: _buildReturnToMeetingButton(
-                          size: returnBtnSize,
+                        left: 0.0,
+                        bottom: protrusion,
+                        child: _buildMinimizedMeetingDock(
+                          dockHeight: dockHeight,
+                          dockRadius: dockRadius,
+                          borderW: borderW,
+                          hPad: hPad,
+                          btnHeight: btnHeight,
+                          meetingBtnW: stdBtnWidth,
+                          closeBtnW: miniCloseW,
+                          gap: gap,
                           isAr: isAr,
                           isDark: isDark,
-                          onTap: onReturnToMeeting ?? () {},
+                          onReturn: onReturnToMeeting ?? () {},
+                          onEndCall: onMaglisExitTap ?? () {},
                         ),
                       ),
                   ],
@@ -499,15 +472,10 @@ class BottomActionBar extends StatelessWidget {
     required double height,
     required bool isDark,
   }) {
-    final ThemeColors theme = _c;
-    // Theme-following record key: idle uses the palette primary, recording uses
-    // the palette's red. No hard-coded green that fights sepia / dark themes.
     final List<Color> gradient = isRecording
-        ? [theme.red, Color.lerp(theme.red, Colors.black, 0.20)!]
-        : [theme.primary, Color.lerp(theme.primary, Colors.black, 0.22)!];
+        ? [c.red, Color.lerp(c.red, Colors.black, 0.20)!]
+        : [c.primary, Color.lerp(c.primary, Colors.black, 0.22)!];
 
-    // The hero key deserves a name too: new readers should not have to guess
-    // that the big button starts the recitation.
     final bool ar = AppState.instance.isArabic;
     return Tooltip(
       message: isRecording
@@ -515,102 +483,103 @@ class BottomActionBar extends StatelessWidget {
           : (ar ? 'ابدأ التلاوة' : 'Recite'),
       waitDuration: const Duration(milliseconds: 350),
       child: _TapScale(
-      onTap: onMic,
-      child: Container(
-        width: width,
-        height: height,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(UiRadius.md),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: gradient,
-          ),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: isDark ? 0.40 : 0.65),
-            width: 1.3,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: gradient[0].withValues(alpha: isDark ? 0.38 : 0.25),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
+        onTap: onMic,
+        child: Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(UiRadius.md),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: gradient,
             ),
-          ],
-        ),
-        alignment: Alignment.center,
-        child: isLoadingEngine
-            ? ValueListenableBuilder<ModelDownloadProgress>(
-                valueListenable: AppState.instance.modelDownloadNotifier,
-                builder: (context, dl, _) {
-                  final bool hasProgress =
-                      dl.isDownloading && dl.loadedBytes > 0;
-                  final double? progressVal = hasProgress ? dl.progress : null;
-                  final String pctText = '${dl.percent}%';
-                  final String mbText = dl.totalBytes > 0
-                      ? '${dl.loadedMB.toInt()}/${dl.totalMB.toInt()} MB'
-                      : '${dl.loadedMB.toInt()} MB';
+            border: Border.all(
+              color: Colors.white.withValues(alpha: isDark ? 0.40 : 0.65),
+              width: 1.3,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: gradient[0].withValues(alpha: isDark ? 0.38 : 0.25),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          alignment: Alignment.center,
+          child: isLoadingEngine
+              ? ValueListenableBuilder<ModelDownloadProgress>(
+                  valueListenable: AppState.instance.modelDownloadNotifier,
+                  builder: (context, dl, _) {
+                    final bool hasProgress =
+                        dl.isDownloading && dl.loadedBytes > 0;
+                    final double? progressVal =
+                        hasProgress ? dl.progress : null;
+                    final String pctText = '${dl.percent}%';
+                    final String mbText = dl.totalBytes > 0
+                        ? '${dl.loadedMB.toInt()}/${dl.totalMB.toInt()} MB'
+                        : '${dl.loadedMB.toInt()} MB';
 
-                  return FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              SizedBox(
-                                width: 21,
-                                height: 21,
-                                child: CircularProgressIndicator(
-                                  value: progressVal,
-                                  strokeWidth: 2.1,
-                                  color: Colors.white,
-                                  backgroundColor:
-                                      Colors.white.withValues(alpha: 0.25),
-                                ),
-                              ),
-                              if (hasProgress && dl.progress != null)
-                                Text(
-                                  pctText,
-                                  style: const TextStyle(
+                    return FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2.0),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 21,
+                                  height: 21,
+                                  child: CircularProgressIndicator(
+                                    value: progressVal,
+                                    strokeWidth: 2.1,
                                     color: Colors.white,
-                                    fontSize: 7.5,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: -0.5,
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.25),
                                   ),
                                 ),
-                            ],
-                          ),
-                          if (hasProgress) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              mbText,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 8.0,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.2,
-                              ),
+                                if (hasProgress && dl.progress != null)
+                                  Text(
+                                    pctText,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 7.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: -0.5,
+                                    ),
+                                  ),
+                              ],
                             ),
+                            if (hasProgress) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                mbText,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 8.0,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                  );
-                },
-              )
-            : (isRecording
-                ? const _AudioWaveform()
-                : const Icon(
-                    Icons.mic_rounded,
-                    color: Colors.white,
-                    size: 25.5,
-                  )),
-      ),
+                    );
+                  },
+                )
+              : (isRecording
+                  ? const _AudioWaveform()
+                  : const Icon(
+                      Icons.mic_rounded,
+                      color: Colors.white,
+                      size: 25.5,
+                    )),
+        ),
       ),
     );
   }
@@ -654,204 +623,118 @@ class BottomActionBar extends StatelessWidget {
     );
   }
 
-  Widget _buildMaglisSessionBox({
-    required double height,
+  Widget _buildMinimizedMeetingDock({
     required double dockHeight,
-    required bool isDark,
-    required bool isAr,
-    required bool isNarrow,
-  }) {
-    final String rawCode = maglisRoomCode ?? '';
-    final String displayCode =
-        QuranTypography.formatDigits(rawCode, isArabic: isAr);
-    final int count = maglisPeerCount > 0 ? maglisPeerCount : 1;
-    final String countDisplay =
-        QuranTypography.formatDigits(count.toString(), isArabic: isAr);
-    final Color fgColor = _btnFg(isDark);
-
-    return Tooltip(
-      message:
-          isAr ? 'رمز المجلس (اضغط لنسخ الرمز)' : 'Maglis Code (tap to copy)',
-      waitDuration: const Duration(milliseconds: 350),
-      child: _TapScale(
-        onTap: () {
-          if (rawCode.isNotEmpty) {
-            Clipboard.setData(ClipboardData(text: rawCode));
-            AppState.instance.showBanner(
-              AppBannerInfo(
-                id: 'maglis_code_copied',
-                messageAr:
-                    'تم نسخ رمز المجلس: \u202A${QuranTypography.formatDigits(rawCode, isArabic: true)}\u202C',
-                messageEn: 'Maglis code copied: $rawCode',
-                icon: Icons.copy_rounded,
-                customDuration: const Duration(seconds: 2),
-              ),
-            );
-          }
-        },
-        child: SizedBox(
-          height: dockHeight,
-          child: Center(
-            child: Container(
-              height: height,
-              padding: EdgeInsets.symmetric(horizontal: isNarrow ? 5.0 : 8.0),
-              decoration: BoxDecoration(
-                color: _btnBg(isDark, isActive: isRemoteReciting),
-                borderRadius: BorderRadius.circular(UiRadius.xs),
-                border: Border.all(
-                  color: _btnBorder(isDark, isActive: isRemoteReciting),
-                  width: 1.0,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Directionality(
-                  textDirection: TextDirection.ltr,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        displayCode.isEmpty ? '----' : displayCode,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontFamily: UiFont.body,
-                          color: fgColor,
-                          fontWeight: FontWeight.w800,
-                          fontSize: isNarrow ? 13.5 : 14.5,
-                          letterSpacing: 1.1,
-                          height: 1.05,
-                        ),
-                      ),
-                      Container(
-                        width: 1.0,
-                        height: 14.0,
-                        margin: const EdgeInsets.symmetric(horizontal: 6.0),
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.14)
-                            : Colors.black.withValues(alpha: 0.12),
-                      ),
-                      _OneMemberIcon(
-                        size: isNarrow ? 13.5 : 14.5,
-                        color: fgColor,
-                      ),
-                      const SizedBox(width: 3.0),
-                      Text(
-                        countDisplay,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontFamily: UiFont.body,
-                          color: fgColor,
-                          fontWeight: FontWeight.w800,
-                          fontSize: isNarrow ? 12.5 : 13.5,
-                          height: 1.05,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLeaveButton({
-    required double height,
-    required double dockHeight,
-    required bool isAr,
-    required VoidCallback onTap,
-  }) {
-    return Tooltip(
-      message: isAr ? 'مغادرة المجلس' : 'Leave Maglis',
-      waitDuration: const Duration(milliseconds: 350),
-      child: _TapScale(
-        onTap: onTap,
-        child: SizedBox(
-          height: dockHeight,
-          child: Center(
-            child: Container(
-              width: double.infinity,
-              height: height,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF43F5E),
-                borderRadius: BorderRadius.circular(UiRadius.xs),
-              ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.call_end_rounded,
-                size: 18.0,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReturnToMeetingButton({
-    required double size,
+    required double dockRadius,
+    required double borderW,
+    required double hPad,
+    required double btnHeight,
+    required double meetingBtnW,
+    required double closeBtnW,
+    required double gap,
     required bool isAr,
     required bool isDark,
-    required VoidCallback onTap,
+    required VoidCallback onReturn,
+    required VoidCallback onEndCall,
   }) {
-    final ThemeColors c = _c;
-    return Tooltip(
-      message: isAr ? 'العودة إلى الاجتماع' : 'Back to meeting',
-      waitDuration: const Duration(milliseconds: 350),
-      child: _TapScale(
-        onTap: onTap,
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: BorderRadius.circular(UiRadius.sm),
-                  border: Border.all(
-                    color: c.primary.withValues(alpha: isDark ? 0.55 : 0.45),
-                    width: 1.2,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black
-                          .withValues(alpha: isDark ? 0.40 : 0.10),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
+    final int memberCount = maglisPeerCount > 0 ? maglisPeerCount : 1;
+    final Color closeFg =
+        c.error.computeLuminance() > 0.45 ? Colors.black : Colors.white;
+
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            height: dockHeight,
+            padding: EdgeInsets.symmetric(horizontal: hPad),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(dockRadius),
+              border: Border.all(color: c.border, width: borderW),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.08),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Tooltip(
+                  message: isAr ? 'العودة إلى الاجتماع' : 'Back to meeting',
+                  waitDuration: const Duration(milliseconds: 350),
+                  child: _TapScale(
+                    onTap: onReturn,
+                    child: Container(
+                      width: meetingBtnW,
+                      height: btnHeight,
+                      decoration: BoxDecoration(
+                        color: c.primary.withValues(
+                          alpha: isDark ? 0.20 : 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(UiRadius.xs),
+                        border: Border.all(
+                          color: c.primary.withValues(
+                            alpha: isDark ? 0.50 : 0.35,
+                          ),
+                          width: 1.0,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 4, top: 3),
+                        child: MeetingLogoIcon(
+                          size: 18,
+                          color: c.primary,
+                        ),
+                      ),
                     ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.videocam_rounded,
-                  size: size * 0.46,
-                  color: c.primary,
-                ),
-              ),
-              Positioned(
-                top: -2,
-                right: -2,
-                child: Container(
-                  width: 11,
-                  height: 11,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3DDC84),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: c.surface, width: 2),
                   ),
                 ),
-              ),
-            ],
+                SizedBox(width: gap),
+                Tooltip(
+                  message: isAr ? 'إنهاء الاجتماع' : 'End meeting',
+                  waitDuration: const Duration(milliseconds: 350),
+                  child: _TapScale(
+                    onTap: () {
+                      HapticFeedback.mediumImpact();
+                      onEndCall();
+                    },
+                    child: Container(
+                      width: closeBtnW,
+                      height: btnHeight,
+                      decoration: BoxDecoration(
+                        color: c.error,
+                        borderRadius: BorderRadius.circular(UiRadius.xs),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.call_end_rounded,
+                        size: 17,
+                        color: closeFg,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+          Positioned(
+            top: 1,
+            left: 2,
+            child: _AnimatedMemberCountBadge(
+              count: memberCount,
+              isAr: isAr,
+              isActivePulse: isRemoteReciting,
+              c: c,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -901,9 +784,7 @@ class BottomActionBar extends StatelessWidget {
                 ),
                 Icon(
                   Icons.keyboard_arrow_down_rounded,
-                  color: isDark
-                      ? const Color(0xFF94A3B8)
-                      : const Color(0xFF64748B),
+                  color: c.textSecondary,
                   size: isNarrow ? 15.0 : 16.5,
                 ),
               ],
@@ -915,9 +796,6 @@ class BottomActionBar extends StatelessWidget {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Prevents RenderFlex Overflow During Collapse / Decollapse Width Transitions
-// ─────────────────────────────────────────────────────────────────────────────
 class _NonOverflowingActionRow extends StatelessWidget {
   final double minWidth;
   final Widget child;
@@ -951,63 +829,9 @@ class _NonOverflowingActionRow extends StatelessWidget {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Compact 1-Member Vector Icon (Used in Maglis Label Box to save number space)
-// ─────────────────────────────────────────────────────────────────────────────
-class _OneMemberIcon extends StatelessWidget {
-  final double size;
-  final Color color;
-
-  const _OneMemberIcon({required this.size, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(painter: _OneMemberPainter(color)),
-    );
-  }
-}
-
-class _OneMemberPainter extends CustomPainter {
-  final Color color;
-  _OneMemberPainter(this.color);
-
-  static final Paint _paint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..isAntiAlias = true;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    _paint
-      ..color = color
-      ..strokeWidth = w * 0.11;
-
-    canvas.drawCircle(Offset(w * 0.50, h * 0.30), w * 0.17, _paint);
-    canvas.drawArc(
-      Rect.fromCenter(
-        center: Offset(w * 0.50, h * 0.78),
-        width: w * 0.62,
-        height: h * 0.48,
-      ),
-      math.pi * 1.10,
-      math.pi * 0.80,
-      false,
-      _paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _OneMemberPainter old) => old.color != color;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Empty Open Mushaf Vector Icon (No inner lines)
-// ─────────────────────────────────────────────────────────────────────────────
+/// Animated corner badge on the Maximize Meeting button showing the live
+/// member count. Pops with a spring scale + expanding ring wave and slides the
+/// digit whenever a member joins or leaves.
 class _EmptyMushafIcon extends StatelessWidget {
   final double size;
   final Color color;
@@ -1067,9 +891,6 @@ class _EmptyMushafPainter extends CustomPainter {
   bool shouldRepaint(covariant _EmptyMushafPainter old) => old.color != color;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Smooth 4-Bar Audio Waveform
-// ─────────────────────────────────────────────────────────────────────────────
 class _AudioWaveform extends StatefulWidget {
   const _AudioWaveform();
 
@@ -1199,9 +1020,6 @@ class _WaveformPainter extends CustomPainter {
       old.progress != progress;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Ultra-Fast Forgiving Touch Handler (Zero GestureArena Delay, Zero setState)
-// ─────────────────────────────────────────────────────────────────────────────
 class _TapScale extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
@@ -1237,7 +1055,6 @@ class _TapScaleState extends State<_TapScale> {
         final bool wasDown = _down.value;
         _down.value = false;
         if (wasDown && _downPos != null) {
-          // 36px forgiving radius so natural thumb roll or light tap never cancels
           if ((event.position - _downPos!).distance <= 36.0) {
             widget.onTap();
           }
@@ -1259,6 +1076,136 @@ class _TapScaleState extends State<_TapScale> {
           );
         },
         child: widget.child,
+      ),
+    );
+  }
+}
+
+class _AnimatedMemberCountBadge extends StatefulWidget {
+  final int count;
+  final bool isAr;
+  final bool isActivePulse;
+  final ThemeColors c;
+
+  const _AnimatedMemberCountBadge({
+    required this.count,
+    required this.isAr,
+    required this.isActivePulse,
+    required this.c,
+  });
+
+  @override
+  State<_AnimatedMemberCountBadge> createState() =>
+      _AnimatedMemberCountBadgeState();
+}
+
+class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _joinCtrl;
+  late final Animation<double> _settleScale;
+  int _lastCount = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastCount = widget.count;
+    _joinCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+    );
+    _settleScale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(begin: 1.0, end: 1.12)
+            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 45,
+      ),
+      TweenSequenceItem(
+        tween: Tween(begin: 1.12, end: 1.0)
+            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 55,
+      ),
+    ]).animate(_joinCtrl);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedMemberCountBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.count != _lastCount) {
+      final int prev = _lastCount;
+      final int next = widget.count;
+      _lastCount = next;
+
+      HapticFeedback.lightImpact();
+
+      final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (!reduceMotion) {
+        _joinCtrl.forward(from: 0.0);
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final bool joined = next > prev;
+        final String arCount = QuranTypography.toArabicDigits(next);
+        AppState.instance.showBanner(AppBannerInfo(
+          id: 'maglis_peer_${joined ? 'join' : 'leave'}_$next',
+          messageAr: joined
+              ? 'انضم مشارك للغرفة ($arCount/٤)'
+              : 'غادر مشارك الغرفة ($arCount/٤)',
+          messageEn: joined
+              ? 'Someone joined ($next/4)'
+              : 'Someone left ($next/4)',
+          icon: Icons.people_outline_rounded,
+          customDuration: const Duration(milliseconds: 2400),
+        ));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _joinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.c;
+    final String label = widget.isAr
+        ? QuranTypography.toArabicDigits(widget.count)
+        : '${widget.count}';
+
+    return ScaleTransition(
+      scale: _settleScale,
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          color: widget.isActivePulse ? c.green : c.primary,
+          shape: BoxShape.circle,
+          border: Border.all(color: c.surface, width: 1.5),
+        ),
+        alignment: Alignment.center,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          transitionBuilder: (child, anim) => SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.35),
+              end: Offset.zero,
+            ).animate(anim),
+            child: FadeTransition(opacity: anim, child: child),
+          ),
+          child: Text(
+            label,
+            key: ValueKey(label),
+            style: TextStyle(
+              fontFamily: UiFont.display,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              height: 1.0,
+              color: c.onPrimary,
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -39,6 +39,7 @@ class MaglisPeerSession {
     required this.checkSocketSleepState,
   }) {
     _startHeartbeatTimer();
+    MaglisPlatform.speakerNotifier.addListener(_onSpeakerPreferenceChanged);
   }
 
   MediaStream? localStream;
@@ -99,22 +100,52 @@ class MaglisPeerSession {
   /// Synchronizes audio track playout across all room participants.
   /// All 4 connected peers share conference audio continuously while only the active reciter
   /// broadcasts highlighting and Tajweed data.
+  bool get _isMobileAudioRoute =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  bool get _remoteAudioEnabled =>
+      _isMobileAudioRoute || MaglisPlatform.isSpeakerOn;
+
+  void _onSpeakerPreferenceChanged() {
+    if (disposed || _isMobileAudioRoute) return;
+    _syncRemoteAudioOutput();
+  }
+
+  void _syncRemoteAudioOutput() {
+    final bool enabled = _remoteAudioEnabled;
+    for (final entry in List<MapEntry<String, List<MediaStreamTrack>>>.from(
+        remoteTracks.entries)) {
+      for (final t in List<MediaStreamTrack>.from(entry.value)) {
+        t.enabled = enabled;
+        if (!kIsWeb) {
+          unawaited(
+            Helper.setVolume(enabled ? 1.0 : 0.0, t).catchError((_) {}),
+          );
+        }
+      }
+    }
+    for (final list in List<List<MediaStream>>.from(remoteStreams.values)) {
+      for (final s in list) {
+        for (final t in s.getAudioTracks()) {
+          t.enabled = enabled;
+        }
+      }
+    }
+  }
+
   void updateActiveFloor(String? activeReciterId) {
     localStream?.getAudioTracks().forEach((t) {
       t.enabled = !isMicMuted;
-      unawaited(Helper.setMicrophoneMute(isMicMuted, t).catchError((_) {}));
+      if (!kIsWeb) {
+        unawaited(Helper.setMicrophoneMute(isMicMuted, t).catchError((_) {}));
+      }
     });
 
-    // Keep all remote audio tracks enabled at full volume so all peers share audio
-    // without Android/iOS OpenSLES/AVAudioEngine playout stalls.
-    for (final entry in List<MapEntry<String, List<MediaStreamTrack>>>.from(
-        remoteTracks.entries)) {
-      final tracks = entry.value;
-      for (final t in List<MediaStreamTrack>.from(tracks)) {
-        t.enabled = true;
-        unawaited(Helper.setVolume(1.0, t).catchError((_) {}));
-      }
-    }
+    // Keep remote audio tracks enabled on Android/iOS (where Speaker toggles
+    // loudspeaker vs earpiece) and honor the speaker mute toggle on Web/Desktop.
+    _syncRemoteAudioOutput();
 
     MaglisPlatform.setSpeaker(true);
   }
@@ -405,7 +436,8 @@ class MaglisPeerSession {
         return;
       }
       if (ev.track.kind == 'audio') {
-        ev.track.enabled = true;
+        final bool remoteOn = _remoteAudioEnabled;
+        ev.track.enabled = remoteOn;
         if (ev.streams.isNotEmpty) {
           final streamList = remoteStreams.putIfAbsent(remoteId, () => []);
           for (final s in ev.streams) {
@@ -426,7 +458,11 @@ class MaglisPeerSession {
         if (!list.any((t) => t.id == ev.track.id)) {
           list.add(ev.track);
         }
-        unawaited(Helper.setVolume(1.0, ev.track).catchError((_) {}));
+        if (!kIsWeb) {
+          unawaited(
+            Helper.setVolume(remoteOn ? 1.0 : 0.0, ev.track).catchError((_) {}),
+          );
+        }
         if (peerStates[remoteId] !=
             RTCIceConnectionState.RTCIceConnectionStateConnected) {
           peerStates[remoteId] =
@@ -1236,7 +1272,9 @@ class MaglisPeerSession {
     } else {
       localStream?.getAudioTracks().forEach((t) {
         t.enabled = !muted;
-        unawaited(Helper.setMicrophoneMute(muted, t).catchError((_) {}));
+        if (!kIsWeb) {
+          unawaited(Helper.setMicrophoneMute(muted, t).catchError((_) {}));
+        }
       });
     }
   }
@@ -1364,6 +1402,7 @@ class MaglisPeerSession {
 
   Future<void> dispose() async {
     disposed = true;
+    MaglisPlatform.speakerNotifier.removeListener(_onSpeakerPreferenceChanged);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     for (final timer in List<Timer>.from(iceDebounceTimers.values)) {

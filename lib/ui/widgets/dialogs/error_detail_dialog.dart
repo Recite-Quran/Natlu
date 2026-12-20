@@ -8,18 +8,6 @@ import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-/// 2026 Tajweed & Pronunciation Breakdown Modal Bottom Sheet.
-///
-/// Features:
-/// - Lightweight modern background adhering strictly to Natlu's theme tokens.
-/// - Top row strictly displays target word on the right and audio player on the left.
-/// - Multi-card layout: 2 cards side-by-side per row, and if 3 cards, 2 beside each other and 1 down.
-/// - Single card displays at full comfortable width.
-/// - 100% overflow-proof architecture with Flexible/FittedBox protection across all screen widths.
-/// - Ample spacing and comfortable heights prioritizing breathing room without collapsing elements.
-/// - Completely removes redundant robotic labels ("خطأ في نطق الحرف: المتوقع... ونطق...").
-/// - Phonetic comparison arrow flipped to always point from user recitation towards the correct letter.
-/// - Actionable guidance banner using app's warm elevation styling.
 class ErrorDetailDialog extends StatelessWidget {
   final String word;
   final List<ReciterError> errors;
@@ -36,7 +24,6 @@ class ErrorDetailDialog extends StatelessWidget {
     this.wordIndex,
   });
 
-  /// Static helper to display the modal bottom sheet cleanly.
   static void show(
     BuildContext context, {
     required String word,
@@ -108,8 +95,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  /// Renders the target word using the authentic QVP Medina Mushaf vector glyphs
-  /// when available, falling back gracefully to Cairo typography.
   Widget _buildWordDisplay(ThemeColors c) {
     if (surah != null && ayah != null && wordIndex != null) {
       final pageNum = MushafProvider.instance.getPageForAyah(surah!, ayah!);
@@ -120,11 +105,15 @@ class ErrorDetailDialog extends StatelessWidget {
             if (w.surah == surah &&
                 w.ayah == ayah &&
                 (w.word - 1) == wordIndex) {
-              return QvpWordWidget(
-                page: page,
-                word: w,
-                color: c.text,
-                height: 44,
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: QvpWordWidget(
+                  page: page,
+                  word: w,
+                  color: c.text,
+                  height: 44,
+                ),
               );
             }
           }
@@ -146,9 +135,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Word Audio Player Button (Theme Emerald Styling)
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildWordAudioPlayerButton(ThemeColors c, bool isAr, bool isDark) {
     final audio = QuranAudioService.instance;
     return ListenableBuilder(
@@ -158,6 +144,10 @@ class ErrorDetailDialog extends StatelessWidget {
             audio.activeSurah == surah &&
             audio.activeAyah == ayah &&
             audio.activeWordIndex == wordIndex;
+
+        final Color fgColor = isPlaying
+            ? c.onPrimary
+            : (isDark ? c.text : c.primary);
 
         return Material(
           color: Colors.transparent,
@@ -205,9 +195,7 @@ class ErrorDetailDialog extends StatelessWidget {
                   Icon(
                     isPlaying ? Icons.pause_rounded : Icons.volume_up_rounded,
                     size: 18,
-                    color: isPlaying
-                        ? Colors.white
-                        : (isDark ? Colors.white : c.primary),
+                    color: fgColor,
                   ),
                   const SizedBox(width: 7),
                   Flexible(
@@ -219,12 +207,7 @@ class ErrorDetailDialog extends StatelessWidget {
                             ? (isAr ? 'إيقاف' : 'Pause')
                             : (isAr ? 'استمع للقارئ' : 'Listen'),
                         maxLines: 1,
-                        style: UiType.button(
-                          isPlaying
-                              ? Colors.white
-                              : (isDark ? Colors.white : c.primary),
-                          size: 12.5,
-                        ),
+                        style: UiType.button(fgColor, size: 12.5),
                       ),
                     ),
                   ),
@@ -237,9 +220,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Layout Logic: 2 cards side-by-side; if 3, 2 beside and 1 down
-  // ──────────────────────────────────────────────────────────────────────────
   List<Widget> _buildErrorCardsLayout(
     ThemeColors c,
     bool isAr,
@@ -253,7 +233,6 @@ class ErrorDetailDialog extends StatelessWidget {
     int i = 0;
     while (i < errors.length) {
       if (i + 1 < errors.length) {
-        // Two cards beside each other
         rows.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -285,7 +264,6 @@ class ErrorDetailDialog extends StatelessWidget {
         );
         i += 2;
       } else {
-        // Odd card down below at full width
         rows.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -304,9 +282,6 @@ class ErrorDetailDialog extends StatelessWidget {
     return rows;
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Error Card Widget (Unified App Theme & Zero Collapsed Heights)
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildErrorCard(
     ReciterError e,
     ThemeColors c,
@@ -336,12 +311,11 @@ class ErrorDetailDialog extends StatelessWidget {
           TajweedRuleType.maddMottasel => isAr ? 'المد المتصل' : 'Mottasel Madd',
           TajweedRuleType.maddMottaselPause =>
             isAr ? 'المد المتصل وقفا' : 'Mottasel Madd at Pause',
-          TajweedRuleType.maddAared =>
-            isAr ? 'المد العارض للسكون' : 'Aared Madd',
+          TajweedRuleType.maddAared => isAr ? 'المد العارض للسكون' : 'Aared Madd',
           TajweedRuleType.maddLazem => isAr ? 'المد اللازم' : 'Lazem Madd',
           TajweedRuleType.maddLeen => isAr ? 'مد اللين' : 'Leen Madd',
           TajweedRuleType.ghunnah => switch (
-              rule is MushaddadGhunnahRule ? rule.ghunnaExpected : 0) {
+                rule is MushaddadGhunnahRule ? rule.ghunnaExpected : 0) {
               2 => isAr ? 'غنة النون أو الميم المشددتين' : 'Ghunnah (Mushaddad)',
               3 => isAr ? 'غنة الإخفاء أو الإقلاب' : 'Ghunnah (Ikhfaa / Iqlab)',
               4 => isAr ? 'غنة الإدغام بغنة' : 'Ghunnah (Idgham bi-Ghunnah)',
@@ -360,7 +334,7 @@ class ErrorDetailDialog extends StatelessWidget {
         ruleName = isAr ? 'حكم تجويد' : 'Tajweed Rule';
       }
       title = ruleName;
-      accent = c.primary; // Serene theme emerald
+      accent = c.primary;
 
       if (rule?.ruleType == TajweedRuleType.shaddah) {
         advice = isAr
@@ -390,9 +364,11 @@ class ErrorDetailDialog extends StatelessWidget {
             : 'Do not overhold this letter or short vowel; it has no elongation rule.';
       } else if (e.durationStatus == TajweedDurationStatus.underheld) {
         final beats = rule?.goldenLen ?? 2;
+        final beatsText =
+            isAr ? QuranTypography.toArabicDigits(beats) : '$beats';
         advice = isAr
-            ? 'أطل زمن مد الصوت بمقدار $beats ${beats <= 2 ? 'حركتين' : 'حركات'}'
-            : 'Hold the vowel elongation for the full $beats beats.';
+            ? 'أطل زمن مد الصوت بمقدار $beatsText ${beats <= 2 ? 'حركتين' : 'حركات'}'
+            : 'Hold the vowel elongation for the full $beatsText beats.';
       } else {
         advice = isAr
             ? 'لا تبالغ في مد الصوت'
@@ -434,7 +410,6 @@ class ErrorDetailDialog extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ── Card Header ──
           Container(
             padding: EdgeInsets.symmetric(
               horizontal: isCompact ? 10 : 16,
@@ -477,14 +452,11 @@ class ErrorDetailDialog extends StatelessWidget {
               ],
             ),
           ),
-
-          // ── Card Body with Longer Spaces & Zero Collapsed Heights ──
           Padding(
             padding: EdgeInsets.all(isCompact ? 9 : 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // ── 1. Visual Letter Showcase or Phonetic Box (NO redundant labels!) ──
                 if (isDurationErr || e.errorType == ErrorCategory.tajweed) ...[
                   if (expected != '—' && expected.isNotEmpty) ...[
                     _buildLetterShowcaseBox(
@@ -495,7 +467,7 @@ class ErrorDetailDialog extends StatelessWidget {
                       isDark,
                       isCompact: isCompact,
                     ),
-                    SizedBox(height: isCompact ? 8 : 14), // Longer space
+                    SizedBox(height: isCompact ? 8 : 14),
                   ],
                 ] else ...[
                   if (expected != '—' || predicted != '—') ...[
@@ -507,11 +479,9 @@ class ErrorDetailDialog extends StatelessWidget {
                       isDark,
                       isCompact: isCompact,
                     ),
-                    SizedBox(height: isCompact ? 8 : 14), // Longer space
+                    SizedBox(height: isCompact ? 8 : 14),
                   ],
                 ],
-
-                // ── 2. Duration Visualizer (if duration error) ──
                 if (isDurationErr) ...[
                   _buildDurationVisualizer(
                     e.expectedDuration!,
@@ -523,11 +493,8 @@ class ErrorDetailDialog extends StatelessWidget {
                     isDark: isDark,
                     isCompact: isCompact,
                   ),
-                  if (advice.isNotEmpty)
-                    SizedBox(height: isCompact ? 8 : 14), // Longer space
+                  if (advice.isNotEmpty) SizedBox(height: isCompact ? 8 : 14),
                 ],
-
-                // ── 3. Actionable Advice Banner (Clean & Helpful guidance only) ──
                 if (advice.isNotEmpty) ...[
                   Container(
                     padding: EdgeInsets.symmetric(
@@ -578,9 +545,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Duration Visualizer Bar Component (Guaranteed 100% Overflow-Proof)
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildDurationVisualizer(
     double expected,
     double actual,
@@ -613,6 +577,13 @@ class ErrorDetailDialog extends StatelessWidget {
             ? (isDark ? c.gold : c.warning)
             : c.primary;
 
+    final String actualText = isAr
+        ? '${QuranTypography.toArabicDigits(actual.toStringAsFixed(2))} ث'
+        : '${actual.toStringAsFixed(2)}s';
+    final String expectedText = isAr
+        ? '/ ${QuranTypography.toArabicDigits(expected.toStringAsFixed(2))} ث'
+        : '/ ${expected.toStringAsFixed(2)}s';
+
     return Container(
       padding: EdgeInsets.all(isCompact ? 8 : 14),
       decoration: BoxDecoration(
@@ -630,7 +601,6 @@ class ErrorDetailDialog extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Line 1: Duration label on start, Status badge on end (Protected against overflow with Flexible/Ellipsis)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -693,15 +663,13 @@ class ErrorDetailDialog extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: isCompact ? 5 : 10), // Longer space
-
-          // Line 2: Actual vs Expected seconds (Protected with Flexible)
+          SizedBox(height: isCompact ? 5 : 10),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Flexible(
                 child: Text(
-                  '${actual.toStringAsFixed(2)}s',
+                  actualText,
                   overflow: TextOverflow.ellipsis,
                   style: UiType.number(
                     statusColor,
@@ -712,7 +680,7 @@ class ErrorDetailDialog extends StatelessWidget {
               ),
               Flexible(
                 child: Text(
-                  ' / ${expected.toStringAsFixed(2)}s',
+                  expectedText,
                   overflow: TextOverflow.ellipsis,
                   style: UiType.number(
                     c.muted,
@@ -724,9 +692,7 @@ class ErrorDetailDialog extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: isCompact ? 5 : 10), // Longer space
-
-          // Line 3: Progress Track
+          SizedBox(height: isCompact ? 5 : 10),
           ClipRRect(
             borderRadius: BorderRadius.circular(UiRadius.hair),
             child: SizedBox(
@@ -762,8 +728,6 @@ class ErrorDetailDialog extends StatelessWidget {
             ),
           ),
           SizedBox(height: isCompact ? 5 : 8),
-
-          // Line 4: Duration Advice Guidance (Protected with ellipsis)
           Text(
             isUnderheld
                 ? (isAr ? 'نقص: أطِل المد ↑' : 'Underheld: Hold longer ↑')
@@ -782,9 +746,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Letter Showcase Box (Comfortable Height & Longer Spacing)
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildLetterShowcaseBox(
     String expected,
     Color accent,
@@ -827,7 +788,7 @@ class ErrorDetailDialog extends StatelessWidget {
                   style: UiType.chip(accent, size: 13),
                 ),
               ),
-              const SizedBox(width: 12), // Longer space
+              const SizedBox(width: 12),
             ],
             Flexible(
               child: FittedBox(
@@ -850,16 +811,6 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Phonetic Comparison Box: Arrow points FROM user attempt TO correct letter
-  // ──────────────────────────────────────────────────────────────────────────
-  // In Arabic (RTL):
-  //   Right: "نطقك" (Yours) ──► Middle Arrow (pointing Left ←) ──► Left: "الصواب" (Correct)
-  // In English (LTR):
-  //   Left: "Yours" ──► Middle Arrow (pointing Right →) ──► Right: "Correct"
-  // In both reading directions:
-  //   The arrow points TOWARDS the correct standard, NEVER towards the wrong letter.
-  // ──────────────────────────────────────────────────────────────────────────
   Widget _buildPhoneticComparison(
     String expected,
     String predicted,
@@ -870,8 +821,6 @@ class ErrorDetailDialog extends StatelessWidget {
   }) {
     final Color correctGreen = c.primary;
     final Color errorRed = c.red;
-
-    // Display string for user attempt (clean dash if omitted)
     final String displayPredicted =
         (predicted.isEmpty || predicted == '—') ? '—' : predicted;
 
@@ -898,7 +847,7 @@ class ErrorDetailDialog extends StatelessWidget {
                 style: UiType.chip(errorRed, size: isCompact ? 10 : 12),
               ),
             ),
-            SizedBox(height: isCompact ? 3 : 6), // Longer space
+            SizedBox(height: isCompact ? 3 : 6),
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
@@ -917,9 +866,6 @@ class ErrorDetailDialog extends StatelessWidget {
       ),
     );
 
-    // Arrow pointing towards the correct standard:
-    // In RTL reading: pointing Left (←) towards Correct on the left
-    // In LTR reading: pointing Right (→) towards Correct on the right
     final Widget arrowWidget = Padding(
       padding: EdgeInsets.symmetric(horizontal: isCompact ? 3 : 14),
       child: Icon(
@@ -952,7 +898,7 @@ class ErrorDetailDialog extends StatelessWidget {
                 style: UiType.chip(correctGreen, size: isCompact ? 10 : 12),
               ),
             ),
-            SizedBox(height: isCompact ? 3 : 6), // Longer space
+            SizedBox(height: isCompact ? 3 : 6),
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
@@ -987,31 +933,15 @@ class ErrorDetailDialog extends StatelessWidget {
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
-        children: isAr
-            ? [
-                // In Arabic RTL: Yours on Right, Arrow pointing Left, Correct on Left
-                yoursBox,
-                arrowWidget,
-                correctBox,
-              ]
-            : [
-                // In English LTR: Yours on Left, Arrow pointing Right, Correct on Right
-                yoursBox,
-                arrowWidget,
-                correctBox,
-              ],
+        children: [yoursBox, arrowWidget, correctBox],
       ),
     );
   }
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // Phonetic Sanitizer Helper
-  // ──────────────────────────────────────────────────────────────────────────
   static String _cleanPhonetic(String input, [bool isAr = true]) {
     if (input.isEmpty) return input;
     final s = input.trim();
 
-    // Direct token mapping (tokens.txt)
     switch (s) {
       case 'a':
         return isAr ? 'فتحة' : 'Fathah';
@@ -1029,7 +959,6 @@ class ErrorDetailDialog extends StatelessWidget {
         return isAr ? 'غنة' : 'Ghunnah';
     }
 
-    // Consonant + short vowel (e.g. ba -> بَ, bi -> بِ, bu -> بُ)
     if (s.length == 2) {
       final c = s[0], v = s[1];
       if (v == 'a') return '$c\u064E';
@@ -1037,7 +966,6 @@ class ErrorDetailDialog extends StatelessWidget {
       if (v == 'u') return '$c\u064F';
     }
 
-    // Consonant + madd (e.g. baa -> با, bii -> بي, buu -> بو)
     if (s.length == 3) {
       final c = s[0], m = s.substring(1);
       if (m == 'aa') return '$c\u0627';
@@ -1081,9 +1009,6 @@ class ErrorDetailDialog extends StatelessWidget {
   }
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// QVP Vector Word Display Widget (Authentic Medina Mushaf Vector Rendering)
-// ────────────────────────────────────────────────────────────────────────────
 class QvpWordWidget extends StatelessWidget {
   final QvpPage page;
   final QvpWordInfo word;

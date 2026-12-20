@@ -4,9 +4,9 @@ import '../../meeting_screen.dart';
 
 /// Entry point for the Quran Meeting experience.
 ///
-/// The meeting is one bottom sheet over the Mushaf: the same 65%-tall sheet
-/// hosts the lobby and the live room, and it only ever minimises — never
-/// ends — the meeting when dismissed.
+/// The meeting is one bottom sheet over the Mushaf: the same sheet hosts
+/// the entry lobby and the live session, and dismissing it only minimizes
+/// — never ends — an active meeting.
 ///
 /// Kept as a thin facade so deep links and existing callers keep working.
 abstract final class MaglisEntryDialog {

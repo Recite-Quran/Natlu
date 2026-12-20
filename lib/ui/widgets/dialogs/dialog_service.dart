@@ -4,6 +4,7 @@ import 'package:quran_tarteel/quran_tarteel.dart'
     show ReciterError, VoiceSearchResult;
 import '../../../audio/quran_audio_service.dart';
 import '../../../core/app_state.dart';
+import '../../../core/onboarding_coach.dart';
 import '../../../core/highlighting_controller.dart';
 import 'app_alert_dialogs.dart';
 import 'app_picker_dialogs.dart';
@@ -17,21 +18,15 @@ import 'tajweed_rules_dialog.dart';
 import 'dialog_base.dart';
 
 export 'app_alert_dialogs.dart' show PermissionReason;
-export 'package:quran_tarteel/quran_tarteel.dart'
-    show VoiceSearchResult;
+export 'package:quran_tarteel/quran_tarteel.dart' show VoiceSearchResult;
 export 'audio_download_dialog.dart' show AudioDownloadDialog;
 export 'tajweed_rules_dialog.dart' show TajweedRulesDialog;
 export 'dialog_base.dart';
 
 /// Centralized Dialog Service facade.
-///
-/// Prevents dialog collision, standardizes barrier dim styling,
-/// and unifies modal presentations across the application.
 abstract final class DialogService {
-  /// Standard modal barrier dimming color across all application dialogs & sheets.
   static Color get barrierColor => DialogTokens.barrierColor;
 
-  /// Opens the Tajweed Phonetic Error breakdown bottom sheet.
   static void showTajweedError(
     BuildContext context, {
     required String word,
@@ -50,7 +45,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Displays the Voice Search modal dialog.
   static void showVoiceSearch(
     BuildContext context, {
     required VoidCallback onStop,
@@ -71,7 +65,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Opens the App Theme selection dialog.
   static Future<void> showThemeSelection(
     BuildContext context, {
     required VoidCallback onThemeSelected,
@@ -89,7 +82,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Prompts the user before downloading the on-device recitation model.
   static Future<bool> showModelDownload(BuildContext context) async {
     return await showDialog<bool>(
           context: context,
@@ -100,7 +92,6 @@ abstract final class DialogService {
         false;
   }
 
-  /// Opens the Microphone permission prompt dialog.
   static Future<void> showPermission(
     BuildContext context, {
     required PermissionReason reason,
@@ -113,12 +104,10 @@ abstract final class DialogService {
     );
   }
 
-  /// Displays the interactive "How to Use" / App Guide modal dialog.
   static Future<void> showAppGuide(BuildContext context) {
     return AppGuideDialog.show(context);
   }
 
-  /// Opens the audio playback speed selection dialog.
   static Future<void> showSpeedSelection(
     BuildContext context, {
     VoidCallback? onSpeedSelected,
@@ -130,7 +119,7 @@ abstract final class DialogService {
       builder: (ctx) => SpeedSelectionDialog(
         onSpeedSelected: () {
           onSpeedSelected?.call();
-          if (Navigator.of(ctx).canPop()) {
+          if (ctx.mounted && Navigator.of(ctx).canPop()) {
             Navigator.of(ctx).pop();
           }
         },
@@ -138,7 +127,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Opens the app settings modal bottom sheet.
   static Future<void> showSettings(BuildContext context) {
     return AppSheets.show<void>(
       context,
@@ -146,12 +134,10 @@ abstract final class DialogService {
     );
   }
 
-  /// Opens the Tajweed verification rules modal dialog.
   static Future<void> showTajweedSettings(BuildContext context) {
     return TajweedRulesDialog.show(context);
   }
 
-  /// Opens the Maglis Room entry/hosting bottom sheet.
   static void showMaglisEntry(
     BuildContext context, {
     int initialTab = 1,
@@ -164,7 +150,6 @@ abstract final class DialogService {
     );
   }
 
-  /// Opens the Surah Navigator bottom sheet.
   static Future<void> showSurahPicker(
     BuildContext context, {
     required int current,
@@ -191,11 +176,7 @@ abstract final class DialogService {
 }
 
 /// Centralized Quran User Interaction Service.
-///
-/// Handles Ayah selection, word clicks (Tajweed error dialog vs word audio audition),
-/// and continuous Ayah audio playback across both Mushaf Vector and Verse List views.
 abstract final class QuranInteractionService {
-  /// Handles selecting/tapping an Ayah: manual selection, and persisting last position.
   static Future<void> selectAyah({
     required int surah,
     required int ayah,
@@ -218,7 +199,6 @@ abstract final class QuranInteractionService {
     onTap?.call();
   }
 
-  /// Handles tapping a Quranic word.
   static void handleWordTap({
     required BuildContext context,
     required int surah,
@@ -239,8 +219,7 @@ abstract final class QuranInteractionService {
       wordIndex,
       surah: surah,
     );
-    final errors =
-        overrideErrors ??
+    final errors = overrideErrors ??
         (isYellow ? controller.wordErrors(surah, ayah, wordIndex) : null);
     final bool hasYellowError = errors != null && errors.isNotEmpty;
 
@@ -257,6 +236,7 @@ abstract final class QuranInteractionService {
       }
 
       AppState.instance.markTajweedWordClicked();
+      OnboardingCoach.instance.markSeen(CoachTipId.yellowTajweedWord);
       DialogService.showTajweedError(
         context,
         word: wordText,
@@ -287,7 +267,6 @@ abstract final class QuranInteractionService {
     );
   }
 
-  /// Toggles Ayah audio playback.
   static Future<void> toggleAyahAudio({
     required int surah,
     required int ayah,
@@ -309,7 +288,6 @@ abstract final class QuranInteractionService {
     }
   }
 
-  /// Resolves the word display color, handling zero-GPU blur hiding for unrecited words.
   static Color resolveWordDisplayColor({
     required int ayah,
     required int wordIndex,
@@ -320,8 +298,7 @@ abstract final class QuranInteractionService {
     bool isBlurEffective = false,
   }) {
     if (wordIndex < 0) return colors.text;
-    final int s =
-        surah ??
+    final int s = surah ??
         (controller.targetSurah != 0
             ? controller.targetSurah
             : AppState.instance.lastSurah);

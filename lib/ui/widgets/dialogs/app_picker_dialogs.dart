@@ -3,14 +3,8 @@ import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 1. THEME SELECTION MODAL
-// ══════════════════════════════════════════════════════════════════════════════
-
 class ThemeSelectionDialog extends StatefulWidget {
   final VoidCallback onThemeSelected;
-
-  /// Shows a "Done" button (used when opened from Settings).
   final bool showDoneAction;
 
   const ThemeSelectionDialog({
@@ -61,8 +55,8 @@ class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
     ),
     _ThemeOption(
       theme: AppTheme.sepia,
-      bg: Color(0xFFF3E9D2),
-      surface: Color(0xFFFBF4E4),
+      bg: Color(0xFFF2ECDF),
+      surface: Color(0xFFFAF6EC),
       ink: Color(0xFF33281B),
       accent: Color(0xFF0F766E),
       labelAr: 'رملي',
@@ -84,49 +78,57 @@ class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
   void _pick(AppTheme theme) {
     setState(() => _selected = theme);
     AppState.instance.setTheme(theme);
-    Future.delayed(const Duration(milliseconds: 150), widget.onThemeSelected);
+    Future.delayed(const Duration(milliseconds: 150), () {
+      if (mounted) widget.onThemeSelected();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final isAr = app.isArabic;
-    final active = _selected ?? app.theme;
 
-    return AppDialog(
-      title: isAr ? 'المظهر' : 'Theme',
-      subtitle:
-          isAr ? 'اختر المظهر المريح لعينيك' : 'Pick the look that suits your eyes',
-      content: Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (int i = 0; i < _options.length; i++) ...[
-              if (i > 0) const SizedBox(width: 10),
-              Expanded(
-                child: _ThemePreviewCard(
-                  option: _options[i],
-                  selected: active == _options[i].theme,
-                  isAr: isAr,
-                  onTap: () => _pick(_options[i].theme),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      primaryAction: widget.showDoneAction
-          ? AppDialogActionItem(
-              label: isAr ? 'تم' : 'Done',
-              onPressed: () => Navigator.of(context).pop(),
-            )
-          : null,
+    return ListenableBuilder(
+      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      builder: (context, _) {
+        final isAr = app.isArabic;
+        final active = _selected ?? app.theme;
+
+        return AppDialog(
+          title: isAr ? 'المظهر' : 'Theme',
+          subtitle: isAr
+              ? 'اختر المظهر المريح لعينيك'
+              : 'Pick the look that suits your eyes',
+          content: Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int i = 0; i < _options.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  Expanded(
+                    child: _ThemePreviewCard(
+                      option: _options[i],
+                      selected: active == _options[i].theme,
+                      isAr: isAr,
+                      onTap: () => _pick(_options[i].theme),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          primaryAction: widget.showDoneAction
+              ? AppDialogActionItem(
+                  label: isAr ? 'تم' : 'Done',
+                  onPressed: () => Navigator.of(context).pop(),
+                )
+              : null,
+        );
+      },
     );
   }
 }
 
-/// Mini reading-surface preview of a theme, like WhatsApp / reading apps show.
 class _ThemePreviewCard extends StatelessWidget {
   final _ThemeOption option;
   final bool selected;
@@ -213,7 +215,8 @@ class _ThemePreviewCard extends StatelessWidget {
                               height: 4,
                               decoration: BoxDecoration(
                                 color: option.ink.withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(UiRadius.pill),
+                                borderRadius:
+                                    BorderRadius.circular(UiRadius.pill),
                               ),
                             ),
                           ),
@@ -294,10 +297,6 @@ class _ThemePreviewCard extends StatelessWidget {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 2. AUTO-SCROLL SPEED SELECTION MODAL
-// ══════════════════════════════════════════════════════════════════════════════
-
 class SpeedSelectionDialog extends StatefulWidget {
   final VoidCallback onSpeedSelected;
 
@@ -313,55 +312,63 @@ class _SpeedSelectionDialogState extends State<SpeedSelectionDialog> {
   void _selectSpeed(AppState app, int speedIndex) {
     setState(() => _selectedIndex = speedIndex);
     app.setAutoScrollSpeed(speedIndex);
-    Future.delayed(const Duration(milliseconds: 100), widget.onSpeedSelected);
+    Future.delayed(const Duration(milliseconds: 100), () {
+      if (mounted) widget.onSpeedSelected();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final c = app.colors;
-    final isAr = app.isArabic;
 
-    return AppDialog(
-      maxWidth: 348,
-      title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-scroll speed',
-      subtitle: isAr
-          ? 'حدد سرعة تمرير الصفحة أثناء القراءة'
-          : 'Choose how fast the page scrolls while you read',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SpeedTile(
-            icon: Icons.eco_rounded,
-            title: isAr ? 'بطيء' : 'Slow',
-            speedBadge: '0.5x',
-            isSelected: _selectedIndex == 1 ||
-                (_selectedIndex == null && app.autoScrollSpeed == 1),
-            c: c,
-            onTap: () => _selectSpeed(app, 1),
+    return ListenableBuilder(
+      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      builder: (context, _) {
+        final c = app.colors;
+        final isAr = app.isArabic;
+
+        return AppDialog(
+          maxWidth: 348,
+          title: isAr ? 'سرعة التمرير التلقائي' : 'Auto-scroll speed',
+          subtitle: isAr
+              ? 'حدد سرعة تمرير الصفحة أثناء القراءة'
+              : 'Choose how fast the page scrolls while you read',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _SpeedTile(
+                icon: Icons.eco_rounded,
+                title: isAr ? 'بطيء' : 'Slow',
+                speedBadge: AppState.speedLabels[1],
+                isSelected: _selectedIndex == 1 ||
+                    (_selectedIndex == null && app.autoScrollSpeed == 1),
+                c: c,
+                onTap: () => _selectSpeed(app, 1),
+              ),
+              const SizedBox(height: 8),
+              _SpeedTile(
+                icon: Icons.balance_rounded,
+                title: isAr ? 'عادي' : 'Normal',
+                speedBadge: AppState.speedLabels[2],
+                isSelected: _selectedIndex == 2 ||
+                    (_selectedIndex == null && app.autoScrollSpeed == 2),
+                c: c,
+                onTap: () => _selectSpeed(app, 2),
+              ),
+              const SizedBox(height: 8),
+              _SpeedTile(
+                icon: Icons.bolt_rounded,
+                title: isAr ? 'سريع' : 'Fast',
+                speedBadge: AppState.speedLabels[4],
+                isSelected: _selectedIndex == 4 ||
+                    (_selectedIndex == null && app.autoScrollSpeed == 4),
+                c: c,
+                onTap: () => _selectSpeed(app, 4),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          _SpeedTile(
-            icon: Icons.balance_rounded,
-            title: isAr ? 'عادي' : 'Normal',
-            speedBadge: '1.0x',
-            isSelected: _selectedIndex == 2 ||
-                (_selectedIndex == null && app.autoScrollSpeed == 2),
-            c: c,
-            onTap: () => _selectSpeed(app, 2),
-          ),
-          const SizedBox(height: 8),
-          _SpeedTile(
-            icon: Icons.bolt_rounded,
-            title: isAr ? 'سريع' : 'Fast',
-            speedBadge: '2.0x',
-            isSelected: _selectedIndex == 4 ||
-                (_selectedIndex == null && app.autoScrollSpeed == 4),
-            c: c,
-            onTap: () => _selectSpeed(app, 4),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

@@ -157,12 +157,14 @@ class MaglisPacket {
     final int sIdx = (raw['speechErrorType'] ?? raw['s'] ?? 2) as int;
     final int? dIdx = (raw['durationStatus'] ?? raw['d']) as int?;
     final String expectedPh = (raw['expectedPh'] ?? raw['e'] ?? '') as String;
-    final String predictedPh = (raw['predictedPh'] ?? raw['p'] ?? '') as String;
+    final String predictedPh =
+        (raw['predictedPh'] ?? raw['p'] ?? '') as String;
     final int? ruleId = raw['ruleId'] as int?;
     final num? goldenLen = raw['goldenLen'] as num?;
     final int? ghunnaExpected = raw['ghunnaExpected'] as int?;
     final int? qalqalahLevel = raw['qalqalahLevel'] as int?;
-    final double? expectedDuration = (raw['expectedDuration'] as num?)?.toDouble();
+    final double? expectedDuration =
+        (raw['expectedDuration'] as num?)?.toDouble();
     final double? actualDuration = (raw['actualDuration'] as num?)?.toDouble();
 
     final rq.TajweedRule? expectedRule = (ruleId != null && ruleId > 0)
@@ -181,10 +183,10 @@ class MaglisPacket {
         ? rq.TajweedDurationStatus
             .values[dIdx.clamp(0, rq.TajweedDurationStatus.values.length - 1)]
         : (category == rq.ErrorCategory.tajweed &&
-                  expectedRule != null &&
-                  actualDuration != null
-              ? expectedRule.checkDurationStatus(actualDuration, speed)
-              : null);
+                expectedRule != null &&
+                actualDuration != null
+            ? expectedRule.checkDurationStatus(actualDuration, speed)
+            : null);
 
     return rq.ReciterError(
       errorType: category,
@@ -269,15 +271,6 @@ class MaglisBinaryPacker {
     builder.add(encodeVarint(packet.surah));
     builder.add(encodeVarint(packet.ayah));
 
-    // Flags:
-    // bit 0: hasActiveWord
-    // bit 1: hasActiveReciterId
-    // bit 2: activeReciterIsSender
-    // bit 3: hasGreenWords
-    // bit 4: hasYellowWords
-    // bit 5: hasRedWords
-    // bit 6: hasCumulative
-    // bit 7: hasErrors
     int flags = 0;
     if (packet.activeWord != null) flags |= (1 << 0);
     if (packet.activeReciterId != null) {
@@ -597,7 +590,6 @@ class MaglisCrypto {
   }
 
   /// Derives blinded tag using HMAC-SHA256 with 256-bit app pepper and dynamic 15-minute epoch.
-  /// Without the internal app pepper, no third-party relay scraper can rainbow-table 5-digit codes.
   static String blindedTag(String code, {int? epoch}) {
     final ep = epoch ?? currentEpoch;
     final cleanCode = normalizeArabicDigits(code.trim());
@@ -606,8 +598,7 @@ class MaglisCrypto {
     return digest.toString().substring(0, 32);
   }
 
-  /// Returns current, previous, and next 15-minute epoch tags to ensure uninterrupted connection
-  /// across 15-minute boundary transitions and accommodate ±15 minutes of device clock drift.
+  /// Returns current, previous, and next 15-minute epoch tags.
   static List<String> activeBlindedTags(String code) {
     final ep = currentEpoch;
     return [
@@ -784,14 +775,18 @@ class MaglisPlatform {
   static bool _audioInitialized = false;
   static void Function(bool interrupted)? onAudioInterrupted;
 
+  /// User's chosen speakerphone preference for the active meeting session.
+  /// Internal WebRTC / floor hooks that call [setSpeaker(true)] honor this
+  /// preference so switching to Earpiece never snaps back to Loudspeaker.
+  static bool _preferredSpeakerOn = true;
+  static final ValueNotifier<bool> speakerNotifier = ValueNotifier<bool>(true);
+  static bool get isSpeakerOn => _preferredSpeakerOn;
+
   static Future<void> startBackgroundCallService() async {
     if (kIsWeb) return;
     if (defaultTargetPlatform == TargetPlatform.android) {
       // TODO(playstore-fgs): Temporarily disabled while FOREGROUND_SERVICE_MICROPHONE
       // is removed for Play Store update; uncomment next update.
-      // try {
-      //   await _serviceChannel.invokeMethod('startService');
-      // } catch (_) {}
     } else if (defaultTargetPlatform == TargetPlatform.iOS) {
       try {
         final session = await AudioSession.instance;
@@ -805,9 +800,6 @@ class MaglisPlatform {
     if (defaultTargetPlatform == TargetPlatform.android) {
       // TODO(playstore-fgs): Temporarily disabled while FOREGROUND_SERVICE_MICROPHONE
       // is removed for Play Store update; uncomment next update.
-      // try {
-      //   await _serviceChannel.invokeMethod('stopService');
-      // } catch (_) {}
     } else if (defaultTargetPlatform == TargetPlatform.iOS) {
       try {
         final session = await AudioSession.instance;
@@ -824,7 +816,6 @@ class MaglisPlatform {
         final mic = await Permission.microphone.request();
         return mic.isGranted;
       }
-      // On Desktop (Windows, macOS, Linux), permissions are handled by the OS settings
       return true;
     } catch (_) {}
     return true;
@@ -857,14 +848,12 @@ class MaglisPlatform {
               'bypassVoiceProcessing': true,
               'androidAudioConfiguration': androidConfig.toMap(),
             },
-            'androidUseHardwareAudioProcessing':
-                false, // Software APM handles AGC & AEC cleanly without hardware noise suppression crushing Quran recitation
+            'androidUseHardwareAudioProcessing': false,
           });
         } catch (_) {}
       }
 
-      // 2. Always enforce communication audio routing & playAndRecord session on room entry
-      // (even if a previous session exited with resetHardwareAudio: false or media playback changed the audio category)
+      // 2. Enforce communication audio routing & playAndRecord session on room entry
       _audioInitialized = true;
 
       try {
@@ -876,7 +865,7 @@ class MaglisPlatform {
 
       if (defaultTargetPlatform == TargetPlatform.android) {
         await Helper.setAndroidAudioConfiguration(androidConfig);
-        await Helper.setSpeakerphoneOn(true);
+        await Helper.setSpeakerphoneOn(_preferredSpeakerOn);
       } else if (defaultTargetPlatform == TargetPlatform.iOS) {
         try {
           await Helper.ensureAudioSession();
@@ -884,8 +873,7 @@ class MaglisPlatform {
         await Helper.setAppleAudioConfiguration(
           AppleAudioConfiguration(
             appleAudioCategory: AppleAudioCategory.playAndRecord,
-            appleAudioMode: AppleAudioMode
-                .videoChat, // videoChat provides loud loudspeaker handsfree playout + full AEC
+            appleAudioMode: AppleAudioMode.videoChat,
             appleAudioCategoryOptions: {
               AppleAudioCategoryOption.defaultToSpeaker,
               AppleAudioCategoryOption.allowBluetooth,
@@ -894,7 +882,7 @@ class MaglisPlatform {
             },
           ),
         );
-        await Helper.setSpeakerphoneOn(true);
+        await Helper.setSpeakerphoneOn(_preferredSpeakerOn);
       }
 
       // 3. Configure system audio_session for loud media playout & hardware speakerphone
@@ -919,41 +907,34 @@ class MaglisPlatform {
               androidWillPauseWhenDucked: false,
             ),
           );
-          // Note: WebRTC AudioSwitchManager owns native communication audio focus on Android.
-          // Calling session.setActive(true) on Android causes focus stealing and reverts to earpiece.
-          // On iOS, activating the audio session is required for background VoIP playout & recording.
           if (defaultTargetPlatform == TargetPlatform.iOS) {
             await session.setActive(true);
           }
 
-          // Auto-switch to bluetooth or speakerphone when devices are plugged or unplugged
           _deviceChangeSub?.cancel();
           _deviceChangeSub = session.devicesChangedEventStream.listen((_) {
-            if (_audioInitialized) setSpeaker(true);
+            if (_audioInitialized) applyPreferredSpeaker();
           });
 
-          // Headset disconnect protection: prevents sudden audio blast or buffer crash when unplugged
           _becomingNoisySub?.cancel();
           _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
-            if (_audioInitialized) setSpeaker(true);
+            if (_audioInitialized) applyPreferredSpeaker();
           });
 
-          // Recover audio route if interrupted by incoming phone call or system alarm
           _interruptionSub?.cancel();
           _interruptionSub = session.interruptionEventStream.listen((event) {
             if (!_audioInitialized) return;
             if (event.begin) {
               onAudioInterrupted?.call(true);
             } else {
-              setSpeaker(true);
+              applyPreferredSpeaker();
               onAudioInterrupted?.call(false);
             }
           });
         } catch (_) {}
       }
 
-      // Final speakerphone enforcement
-      await setSpeaker(true);
+      await applyPreferredSpeaker();
     } catch (e) {
       debugPrint('[MaglisPlatform] initAudio error: $e');
     }
@@ -962,7 +943,31 @@ class MaglisPlatform {
   static Completer<void>? _setSpeakerAction;
   static bool? _pendingSpeakerTarget;
 
+  /// Explicit user toggle from the Zoom-style Speaker On/Off control.
+  /// Persists the choice for the duration of the session so internal WebRTC
+  /// hooks never clobber Earpiece back to Loudspeaker.
+  static Future<void> setUserSpeaker(bool on) {
+    _preferredSpeakerOn = on;
+    if (speakerNotifier.value != on) {
+      speakerNotifier.value = on;
+    }
+    return _applyHardwareSpeaker(on);
+  }
+
+  /// Re-applies the user's preferred audio route without overriding it.
+  static Future<void> applyPreferredSpeaker() =>
+      _applyHardwareSpeaker(_preferredSpeakerOn);
+
+  /// Backward-compatible speaker hook: passing `false` updates the preference;
+  /// passing `true` respects an active user Earpiece selection.
   static Future<void> setSpeaker(bool on) async {
+    if (!on) {
+      return setUserSpeaker(false);
+    }
+    return _applyHardwareSpeaker(_preferredSpeakerOn);
+  }
+
+  static Future<void> _applyHardwareSpeaker(bool on) async {
     if (kIsWeb) return;
     _pendingSpeakerTarget = on;
     if (_setSpeakerAction != null && !_setSpeakerAction!.isCompleted) {
@@ -992,6 +997,10 @@ class MaglisPlatform {
   }
 
   static Future<void> resetAudio() async {
+    _preferredSpeakerOn = true;
+    if (speakerNotifier.value != true) {
+      speakerNotifier.value = true;
+    }
     if (kIsWeb) return;
     try {
       await stopBackgroundCallService();
@@ -1021,8 +1030,6 @@ class MaglisPlatform {
         );
       }
 
-      // Restore system audio_session for standard Quran playback and deactivate it
-      // so subsequent Solo recordings/playback start with a fresh session.
       final session = await AudioSession.instance;
       await session.configure(
         const AudioSessionConfiguration(
@@ -1050,10 +1057,7 @@ class MaglisPlatform {
 String normalizeArabicDigits(String input) =>
     QuranTypography.toWesternDigits(input);
 
-/// Formats a 5-digit room code according to locale:
-/// - If [isArabic] is true, converts to Eastern Arabic digits ('٠'-'٩').
-/// - If false, keeps ASCII digits ('0'-'9').
-/// Always maintains strict Left-to-Right reading order.
+/// Formats a 5-digit room code according to locale.
 String formatMaglisCode(String code, {required bool isArabic}) =>
     QuranTypography.formatDigits(code, isArabic: isArabic);
 

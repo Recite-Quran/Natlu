@@ -8,18 +8,14 @@ import '../../core/app_state.dart';
 /// Font families used across the app.
 ///
 /// `display` (Almarai) is used for titles, buttons and numbers — the clean,
-/// friendly look of WhatsApp / Google Meet. `body` (Cairo) is used for
-/// long-form Arabic copy where Cairo reads best.
+/// friendly look of Zoom / WhatsApp. `body` (Cairo) is used for long-form
+/// Arabic copy where Cairo reads best.
 abstract final class UiFont {
   static const String display = 'almarai';
   static const String body = 'cairo';
 }
 
 /// The one corner-radius scale for the whole app.
-///
-/// Five values, nothing else: [hair] for 1-4px bars and handles, [sm] for
-/// icon keys and inputs, [md] for buttons and tiles, [lg] for cards, and
-/// [pill] for capsules. Sheets and dialogs use [sheet].
 abstract final class UiRadius {
   static const double hair = 4;
   static const double xs = 8;
@@ -36,10 +32,6 @@ abstract final class UiRadius {
 }
 
 /// Shared motion tokens — one duration set for the whole app.
-///
-/// Press feedback is [instant]; in-place changes use [fast]; content entering
-/// or leaving a surface uses [normal]; large layout moves use [slow]. Nothing
-/// in the UI animates longer than [slow].
 abstract final class UiMotion {
   static const Duration instant = Duration(milliseconds: 110);
   static const Duration fast = Duration(milliseconds: 180);
@@ -62,10 +54,6 @@ abstract final class UiMotion {
 }
 
 /// The Natlu type scale.
-///
-/// Every style opts into Almarai except long-form body copy, which keeps Cairo
-/// for maximum Arabic legibility. Colors are always passed in from the active
-/// [ThemeColors] palette so light, sepia and dark stay in sync.
 abstract final class UiType {
   static TextStyle _display(
     Color color, {
@@ -85,9 +73,6 @@ abstract final class UiType {
         fontFeatures: fontFeatures,
       );
 
-  /// The display font with explicit metrics — for one-offs that sit outside
-  /// the scale (dark call stages, letter-spaced room codes, tabular timers).
-  /// Everything else should use a named style below.
   static TextStyle display(
     Color color, {
     required double size,
@@ -95,7 +80,8 @@ abstract final class UiType {
     double height = 1.25,
     double letterSpacing = 0,
     List<FontFeature>? fontFeatures,
-  }) => _display(
+  }) =>
+      _display(
         color,
         size: size,
         weight: weight,
@@ -104,7 +90,6 @@ abstract final class UiType {
         fontFeatures: fontFeatures,
       );
 
-  /// Largest screen title (e.g. Home header, Settings title).
   static TextStyle hero(Color color, {bool isAr = false}) => _display(
         color,
         size: 26,
@@ -113,7 +98,6 @@ abstract final class UiType {
         letterSpacing: isAr ? 0 : -0.5,
       );
 
-  /// Page / dialog title.
   static TextStyle title(Color color, {bool isAr = false, double size = 19}) =>
       _display(
         color,
@@ -123,7 +107,6 @@ abstract final class UiType {
         letterSpacing: isAr ? 0 : -0.25,
       );
 
-  /// Small all-caps style section label (Settings groups, sheet captions).
   static TextStyle section(Color color, {bool isAr = false}) => _display(
         color,
         size: 12,
@@ -132,7 +115,6 @@ abstract final class UiType {
         letterSpacing: isAr ? 0 : 0.5,
       );
 
-  /// Primary button / pill label.
   static TextStyle button(Color color, {double size = 14.5}) => _display(
         color,
         size: size,
@@ -141,7 +123,6 @@ abstract final class UiType {
         letterSpacing: -0.1,
       );
 
-  /// List row title (settings rows, participant names...).
   static TextStyle rowTitle(Color color, {bool isAr = false}) => _display(
         color,
         size: 15,
@@ -150,7 +131,6 @@ abstract final class UiType {
         letterSpacing: isAr ? 0 : -0.1,
       );
 
-  /// Long-form body copy — Cairo. 15px with a 1.55 line height for comfort.
   static TextStyle body(
     Color color, {
     double size = 15,
@@ -165,7 +145,6 @@ abstract final class UiType {
         height: height,
       );
 
-  /// Small caption / helper text — Cairo. Never below 13px.
   static TextStyle caption(
     Color color, {
     double size = 13,
@@ -180,7 +159,6 @@ abstract final class UiType {
         height: height,
       );
 
-  /// Tabular / code / counter text (meeting codes, timers, page numbers).
   static TextStyle number(
     Color color, {
     double size = 16,
@@ -195,7 +173,6 @@ abstract final class UiType {
         letterSpacing: letterSpacing,
       );
 
-  /// Small badge / chip text.
   static TextStyle chip(Color color, {double size = 12}) => _display(
         color,
         size: size,
@@ -205,10 +182,132 @@ abstract final class UiType {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// SHARED WIDGETS (used by home, sheets and dialogs)
+// ZOOM-FAMILIAR MEETING LOGOS (SCULPTED VECTOR MARKS)
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Rounded square icon badge with a soft tonal background.
+/// Sculpted Zoom-proportioned meeting glyph crafted specifically for Natlu.
+///
+/// Uses Zoom's instantly recognizable horizontal rounded body (~1.16:1 ratio)
+/// paired with a smoothly beveled detached right-side prism wedge. Stays crisp
+/// from 16px dock buttons up to 64px hero badges, in both LTR and RTL.
+class MeetingLogoIcon extends StatelessWidget {
+  final double size;
+  final Color color;
+  final Color? lensColor;
+
+  const MeetingLogoIcon({
+    super.key,
+    this.size = 20,
+    required this.color,
+    this.lensColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _MeetingLogoPainter(
+          color: color,
+          lensColor: lensColor ?? color,
+        ),
+      ),
+    );
+  }
+}
+
+class _MeetingLogoPainter extends CustomPainter {
+  final Color color;
+  final Color lensColor;
+
+  const _MeetingLogoPainter({
+    required this.color,
+    required this.lensColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+
+    // 1. Authentic Zoom camera body: iconic diagonal-soft corners
+    // (larger top-right & bottom-left radii, crisp top-left & bottom-right).
+    final RRect body = RRect.fromRectAndCorners(
+      Rect.fromLTWH(w * 0.06, h * 0.24, w * 0.60, h * 0.52),
+      topLeft: Radius.circular(h * 0.10),
+      topRight: Radius.circular(h * 0.22),
+      bottomLeft: Radius.circular(h * 0.22),
+      bottomRight: Radius.circular(h * 0.10),
+    );
+    final Paint bodyPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawRRect(body, bodyPaint);
+
+    // 2. Compact Zoom trapezoidal lens nestled closely to the right of body.
+    final Path lens = Path()
+      ..moveTo(w * 0.70, h * 0.425)
+      ..quadraticBezierTo(w * 0.70, h * 0.39, w * 0.735, h * 0.365)
+      ..lineTo(w * 0.885, h * 0.27)
+      ..quadraticBezierTo(w * 0.94, h * 0.235, w * 0.94, h * 0.305)
+      ..lineTo(w * 0.94, h * 0.695)
+      ..quadraticBezierTo(w * 0.94, h * 0.765, w * 0.885, h * 0.73)
+      ..lineTo(w * 0.735, h * 0.635)
+      ..quadraticBezierTo(w * 0.70, h * 0.61, w * 0.70, h * 0.575)
+      ..close();
+
+    final Paint lensPaint = Paint()
+      ..color = lensColor
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawPath(lens, lensPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MeetingLogoPainter old) =>
+      old.color != color || old.lensColor != lensColor;
+}
+
+/// Zoom's iconic rounded-squircle meeting badge, themed natively to Natlu's
+/// Light, Sepia, and Dark palettes.
+class MeetingLogoBadge extends StatelessWidget {
+  final double size;
+  final Color? color;
+  final Color? iconColor;
+
+  const MeetingLogoBadge({
+    super.key,
+    this.size = 40,
+    this.color,
+    this.iconColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppState.instance.colors;
+    final Color base = color ?? c.primary;
+    final Color fg = iconColor ?? c.onPrimary;
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: base,
+        borderRadius: BorderRadius.circular(size * 0.26),
+      ),
+      alignment: Alignment.center,
+      child: MeetingLogoIcon(
+        size: size * 0.58,
+        color: fg,
+        lensColor: fg,
+      ),
+    );
+  }
+}
+
+
 class UiIconBadge extends StatelessWidget {
   final IconData icon;
   final Color color;
@@ -282,8 +381,6 @@ class UiGroup extends StatelessWidget {
     final app = AppState.instance;
     final c = app.colors;
     final isDark = app.isDarkMode;
-    // WhatsApp 2026 style segmented container: first and last rows get the
-    // rounded corners from the clip, middle rows stay square.
     return Container(
       margin: margin,
       decoration: BoxDecoration(
@@ -369,14 +466,7 @@ class UiForwardArrow extends StatelessWidget {
 // ELEVATION & MOTION PRIMITIVES
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Elevation for cards and floating surfaces.
-///
-/// Deliberately light: modern surfaces read as "lifted" through a hairline
-/// border plus one short, low-alpha shadow rather than a large blur. Large
-/// blurs are the most expensive paint operation on low-end GPUs, so every
-/// shadow here stays under a 16px radius.
 abstract final class UiShadow {
-  /// Resting card elevation — a single short shadow.
   static List<BoxShadow> card(bool isDark) => [
         BoxShadow(
           color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.05),
@@ -385,7 +475,6 @@ abstract final class UiShadow {
         ),
       ];
 
-  /// Floating dock / pill elevation.
   static List<BoxShadow> floating(bool isDark) => [
         BoxShadow(
           color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.10),
@@ -394,7 +483,6 @@ abstract final class UiShadow {
         ),
       ];
 
-  /// Upward shadow for sheets and bottom surfaces.
   static List<BoxShadow> upward(bool isDark) => [
         BoxShadow(
           color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.14),
@@ -403,7 +491,6 @@ abstract final class UiShadow {
         ),
       ];
 
-  /// Colored glow for primary surfaces.
   static List<BoxShadow> glow(Color color, {double alpha = 0.22}) => [
         BoxShadow(
           color: color.withValues(alpha: alpha),
@@ -413,8 +500,6 @@ abstract final class UiShadow {
       ];
 }
 
-/// Tactile press wrapper: subtle scale while the finger is held down.
-/// Forgiving hit area and no gesture-arena delay.
 class UiPressable extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -466,12 +551,6 @@ class _UiPressableState extends State<UiPressable> {
   }
 }
 
-/// Text that shrinks its font size until the whole label fits inside
-/// [maxLines] (and optionally [maxHeight]).
-///
-/// Used for labels that must never be clipped — e.g. the long Telegram tile
-/// caption, which may wrap onto two or three lines on narrow phones. The
-/// resolved size is cached per width so rebuilds stay free.
 class UiAutoText extends StatefulWidget {
   final String text;
   final TextStyle style;
@@ -511,8 +590,6 @@ class _UiAutoTextState extends State<UiAutoText> {
     double width,
     TextScaler scaler,
   ) {
-    // 1.0 == no scaling in every TextScaler implementation; cache on the
-    // effective scale factor so system font-size changes re-measure.
     final double scaleKey = scaler.scale(1000) / 1000;
     if (_cachedSize != null &&
         _cachedWidth == width &&
@@ -549,8 +626,6 @@ class _UiAutoTextState extends State<UiAutoText> {
 
   @override
   Widget build(BuildContext context) {
-    // Respect the user's system font scale: measure with the same scaler the
-    // Text widget will render with, so the auto-fit result stays exact.
     final TextScaler scaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -571,9 +646,8 @@ class _UiAutoTextState extends State<UiAutoText> {
   }
 }
 
-/// A soft, breathing ring drawn behind [child] — the gentle "live" cue used by
-/// meeting tiles and the home meeting card. One controller per ring, GPU-only
-/// transforms, and it fully stops when [enabled] is false.
+/// Soft breathing ring drawn behind [child]. Respects system Reduce Motion and
+/// stops its ticker completely when [enabled] is false.
 class UiPulseRing extends StatefulWidget {
   final Widget child;
   final Color color;
@@ -603,6 +677,7 @@ class UiPulseRing extends StatefulWidget {
 class _UiPulseRingState extends State<UiPulseRing>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -612,16 +687,27 @@ class _UiPulseRingState extends State<UiPulseRing>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool next = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (next != _reduceMotion) {
+      _reduceMotion = next;
+      _sync();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant UiPulseRing oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled != widget.enabled ||
         oldWidget.duration != widget.duration) {
+      _controller.duration = widget.duration;
       _sync();
     }
   }
 
   void _sync() {
-    if (widget.enabled) {
+    if (widget.enabled && !_reduceMotion) {
       if (!_controller.isAnimating) _controller.repeat();
     } else {
       _controller.stop();
@@ -638,6 +724,26 @@ class _UiPulseRingState extends State<UiPulseRing>
   @override
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
+    if (_reduceMotion) {
+      return Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: widget.size + 8,
+            height: widget.size + 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: widget.color.withValues(alpha: 0.35),
+                width: widget.strokeWidth,
+              ),
+            ),
+          ),
+          widget.child,
+        ],
+      );
+    }
     return RepaintBoundary(
       child: Stack(
         alignment: Alignment.center,
@@ -673,4 +779,3 @@ class _UiPulseRingState extends State<UiPulseRing>
     );
   }
 }
-

@@ -4,11 +4,9 @@ import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
-/// Modal dialog for downloading Quran recitation for offline listening.
 class AudioDownloadDialog extends StatefulWidget {
   const AudioDownloadDialog({super.key});
 
-  /// Displays the download dialog modally.
   static Future<void> show(BuildContext context) {
     QuranDownloadService.instance.setMinimized(false);
     return showDialog<void>(
@@ -82,12 +80,11 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final c = app.colors;
-    final isAr = app.isArabic;
-    final isDark = app.isDarkMode;
 
     return ListenableBuilder(
       listenable: Listenable.merge([
+        app.themeNotifier,
+        app.languageNotifier,
         QuranDownloadService.instance.isDownloading,
         QuranDownloadService.instance.progress,
         QuranDownloadService.instance.isPaused,
@@ -98,6 +95,9 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
         QuranDownloadService.instance.totalAyahs,
       ]),
       builder: (context, _) {
+        final c = app.colors;
+        final isAr = app.isArabic;
+        final isDark = app.isDarkMode;
         final isDownloading = QuranDownloadService.instance.isDownloading.value;
 
         return Directionality(
@@ -135,7 +135,6 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
     );
   }
 
-  // ── Selection View ──
   Widget _buildSelection(
     BuildContext context,
     ThemeColors c,
@@ -242,7 +241,9 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
                 final s = idx + 1;
                 final isSel = _selected.contains(s);
                 final isDown = _downloaded.contains(s);
-                final name = QuranMetadata.getSurahNameArabic(s);
+                final name = isAr
+                    ? QuranMetadata.getSurahNameArabic(s)
+                    : QuranMetadata.getSurahNameEnglish(s);
                 final sizeMb = ((QuranMetadata.getAyahCount(s) * 95) / 1024)
                     .toStringAsFixed(1);
 
@@ -329,7 +330,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
                               overflow: TextOverflow.ellipsis,
                               style: UiType.rowTitle(
                                 isSel ? c.text : c.textSecondary,
-                                isAr: true,
+                                isAr: isAr,
                               ).copyWith(fontSize: 14),
                             ),
                           ),
@@ -438,8 +439,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
                 style: FilledButton.styleFrom(
                   backgroundColor: c.primary,
                   foregroundColor: c.onPrimary,
-                  disabledBackgroundColor:
-                      c.primary.withValues(alpha: 0.35),
+                  disabledBackgroundColor: c.primary.withValues(alpha: 0.35),
                   disabledForegroundColor: c.onPrimary.withValues(alpha: 0.8),
                   elevation: 0,
                   minimumSize: const Size(0, 48),
@@ -473,7 +473,6 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
     );
   }
 
-  // ── Downloading View ──
   Widget _buildDownloading(ThemeColors c, bool isAr, bool isDark) {
     final srv = QuranDownloadService.instance;
     final progress = srv.progress.value.clamp(0.0, 1.0);
@@ -544,8 +543,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
           child: LinearProgressIndicator(
             minHeight: 5,
             value: progress,
-            backgroundColor:
-                c.border.withValues(alpha: isDark ? 0.35 : 0.6),
+            backgroundColor: c.border.withValues(alpha: isDark ? 0.35 : 0.6),
             valueColor: AlwaysStoppedAnimation<Color>(accent),
           ),
         ),

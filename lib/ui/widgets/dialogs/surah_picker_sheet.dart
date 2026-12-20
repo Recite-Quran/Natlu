@@ -1,13 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
+import '../../../core/onboarding_coach.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
+import '../first_run_hints.dart';
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 1. SURAH LIST TILE (lightweight, 120 FPS)
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Metadata for displaying a Surah row in UI pickers.
 class SurahUiEntry {
   final int number;
   final String surahName;
@@ -20,9 +17,6 @@ class SurahUiEntry {
   });
 }
 
-/// Lightweight single interactive row tile for a Surah.
-/// Fixed 67px extent (row + hairline divider) so the list lays out with
-/// [ListView.itemExtent] and never measures children.
 class SurahListTile extends StatelessWidget {
   final int surahNumber;
   final SurahUiEntry surahMeta;
@@ -32,6 +26,7 @@ class SurahListTile extends StatelessWidget {
   final bool isArabic;
   final ThemeColors colors;
   final String arabicDigits;
+  final double height;
 
   const SurahListTile({
     super.key,
@@ -43,6 +38,7 @@ class SurahListTile extends StatelessWidget {
     required this.isArabic,
     required this.colors,
     required this.arabicDigits,
+    this.height = 67.0,
   });
 
   @override
@@ -57,7 +53,7 @@ class SurahListTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          height: 67.0,
+          height: height,
           child: Column(
             children: [
               Expanded(
@@ -137,12 +133,6 @@ class SurahListTile extends StatelessWidget {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 2. SURAH BROWSER
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Searchable 114-surah list. Reusable both as a full tab (Library) and as a
-/// modal bottom sheet (picker while reading).
 class SurahBrowser extends StatefulWidget {
   final int current;
   final void Function(int surah) onPick;
@@ -164,7 +154,7 @@ class SurahBrowser extends StatefulWidget {
 }
 
 class _SurahBrowserState extends State<SurahBrowser> {
-  static const double _itemExtent = 67.0;
+  static const double _baseItemExtent = 67.0;
 
   static final List<SurahUiEntry> _allSurahs = List.generate(
     114,
@@ -195,7 +185,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
     super.initState();
     final int targetIdx = widget.initialScrollIndex.clamp(0, 113);
     final double initialOffset =
-        (targetIdx > 0 ? (targetIdx - 1) * _itemExtent : 0.0);
+        (targetIdx > 0 ? (targetIdx - 1) * _baseItemExtent : 0.0);
     _scrollCtrl = ScrollController(initialScrollOffset: initialOffset);
   }
 
@@ -205,6 +195,13 @@ class _SurahBrowserState extends State<SurahBrowser> {
     _queryNotifier.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onQueryChanged(String value) {
+    _queryNotifier.value = value;
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 0) {
+      _scrollCtrl.jumpTo(0.0);
+    }
   }
 
   void _ensureSearchCache() {
@@ -267,8 +264,6 @@ class _SurahBrowserState extends State<SurahBrowser> {
 
   @override
   Widget build(BuildContext context) {
-    // Repaint the moment the theme or language changes: this sheet is handed
-    // to AppBottomSheet as a fixed `child`, so it owns its own listener.
     return ListenableBuilder(
       listenable: Listenable.merge([
         AppState.instance.themeNotifier,
@@ -284,6 +279,9 @@ class _SurahBrowserState extends State<SurahBrowser> {
     final c = app.colors;
     final isAr = app.isArabic;
     final isDark = app.isDarkMode;
+    final double textScale =
+        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+    final double rowExtent = _baseItemExtent + (textScale - 1.0) * 26.0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -332,7 +330,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
                       Expanded(
                         child: TextField(
                           controller: _searchCtrl,
-                          onChanged: (v) => _queryNotifier.value = v,
+                          onChanged: _onQueryChanged,
                           style: UiType.body(
                             c.text,
                             size: 13.5,
@@ -361,7 +359,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
                                 color: c.textSecondary,
                                 onPressed: () {
                                   _searchCtrl.clear();
-                                  _queryNotifier.value = '';
+                                  _onQueryChanged('');
                                 },
                               )
                             : const SizedBox.shrink(),
@@ -372,7 +370,11 @@ class _SurahBrowserState extends State<SurahBrowser> {
               ),
               const SizedBox(width: 8),
               AppScaleButton(
-                onTap: widget.onVoiceSearchToggle,
+                onTap: () {
+                  OnboardingCoach.instance
+                      .markSeen(CoachTipId.surahVoiceSearch);
+                  widget.onVoiceSearchToggle();
+                },
                 child: Container(
                   height: 46,
                   padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -400,6 +402,13 @@ class _SurahBrowserState extends State<SurahBrowser> {
               ),
             ],
           ),
+        ),
+        const ContextualInlineTip(
+          tipId: CoachTipId.surahVoiceSearch,
+          icon: Icons.mic_rounded,
+          textAr: 'ابحث بصوتك بأي آية للانتقال إلى سورتها فوراً.',
+          textEn: 'Tap the mic to say any verse and jump straight to its surah.',
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
         ),
         Flexible(
           child: ValueListenableBuilder<String>(
@@ -442,14 +451,12 @@ class _SurahBrowserState extends State<SurahBrowser> {
                   ),
                 );
               }
-              // Single-extent builder list: no separators, no per-child layout,
-              // no keep-alives. The divider lives inside each fixed-extent row.
               return ListView.builder(
                 controller: _scrollCtrl,
                 physics: const BouncingScrollPhysics(),
                 padding: const EdgeInsets.only(bottom: 12, top: 2),
                 itemCount: items.length,
-                itemExtent: _itemExtent,
+                itemExtent: rowExtent,
                 addAutomaticKeepAlives: false,
                 addRepaintBoundaries: true,
                 itemBuilder: (context, i) {
@@ -466,6 +473,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
                     isArabic: isAr,
                     colors: c,
                     arabicDigits: _arabicDigits[idx],
+                    height: rowExtent,
                     onTap: () => widget.onPick(sNum),
                   );
                 },
@@ -478,12 +486,6 @@ class _SurahBrowserState extends State<SurahBrowser> {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// 3. SURAH PICKER MODAL BOTTOM SHEET
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Modal picker wrapping [SurahBrowser] while reading.
-/// No header: the drag handle closes it, the list starts right away.
 class SurahPickerSheet extends StatelessWidget {
   final int current;
   final void Function(int surah, {int? ayah}) onPick;

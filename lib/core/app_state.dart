@@ -437,9 +437,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final prefs = await _getPrefs();
     await prefs.setBool('mushafMode', isMushafMode);
-    if (isMushafMode && !hasClickedMushafAudioAyah) {
-      showMushafAudioBanner();
-    }
+
   }
 
   void setMushafMode(bool value) async {
@@ -449,9 +447,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       final prefs = await _getPrefs();
       await prefs.setBool('mushafMode', isMushafMode);
-      if (isMushafMode && !hasClickedMushafAudioAyah) {
-        showMushafAudioBanner();
-      }
+
     }
   }
 
@@ -737,18 +733,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Dispatches the modern Tajweed mode enabled banner.
-  void showTajweedBanner() {
-    showBanner(
-      const AppBannerInfo(
-        id: 'tajweed',
-        messageAr: 'تم تفعيل التجويد • اضغط على الكلمات الصفراء لمعرفة الخطأ',
-        messageEn: 'Tajweed Enabled • Tap yellow words for error details',
-        icon: Icons.record_voice_over_rounded,
-        isWarning: false,
-      ),
-    );
-  }
+  /// Retired repeating Tajweed toggle banner (replaced by OnboardingCoach).
+  void showTajweedBanner() {}
 
   /// Dismisses the Tajweed banner.
   void dismissTajweedBanner() {
@@ -783,21 +769,8 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// Dispatches the modern Memorization (Blur) banner.
-  void showBlurBanner(bool isEnabled) {
-    if (isEnabled) {
-      showBanner(
-        const AppBannerInfo(
-          id: 'blur_mode',
-          messageAr: 'تم تفعيل وضع الحفظ • إخفاء الكلمات لاختبار التسميع',
-          messageEn:
-              'Memorization Mode Enabled • Words hidden for recitation test',
-          icon: Icons.visibility_off_rounded,
-          isWarning: false,
-        ),
-      );
-    }
-  }
+  /// Retired repeating Blur toggle banner (replaced by OnboardingCoach).
+  void showBlurBanner(bool isEnabled) {}
 
   /// Dispatches the modern Maglis peer joined banner.
   void showMaglisPeerJoinedBanner() {
@@ -825,20 +798,8 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// Dispatches the Mushaf Ayah audio hint banner (shows until user clicks ayah audio 10 times).
-  void showMushafAudioBanner() {
-    if (hasClickedMushafAudioAyah) return;
-    showBanner(
-      const AppBannerInfo(
-        id: 'mushaf_audio_hint',
-        messageAr: 'المس رقم الآية للاستماع إلى التلاوة',
-        messageEn: 'Tap Ayah number to listen to recitation',
-        icon: Icons.headphones_rounded,
-        isWarning: false,
-        customDuration: Duration(milliseconds: 4000),
-      ),
-    );
-  }
+  /// Retired 10x repeating Mushaf audio banner (replaced by OnboardingCoach).
+  void showMushafAudioBanner() {}
 
   /// Dismisses the Mushaf Ayah audio hint banner.
   void dismissMushafAudioBanner() {
