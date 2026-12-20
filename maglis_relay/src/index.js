@@ -11,6 +11,7 @@ export class MaglisRelay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.ctx = ctx;
+    this.rateLimits = new WeakMap();
   }
 
   async fetch(request) {
@@ -19,11 +20,7 @@ export class MaglisRelay extends DurableObject {
 
     // Accept server socket using Hibernation API
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({
-      subs: {},
-      msgCount: 0,
-      lastReset: Date.now(),
-    });
+    server.serializeAttachment({ subs: {} });
 
     return new Response(null, {
       status: 101,
@@ -31,28 +28,30 @@ export class MaglisRelay extends DurableObject {
     });
   }
 
+  _allowMessage(ws) {
+    const now = Date.now();
+    let rl = this.rateLimits.get(ws);
+    if (!rl || now - rl.lastReset > 1000) {
+      rl = { count: 1, lastReset: now };
+      this.rateLimits.set(ws, rl);
+      return true;
+    }
+    rl.count++;
+    return rl.count <= 60;
+  }
+
   async webSocketMessage(ws, message) {
     try {
       // 1. Guard payload size against memory/DoS attacks (max 64 KB)
-      if (typeof message === "string" && message.length > 65536) {
-        try { ws.close(1009, "Payload too large"); } catch (_) {}
+      if (typeof message !== "string" || message.length > 65536) {
+        if (typeof message === "string") {
+          try { ws.close(1009, "Payload too large"); } catch (_) {}
+        }
         return;
       }
 
       // 2. Sliding rate limiting (max 60 messages/sec per connection)
-      const now = Date.now();
-      const attachment = ws.deserializeAttachment() || {
-        subs: {},
-        msgCount: 0,
-        lastReset: now,
-      };
-
-      if (now - attachment.lastReset > 1000) {
-        attachment.msgCount = 0;
-        attachment.lastReset = now;
-      }
-      attachment.msgCount++;
-      if (attachment.msgCount > 60) {
+      if (!this._allowMessage(ws)) {
         return; // Drop excess packets silently
       }
 
@@ -60,23 +59,32 @@ export class MaglisRelay extends DurableObject {
       if (!Array.isArray(data) || data.length < 2) return;
 
       const type = data[0];
+      const attachment = ws.deserializeAttachment() || { subs: {} };
 
       if (type === "REQ") {
         const subId = String(data[1]).substring(0, 48);
         const filter = data[2] || {};
-        const tags = filter["#t"] || [];
+        const tags = filter["#t"];
 
-        // Cap active subscriptions per socket to 10
-        if (Object.keys(attachment.subs).length < 10) {
+        // Heartbeat probes (`{ limit: 0 }`) don't need to be persisted in subs.
+        // Cap active subscriptions per socket to 10 while allowing updates to an existing subId.
+        if (
+          tags !== undefined &&
+          (subId in attachment.subs || Object.keys(attachment.subs).length < 10)
+        ) {
           attachment.subs[subId] = Array.isArray(tags)
             ? tags.map((t) => String(t).substring(0, 64))
             : [String(tags).substring(0, 64)];
           ws.serializeAttachment(attachment);
         }
+        // NIP-01 EOSE confirms relay liveness to client heartbeats
+        try { ws.send(JSON.stringify(["EOSE", subId])); } catch (_) {}
       } else if (type === "CLOSE") {
-        const subId = String(data[1]);
-        delete attachment.subs[subId];
-        ws.serializeAttachment(attachment);
+        const subId = String(data[1]).substring(0, 48);
+        if (subId in attachment.subs) {
+          delete attachment.subs[subId];
+          ws.serializeAttachment(attachment);
+        }
       } else if (type === "EVENT") {
         const event = data[1];
         if (!event || !Array.isArray(event.tags)) return;
@@ -91,7 +99,7 @@ export class MaglisRelay extends DurableObject {
 
         // Broadcast ONLY within this room's isolated peer pool (2-4 peers)
         for (const peer of this.ctx.getWebSockets()) {
-          const isOpen = peer.readyState === 1 || 
+          const isOpen = peer.readyState === 1 ||
             (typeof WebSocket !== "undefined" && peer.readyState === WebSocket.OPEN);
           if (peer === ws || !isOpen) {
             continue;
@@ -115,10 +123,12 @@ export class MaglisRelay extends DurableObject {
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
+    this.rateLimits.delete(ws);
     try { ws.close(); } catch (_) {}
   }
 
   async webSocketError(ws, error) {
+    this.rateLimits.delete(ws);
     try { ws.close(1011, "WebSocket error"); } catch (_) {}
   }
 }

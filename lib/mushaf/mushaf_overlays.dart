@@ -55,7 +55,10 @@ class MushafOverlays {
   }
 
   static TextPainter _getTooltipTextPainter(bool isArabic, Color inkColor) {
-    if (_cachedPainterInk != inkColor) {
+    if (_cachedPainterInk == inkColor) {
+      final cached = isArabic ? _cachedPainterAr : _cachedPainterEn;
+      if (cached != null) return cached;
+    } else {
       _cachedPainterAr = null;
       _cachedPainterEn = null;
       _cachedPainterInk = inkColor;
@@ -67,26 +70,22 @@ class MushafOverlays {
       fontFamily: 'sans-serif',
     );
     if (isArabic) {
-      if (_cachedPainterAr == null) {
-        _cachedPainterAr = TextPainter(
-          text: TextSpan(text: 'اضغط هنا', style: style),
-          textAlign: TextAlign.center,
-          textDirection: TextDirection.rtl,
-        )..layout();
-        final w = (_cachedPainterAr!.width + 8).roundToDouble();
-        _cachedPainterAr!.layout(minWidth: w, maxWidth: w);
-      }
+      _cachedPainterAr = TextPainter(
+        text: TextSpan(text: 'اضغط هنا', style: style),
+        textAlign: TextAlign.center,
+        textDirection: TextDirection.rtl,
+      )..layout();
+      final w = (_cachedPainterAr!.width + 8).roundToDouble();
+      _cachedPainterAr!.layout(minWidth: w, maxWidth: w);
       return _cachedPainterAr!;
     } else {
-      if (_cachedPainterEn == null) {
-        _cachedPainterEn = TextPainter(
-          text: TextSpan(text: 'Tap here', style: style),
-          textAlign: TextAlign.center,
-          textDirection: TextDirection.ltr,
-        )..layout();
-        final w = (_cachedPainterEn!.width + 8).roundToDouble();
-        _cachedPainterEn!.layout(minWidth: w, maxWidth: w);
-      }
+      _cachedPainterEn = TextPainter(
+        text: TextSpan(text: 'Tap here', style: style),
+        textAlign: TextAlign.center,
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final w = (_cachedPainterEn!.width + 8).roundToDouble();
+      _cachedPainterEn!.layout(minWidth: w, maxWidth: w);
       return _cachedPainterEn!;
     }
   }
@@ -396,9 +395,7 @@ class MushafOverlays {
     QvpLayout? layout, {
     required AppState app,
     required Color surfaceColor,
-    required Color goldColor,
     Color? neutralRingColor,
-    Color? ayahHighlightColor,
     HighlightingController? controller,
     bool paintNeutral = true,
     bool paintActive = true,

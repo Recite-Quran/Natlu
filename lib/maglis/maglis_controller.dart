@@ -31,6 +31,7 @@ class MaglisController extends ChangeNotifier {
     Map<int, List<ReciterError>>? errors,
     Map<String, int>? cumulative,
     bool isReciting = true,
+    bool updateCoordinate = true,
   }) {
     final cb = onRemoteRecitationProgress;
     if (cb == null) return;
@@ -55,13 +56,15 @@ class MaglisController extends ChangeNotifier {
         ],
         cumulative: cumulative,
         isActive: isReciting,
-        updateCoordinate: true,
+        updateCoordinate: updateCoordinate,
       ),
     );
   }
 
   MaglisActiveSession? _session;
+  MaglisActiveSession? _pendingSession;
   String _fallbackPeerId = MaglisCrypto.randomHex32().substring(0, 10);
+  bool _isStarting = false;
   bool _isLeaving = false;
 
   bool get isLeaving => _isLeaving;
@@ -78,14 +81,15 @@ class MaglisController extends ChangeNotifier {
       QuranCoordinate.packWordKey(surah, ayah, word0);
 
   /// Clears broadcast dedup state when floor ownership resets.
-  void resetBroadcastCursor() {
+  void resetBroadcastCursor({bool notify = true}) {
     final s = _session;
     if (s == null) return;
     s.lastBroadcastPage = null;
     s.lastBroadcastSurah = null;
     s.lastBroadcastAyah = null;
     s.lastBroadcastWord = null;
-    notifyListeners();
+    s.sentErrorWordKeys.clear();
+    if (notify) notifyListeners();
   }
 
   void _onPeerJoined(String peerId) {
@@ -174,6 +178,9 @@ class MaglisController extends ChangeNotifier {
     int surah = 1,
     int ayah = 1,
   }) async {
+    if (_isStarting || _isLeaving) return false;
+    _isStarting = true;
+    MaglisActiveSession? pendingSession;
     try {
       final granted = await MaglisPlatform.requestPermissions();
       if (!granted) return false;
@@ -204,9 +211,13 @@ class MaglisController extends ChangeNotifier {
         remoteSurah: surah,
         remoteAyah: ayah,
       );
-      _session = session;
+      pendingSession = session;
+      _pendingSession = session;
 
-      session.pktSub = net.onPacket.listen(_handleIncomingPacket);
+      session.pktSub = net.onPacket.listen((pkt) {
+        if (_session != session) return;
+        _handleIncomingPacket(pkt);
+      });
       session.stateSub = net.onPeerStates.listen((map) {
         if (_session != session) return;
         session.peers = map;
@@ -227,25 +238,39 @@ class MaglisController extends ChangeNotifier {
       // Connect and establish room presence across relays (throws if offline or unreachable)
       await net.start();
 
-      // Only enter session UI once room connection is verified!
+      // Publish session atomically only after relay quorum is confirmed connected!
+      _pendingSession = null;
+      _session = session;
+      session.peers = net.peerStates;
       AppState.instance.enterMaglisSession(page);
 
       _notifySessionChanged();
       notifyListeners();
       return true;
     } catch (e, st) {
-      debugPrint('Maglis startSession failed: $e\n$st');
-      await leaveSession(resetHardwareAudio: true, restoreMode: false);
+      if (kDebugMode) debugPrint('Maglis startSession failed: $e\n$st');
+      _pendingSession = null;
+      if (pendingSession != null) {
+        try {
+          await pendingSession.dispose();
+        } catch (_) {}
+      }
+      try {
+        await MaglisPlatform.resetAudio();
+      } catch (_) {}
       return false;
+    } finally {
+      _pendingSession = null;
+      _isStarting = false;
     }
   }
 
   MaglisPacket _buildSnapshot() {
-    final s = _session;
+    final s = _session ?? _pendingSession;
     return MaglisPacket(
       type: MaglisPacketType.snapshot,
       seq: s != null ? ++s.seq : 1,
-      senderId: localPeerId,
+      senderId: s?.localPeerId ?? localPeerId,
       page: s?.remotePage ?? 1,
       surah: s?.remoteSurah ?? 1,
       ayah: s?.remoteAyah ?? 1,
@@ -486,7 +511,7 @@ class MaglisController extends ChangeNotifier {
         if (pkt.senderId != s.localPeerId) {
           onRemoteFloorClaimed?.call(pkt.surah, pkt.ayah);
         }
-        resetBroadcastCursor();
+        resetBroadcastCursor(notify: false);
 
         _notifySessionChanged();
         notifyListeners();
@@ -646,7 +671,8 @@ class MaglisController extends ChangeNotifier {
     s.lastPreemptionRemindTs = now;
     s.activeReciterId = s.localPeerId;
     s.net.updateActiveFloor(s.localPeerId);
-    unawaited(setMicMuted(false));
+    await s.net.setMicMuted(false);
+    if (_session != s) return;
     s.remotePage = page;
     s.remoteSurah = surah;
     s.remoteAyah = ayah;
@@ -657,11 +683,7 @@ class MaglisController extends ChangeNotifier {
 
     // Clear broadcast state from [surah, ayah] onwards so stale highlights
     // from a previous reciter are never re-broadcast by recitationSyncTimer.
-    resetBroadcastCursor();
-    s.lastBroadcastPage = null;
-    s.lastBroadcastSurah = null;
-    s.lastBroadcastAyah = null;
-    s.lastBroadcastWord = null;
+    resetBroadcastCursor(notify: false);
 
     final claimSeq = ++s.seq;
     s.net.sendPacket(
@@ -677,14 +699,14 @@ class MaglisController extends ChangeNotifier {
         ts: now,
       ),
     );
-    s.net.sendSignalFast('floor_claim', data: {
+    unawaited(s.net.sendSignalFast('floor_claim', data: {
       'page': page,
       'surah': surah,
       'ayah': ayah,
       'activeWord': activeWord,
       'seq': claimSeq,
       'ts': now,
-    });
+    }));
 
     // Hedged 250ms & 650ms floorClaim re-transmits over DataChannel defeat mobile packet loss
     // and ensure a preempted reciter ALWAYS stops recording immediately.
@@ -801,13 +823,13 @@ class MaglisController extends ChangeNotifier {
           ts: now,
         ),
       );
-      s.net.sendSignalFast('floor_release', data: {
+      unawaited(s.net.sendSignalFast('floor_release', data: {
         'page': page,
         'surah': surah,
         'ayah': ayah,
         'seq': releaseSeq,
         'ts': now,
-      });
+      }));
       _notifySessionChanged();
       notifyListeners();
     }
@@ -833,11 +855,22 @@ class MaglisController extends ChangeNotifier {
     final sortedYellow = List<int>.from(yellowWords)..sort();
     final sortedRed = List<int>.from(redWords)..sort();
 
-    // Serialize active errors strictly once per word
+    // Deduplicate Tajweed errors so each word's error payload is sent strictly once
+    Map<int, List<ReciterError>>? unsentErrors;
+    if (errors != null && errors.isNotEmpty) {
+      for (final entry in errors.entries) {
+        if (entry.value.isEmpty) continue;
+        final wordKey = QuranCoordinate.packWordKey(surah, ayah, entry.key);
+        if (!s.sentErrorWordKeys.contains(wordKey)) {
+          (unsentErrors ??= {})[entry.key] = entry.value;
+        }
+      }
+    }
+
     final serializedErrors = MaglisPacket.serializeErrors(
       surah,
       ayah,
-      errors,
+      unsentErrors,
     );
 
     s.remotePage = page;
@@ -875,6 +908,12 @@ class MaglisController extends ChangeNotifier {
     s.remoteYellowWords = sortedYellow;
     s.remoteRedWords = sortedRed;
 
+    if (unsentErrors != null) {
+      for (final w0 in unsentErrors.keys) {
+        s.sentErrorWordKeys.add(QuranCoordinate.packWordKey(surah, ayah, w0));
+      }
+    }
+
     s.net.sendPacket(
       MaglisPacket(
         type: MaglisPacketType.recitationUpdate,
@@ -891,7 +930,6 @@ class MaglisController extends ChangeNotifier {
         errors: serializedErrors,
         ts: DateTime.now().millisecondsSinceEpoch,
       ),
-      throttle: true,
     );
   }
 
@@ -919,6 +957,7 @@ class MaglisController extends ChangeNotifier {
       surah: 1,
       ayah: 1,
       isReciting: false,
+      updateCoordinate: false,
     );
 
     try {

@@ -12,7 +12,6 @@ import 'dialog_base.dart';
 class VoiceSearchDialog extends StatefulWidget {
   final VoidCallback onStop;
   final ValueListenable<bool>? isLoading;
-  final ValueListenable<String>? asrTextNotifier;
   final ValueListenable<VoiceSearchResult?>? searchResultNotifier;
   final void Function(int surah, int ayah)? onSelectCandidate;
   final ValueChanged<bool>? onHoldChanged;
@@ -21,29 +20,30 @@ class VoiceSearchDialog extends StatefulWidget {
     super.key,
     required this.onStop,
     this.isLoading,
-    this.asrTextNotifier,
     this.searchResultNotifier,
     this.onSelectCandidate,
     this.onHoldChanged,
   });
 
-  static void show(
+  static const String routeName = 'voice_search_dialog';
+
+  static Future<void> show(
     BuildContext context, {
     required VoidCallback onStop,
     ValueListenable<bool>? isLoading,
-    ValueListenable<String>? asrTextNotifier,
     ValueListenable<VoiceSearchResult?>? searchResultNotifier,
     void Function(int surah, int ayah)? onSelectCandidate,
     ValueChanged<bool>? onHoldChanged,
   }) {
-    showDialog(
+    return showDialog<void>(
       context: context,
+      useRootNavigator: true,
+      routeSettings: const RouteSettings(name: routeName),
       barrierDismissible: false,
       barrierColor: DialogTokens.barrierColor,
       builder: (_) => VoiceSearchDialog(
         onStop: onStop,
         isLoading: isLoading,
-        asrTextNotifier: asrTextNotifier,
         searchResultNotifier: searchResultNotifier,
         onSelectCandidate: onSelectCandidate,
         onHoldChanged: onHoldChanged,
@@ -59,6 +59,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     with TickerProviderStateMixin {
   late final AnimationController _pulseCtrl;
   late final AnimationController _countdownCtrl;
+  late final ValueNotifier<int> _countdownSeconds;
 
   VoiceSearchResult? _currentResult;
   bool _hasSelected = false;
@@ -86,11 +87,14 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     _activeGraceSeconds = _calculateGraceSeconds(
       widget.searchResultNotifier?.value?.candidates.length ?? 2,
     );
+    _countdownSeconds = ValueNotifier<int>(_activeGraceSeconds);
 
     _countdownCtrl = AnimationController(
       vsync: this,
       duration: Duration(seconds: _activeGraceSeconds),
-    )..addStatusListener((status) {
+    )
+      ..addListener(_syncCountdownSeconds)
+      ..addStatusListener((status) {
         if (status == AnimationStatus.completed) {
           _autoNavigateToTopMatch();
         }
@@ -133,12 +137,23 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     _syncPulse();
   }
 
+  void _syncCountdownSeconds() {
+    final int secRemaining =
+        ((1.0 - _countdownCtrl.value) * _activeGraceSeconds)
+            .ceil()
+            .clamp(1, _activeGraceSeconds);
+    if (_countdownSeconds.value != secRemaining) {
+      _countdownSeconds.value = secRemaining;
+    }
+  }
+
   @override
   void dispose() {
     widget.isLoading?.removeListener(_syncPulse);
     widget.searchResultNotifier?.removeListener(_onSearchResultChanged);
     _pulseCtrl.dispose();
     _countdownCtrl.dispose();
+    _countdownSeconds.dispose();
     super.dispose();
   }
 
@@ -195,11 +210,13 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
       if (targetSeconds > _activeGraceSeconds) {
         _activeGraceSeconds = targetSeconds;
         _countdownCtrl.duration = Duration(seconds: targetSeconds);
+        _syncCountdownSeconds();
       }
       return;
     }
 
     _activeGraceSeconds = targetSeconds;
+    _countdownSeconds.value = targetSeconds;
     _countdownCtrl.duration = Duration(seconds: targetSeconds);
     _countdownCtrl.forward(from: 0.0);
   }
@@ -257,7 +274,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     final size = MediaQuery.sizeOf(context);
 
     return ListenableBuilder(
-      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      listenable: app.themeAndLanguageListenable,
       builder: (context, _) {
         final c = app.colors;
         final isAr = app.isArabic;
@@ -299,7 +316,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                       child: widget.isLoading != null
                           ? ValueListenableBuilder<bool>(
                               valueListenable: widget.isLoading!,
-                              builder: (_, loading, __) => loading
+                              builder: (_, loading, _) => loading
                                   ? _buildLoadingState(c, isAr)
                                   : _buildContent(c, isAr),
                             )
@@ -405,7 +422,49 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
             child: Center(
               child: AnimatedBuilder(
                 animation: _pulseCtrl,
-                builder: (_, __) {
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      width: 88,
+                      height: 88,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.primary.withValues(alpha: 0.09),
+                      ),
+                    ),
+                    Container(
+                      width: 70,
+                      height: 70,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            c.primary,
+                            Color.lerp(c.primary, c.secondary, 0.65)!,
+                          ],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: c.primary.withValues(
+                              alpha: isDark ? 0.34 : 0.24,
+                            ),
+                            blurRadius: 16,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.mic_rounded,
+                        color: c.onPrimary,
+                        size: 32,
+                      ),
+                    ),
+                  ],
+                ),
+                builder: (_, staticCenter) {
                   final val = _pulseCtrl.value;
                   return Stack(
                     alignment: Alignment.center,
@@ -423,43 +482,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                           ),
                         ),
                       ),
-                      Container(
-                        width: 88,
-                        height: 88,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: c.primary.withValues(alpha: 0.09),
-                        ),
-                      ),
-                      Container(
-                        width: 70,
-                        height: 70,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              c.primary,
-                              Color.lerp(c.primary, c.secondary, 0.65)!,
-                            ],
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: c.primary.withValues(
-                                alpha: isDark ? 0.34 : 0.24,
-                              ),
-                              blurRadius: 16,
-                              offset: const Offset(0, 8),
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.mic_rounded,
-                          color: c.onPrimary,
-                          size: 32,
-                        ),
-                      ),
+                      staticCenter!,
                     ],
                   );
                 },
@@ -552,19 +575,14 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
       child: SizedBox(
         width: width,
         height: maxHeight,
-        child: AnimatedBuilder(
-          animation: _pulseCtrl,
-          builder: (_, __) {
-            return CustomPaint(
-              painter: _VoiceWaveBarsPainter(
-                count: count,
-                baseHeight: baseHeight,
-                maxHeight: maxHeight,
-                animationValue: _pulseCtrl.value,
-                color: c.primary.withValues(alpha: 0.7),
-              ),
-            );
-          },
+        child: CustomPaint(
+          painter: _VoiceWaveBarsPainter(
+            count: count,
+            baseHeight: baseHeight,
+            maxHeight: maxHeight,
+            animation: _pulseCtrl,
+            color: c.primary.withValues(alpha: 0.7),
+          ),
         ),
       ),
     );
@@ -598,31 +616,24 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                 ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: AnimatedBuilder(
-                    animation: _countdownCtrl,
-                    builder: (_, __) {
-                      if (_isCountdownPaused) {
-                        return Text(
+                  child: _isCountdownPaused
+                      ? Text(
                           isAr ? 'موقوف' : 'Paused',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: UiType.chip(c.textSecondary, size: 12),
-                        );
-                      }
-                      final int secRemaining =
-                          ((1.0 - _countdownCtrl.value) * _activeGraceSeconds)
-                              .ceil()
-                              .clamp(1, _activeGraceSeconds);
-                      return Text(
-                        isAr
-                            ? 'الانتقال تلقائياً خلال ${QuranTypography.toArabicDigits(secRemaining)} ث'
-                            : 'Jumping automatically in ${secRemaining}s',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: UiType.chip(c.primary, size: 12),
-                      );
-                    },
-                  ),
+                        )
+                      : ValueListenableBuilder<int>(
+                          valueListenable: _countdownSeconds,
+                          builder: (_, secRemaining, _) => Text(
+                            isAr
+                                ? 'الانتقال تلقائياً خلال ${QuranTypography.toArabicDigits(secRemaining)} ث'
+                                : 'Jumping automatically in ${secRemaining}s',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: UiType.chip(c.primary, size: 12),
+                          ),
+                        ),
                 ),
                 const SizedBox(width: 8),
                 Material(
@@ -663,7 +674,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
           ),
           AnimatedBuilder(
             animation: _countdownCtrl,
-            builder: (_, __) {
+            builder: (_, _) {
               return LinearProgressIndicator(
                 value: (1.0 - _countdownCtrl.value).clamp(0.0, 1.0),
                 minHeight: 2.5,
@@ -689,7 +700,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
         physics: const BouncingScrollPhysics(),
         shrinkWrap: true,
         itemCount: candidates.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 8),
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           final match = candidates[index];
           return _buildCandidateCard(
@@ -827,29 +838,30 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 }
 
 class _VoiceWaveBarsPainter extends CustomPainter {
+  static final Paint _barPaint = Paint()..style = PaintingStyle.fill;
+
   final int count;
   final double baseHeight;
   final double maxHeight;
-  final double animationValue;
+  final Animation<double> animation;
   final Color color;
 
   _VoiceWaveBarsPainter({
     required this.count,
     required this.baseHeight,
     required this.maxHeight,
-    required this.animationValue,
+    required this.animation,
     required this.color,
-  });
+  }) : super(repaint: animation);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
+    _barPaint.color = color;
+    final double animationValue = animation.value;
 
     const double barWidth = 3.0;
     const double margin = 2.0;
-    final double step = barWidth + (margin * 2);
+    const double step = barWidth + (margin * 2);
     final double totalWidth = count * step;
     double startX = (size.width - totalWidth) / 2 + margin;
     final double centerY = size.height / 2;
@@ -865,15 +877,17 @@ class _VoiceWaveBarsPainter extends CustomPainter {
         Rect.fromLTWH(startX, centerY - (h / 2), barWidth, h),
         rrectRadius,
       );
-      canvas.drawRRect(rect, paint);
+      canvas.drawRRect(rect, _barPaint);
       startX += step;
     }
   }
 
   @override
   bool shouldRepaint(covariant _VoiceWaveBarsPainter oldDelegate) {
-    return oldDelegate.animationValue != animationValue ||
+    return oldDelegate.animation != animation ||
         oldDelegate.color != color ||
-        oldDelegate.count != count;
+        oldDelegate.count != count ||
+        oldDelegate.baseHeight != baseHeight ||
+        oldDelegate.maxHeight != maxHeight;
   }
 }

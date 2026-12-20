@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../audio/quran_download_service.dart';
 import '../../../core/app_state.dart';
+import '../../../core/onboarding_coach.dart';
 import '../../design/ui_style.dart';
 import 'dialog_service.dart';
 
@@ -120,6 +121,11 @@ class SettingTile extends StatelessWidget {
 }
 
 class QuranDownloadTile extends StatelessWidget {
+  static final Listenable _downloadListenable = Listenable.merge([
+    QuranDownloadService.instance.isDownloading,
+    QuranDownloadService.instance.progress,
+  ]);
+
   final ThemeColors c;
   final bool isAr;
   final bool isDark;
@@ -134,10 +140,7 @@ class QuranDownloadTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        QuranDownloadService.instance.isDownloading,
-        QuranDownloadService.instance.progress,
-      ]),
+      listenable: _downloadListenable,
       builder: (context, _) {
         final isDownloading = QuranDownloadService.instance.isDownloading.value;
         final progress = QuranDownloadService.instance.progress.value;
@@ -211,14 +214,15 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  late final Listenable _listenable = Listenable.merge([
+    AppState.instance.themeAndLanguageListenable,
+    AppState.instance.mushafModeNotifier,
+  ]);
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        AppState.instance.themeNotifier,
-        AppState.instance.languageNotifier,
-        AppState.instance.mushafModeNotifier,
-      ]),
+      listenable: _listenable,
       builder: (context, _) {
         final app = AppState.instance;
         final c = app.colors;
@@ -469,8 +473,11 @@ class _SettingsPageState extends State<SettingsPage> {
               icon: Icons.help_outline_rounded,
               text: isAr ? 'دليل الاستخدام' : 'How to Use',
               onTap: () {
+                final rootCtx = Navigator.of(context, rootNavigator: true).context;
                 Navigator.of(context).pop();
-                DialogService.showAppGuide(context);
+                if (rootCtx.mounted) {
+                  DialogService.showAppGuide(rootCtx);
+                }
               },
             ),
             Container(
@@ -489,19 +496,34 @@ class _SettingsPageState extends State<SettingsPage> {
               text: isAr ? 'إعادة ضبط الإعدادات' : 'Reset Settings',
               onTap: () async {
                 final prefs = await SharedPreferences.getInstance();
-                final savedSurah = prefs.getInt('last_surah');
-                final savedAyah = prefs.getInt('last_ayah');
-                final savedMushafPage = prefs.getInt('last_mushaf_page');
-                await prefs.clear();
-                if (savedSurah != null) {
-                  await prefs.setInt('last_surah', savedSurah);
+                const settingsKeys = [
+                  'lang',
+                  'app_mode',
+                  'tajweed_click_count',
+                  'has_clicked_tajweed_word',
+                  'theme',
+                  'blurMode',
+                  'mushafMode',
+                  'autoScrollSpeed',
+                  'has_chosen_speed',
+                  'has_seen_maglis_explanation',
+                  'fontSize',
+                  'tajweed_has_custom_config',
+                  'tajweed_check_madd',
+                  'tajweed_check_tashkeel',
+                  'tajweed_check_ghunnah',
+                  'tajweed_check_shaddah',
+                  'tajweed_check_qalqalah',
+                  'tajweed_check_letter_swap',
+                  'tajweed_check_plain_letters',
+                  'seen_banner_ids',
+                  'has_chosen_theme',
+                  'has_seen_app_guide_v1',
+                ];
+                for (final key in settingsKeys) {
+                  await prefs.remove(key);
                 }
-                if (savedAyah != null) {
-                  await prefs.setInt('last_ayah', savedAyah);
-                }
-                if (savedMushafPage != null) {
-                  await prefs.setInt('last_mushaf_page', savedMushafPage);
-                }
+                await OnboardingCoach.instance.resetAll();
                 if (context.mounted) {
                   await app.load();
                   if (context.mounted) {
@@ -719,7 +741,7 @@ class _AutoScrollSliderTileState extends State<AutoScrollSliderTile> {
     _localSpeed = widget.app.autoScrollSpeed
         .clamp(0, AppState.speedLabels.length - 1)
         .toDouble();
-    widget.app.addListener(_onExternalChange);
+    widget.app.autoScrollSpeedNotifier.addListener(_onExternalChange);
   }
 
   void _onExternalChange() {
@@ -733,7 +755,7 @@ class _AutoScrollSliderTileState extends State<AutoScrollSliderTile> {
 
   @override
   void dispose() {
-    widget.app.removeListener(_onExternalChange);
+    widget.app.autoScrollSpeedNotifier.removeListener(_onExternalChange);
     super.dispose();
   }
 
@@ -743,7 +765,7 @@ class _AutoScrollSliderTileState extends State<AutoScrollSliderTile> {
     final app = widget.app;
     final isAr = widget.isAr;
     final isDark = app.isDarkMode;
-    final labels = AppState.speedLabels;
+    const labels = AppState.speedLabels;
     final Color accent = c.info;
 
     return SettingTile(

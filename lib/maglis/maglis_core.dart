@@ -79,14 +79,17 @@ class MaglisPacket {
     final m = jsonDecode(raw) as Map<String, dynamic>;
     final tIdx = (m['t'] as int?) ?? 0;
 
+    final clampedSurah = QuranMetadata.clampSurah((m['s'] as int?) ?? 1);
+    final maxAyah = QuranMetadata.getAyahCount(clampedSurah).clamp(1, 286);
+
     return MaglisPacket(
       type: MaglisPacketType
           .values[tIdx.clamp(0, MaglisPacketType.values.length - 1)],
       seq: (m['q'] as int?) ?? 0,
       senderId: (m['u'] as String?) ?? '',
       page: QuranMetadata.clampPage((m['p'] as int?) ?? 1),
-      surah: QuranMetadata.clampSurah((m['s'] as int?) ?? 1),
-      ayah: ((m['a'] as int?) ?? 1).clamp(1, 286),
+      surah: clampedSurah,
+      ayah: ((m['a'] as int?) ?? 1).clamp(1, maxAyah),
       activeWord: m['w'] as int?,
       greenWords:
           (m['g'] as List<dynamic>?)?.map((e) => e as int).toList() ?? const [],
@@ -227,6 +230,19 @@ class MaglisBinaryPacker {
   static const int magic = 0x51; // 'Q'
   static const int version = 0x01;
 
+  static void writeVarint(BytesBuilder builder, int value) {
+    if (value <= 0) {
+      builder.addByte(0);
+      return;
+    }
+    int v = value;
+    while (v >= 0x80) {
+      builder.addByte((v % 128) | 0x80);
+      v ~/= 128;
+    }
+    builder.addByte(v % 128);
+  }
+
   static List<int> encodeVarint(int value) {
     if (value <= 0) {
       return const [0];
@@ -261,15 +277,15 @@ class MaglisBinaryPacker {
     builder.addByte(magic);
     builder.addByte(version);
     builder.addByte(packet.type.index);
-    builder.add(encodeVarint(packet.seq));
+    writeVarint(builder, packet.seq);
 
     final senderBytes = utf8.encode(packet.senderId);
-    builder.add(encodeVarint(senderBytes.length));
+    writeVarint(builder, senderBytes.length);
     builder.add(senderBytes);
 
-    builder.add(encodeVarint(packet.page));
-    builder.add(encodeVarint(packet.surah));
-    builder.add(encodeVarint(packet.ayah));
+    writeVarint(builder, packet.page);
+    writeVarint(builder, packet.surah);
+    writeVarint(builder, packet.ayah);
 
     int flags = 0;
     if (packet.activeWord != null) flags |= (1 << 0);
@@ -292,55 +308,55 @@ class MaglisBinaryPacker {
     builder.addByte(flags);
 
     if (packet.activeWord != null) {
-      builder.add(encodeVarint(packet.activeWord!));
+      writeVarint(builder, packet.activeWord!);
     }
 
     if (packet.greenWords.isNotEmpty) {
-      builder.add(encodeVarint(packet.greenWords.length));
+      writeVarint(builder, packet.greenWords.length);
       for (final w in packet.greenWords) {
-        builder.add(encodeVarint(w));
+        writeVarint(builder, w);
       }
     }
 
     if (packet.yellowWords.isNotEmpty) {
-      builder.add(encodeVarint(packet.yellowWords.length));
+      writeVarint(builder, packet.yellowWords.length);
       for (final w in packet.yellowWords) {
-        builder.add(encodeVarint(w));
+        writeVarint(builder, w);
       }
     }
 
     if (packet.redWords.isNotEmpty) {
-      builder.add(encodeVarint(packet.redWords.length));
+      writeVarint(builder, packet.redWords.length);
       for (final w in packet.redWords) {
-        builder.add(encodeVarint(w));
+        writeVarint(builder, w);
       }
     }
 
     if (packet.activeReciterId != null &&
         packet.activeReciterId != packet.senderId) {
       final reciterBytes = utf8.encode(packet.activeReciterId!);
-      builder.add(encodeVarint(reciterBytes.length));
+      writeVarint(builder, reciterBytes.length);
       builder.add(reciterBytes);
     }
 
-    if (packet.cumulative != null && packet.cumulative!.isNotEmpty) {
-      builder.add(encodeVarint(packet.cumulative!.length));
-      for (final entry
-          in List<MapEntry<String, int>>.from(packet.cumulative!.entries)) {
+    final cumulative = packet.cumulative;
+    if (cumulative != null && cumulative.isNotEmpty) {
+      writeVarint(builder, cumulative.length);
+      for (final entry in cumulative.entries) {
         final kBytes = utf8.encode(entry.key);
-        builder.add(encodeVarint(kBytes.length));
+        writeVarint(builder, kBytes.length);
         builder.add(kBytes);
-        builder.add(encodeVarint(entry.value));
+        writeVarint(builder, entry.value);
       }
     }
 
     if (packet.errors != null && packet.errors!.isNotEmpty) {
       final errBytes = utf8.encode(jsonEncode(packet.errors));
-      builder.add(encodeVarint(errBytes.length));
+      writeVarint(builder, errBytes.length);
       builder.add(errBytes);
     }
 
-    builder.add(encodeVarint(packet.ts));
+    writeVarint(builder, packet.ts);
 
     return builder.takeBytes();
   }
@@ -487,13 +503,16 @@ class MaglisBinaryPacker {
         ts = tVal;
       }
 
+      final clampedSurah = QuranMetadata.clampSurah(surah);
+      final maxAyah = QuranMetadata.getAyahCount(clampedSurah).clamp(1, 286);
+
       return MaglisPacket(
         type: type,
         seq: seq,
         senderId: senderId,
         page: QuranMetadata.clampPage(page),
-        surah: QuranMetadata.clampSurah(surah),
-        ayah: ayah.clamp(1, 286),
+        surah: clampedSurah,
+        ayah: ayah.clamp(1, maxAyah),
         activeWord: activeWord,
         greenWords: greenWords,
         yellowWords: yellowWords,
@@ -780,7 +799,35 @@ class MaglisPlatform {
   /// preference so switching to Earpiece never snaps back to Loudspeaker.
   static bool _preferredSpeakerOn = true;
   static final ValueNotifier<bool> speakerNotifier = ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> hasExternalOutputNotifier =
+      ValueNotifier<bool>(false);
   static bool get isSpeakerOn => _preferredSpeakerOn;
+  static bool get hasExternalOutput => hasExternalOutputNotifier.value;
+
+  static final AndroidAudioConfiguration _androidMediaConfig =
+      AndroidAudioConfiguration(
+    manageAudioFocus: true,
+    androidAudioMode: AndroidAudioMode.normal,
+    androidAudioFocusMode: AndroidAudioFocusMode.gain,
+    androidAudioStreamType: AndroidAudioStreamType.music,
+    androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.media,
+    androidAudioAttributesContentType:
+        AndroidAudioAttributesContentType.speech,
+    forceHandleAudioRouting: true,
+  );
+
+  static final AndroidAudioConfiguration _androidEarpieceConfig =
+      AndroidAudioConfiguration(
+    manageAudioFocus: true,
+    androidAudioMode: AndroidAudioMode.inCommunication,
+    androidAudioFocusMode: AndroidAudioFocusMode.gain,
+    androidAudioStreamType: AndroidAudioStreamType.voiceCall,
+    androidAudioAttributesUsageType:
+        AndroidAudioAttributesUsageType.voiceCommunication,
+    androidAudioAttributesContentType:
+        AndroidAudioAttributesContentType.speech,
+    forceHandleAudioRouting: true,
+  );
 
   static Future<void> startBackgroundCallService() async {
     if (kIsWeb) return;
@@ -825,35 +872,23 @@ class MaglisPlatform {
     if (kIsWeb) return;
 
     try {
-      final androidConfig = AndroidAudioConfiguration(
-        manageAudioFocus: true,
-        androidAudioMode: AndroidAudioMode.inCommunication,
-        androidAudioFocusMode: AndroidAudioFocusMode.gain,
-        androidAudioStreamType: AndroidAudioStreamType.voiceCall,
-        androidAudioAttributesUsageType:
-            AndroidAudioAttributesUsageType.voiceCommunication,
-        androidAudioAttributesContentType:
-            AndroidAudioAttributesContentType.speech,
-        forceHandleAudioRouting: true,
-      );
+      final bool hasExternal = await hasExternalAudioDevice();
 
-      // 1. Initialize WebRTC native audio pipeline once per app process
+      // 1. Initialize WebRTC ONCE with Media playout attributes so JavaAudioDeviceModule
+      // creates a full-volume STREAM_MUSIC AudioTrack (never locked to quiet STREAM_VOICE_CALL).
       if (!_webrtcInitialized) {
         _webrtcInitialized = true;
         try {
           await WebRTC.initialize(options: {
-            'audioSampleRate': 48000,
-            'audioOutputSampleRate': 48000,
             if (defaultTargetPlatform == TargetPlatform.android) ...{
+              'androidAudioConfiguration': _androidMediaConfig.toMap(),
+              'androidUseHardwareAudioProcessing': false,
               'bypassVoiceProcessing': true,
-              'androidAudioConfiguration': androidConfig.toMap(),
             },
-            'androidUseHardwareAudioProcessing': false,
           });
         } catch (_) {}
       }
 
-      // 2. Enforce communication audio routing & playAndRecord session on room entry
       _audioInitialized = true;
 
       try {
@@ -863,9 +898,20 @@ class MaglisPlatform {
         }
       } catch (_) {}
 
+      // 2. Single platform audio owner
       if (defaultTargetPlatform == TargetPlatform.android) {
-        await Helper.setAndroidAudioConfiguration(androidConfig);
-        await Helper.setSpeakerphoneOn(_preferredSpeakerOn);
+        final useMedia = _preferredSpeakerOn || hasExternal;
+        if (useMedia) {
+          try {
+            await Helper.clearAndroidCommunicationDevice();
+          } catch (_) {}
+          await Helper.setAndroidAudioConfiguration(_androidMediaConfig);
+        } else {
+          await Helper.setAndroidAudioConfiguration(_androidEarpieceConfig);
+          try {
+            await Helper.selectAudioOutput('earpiece');
+          } catch (_) {}
+        }
       } else if (defaultTargetPlatform == TargetPlatform.iOS) {
         try {
           await Helper.ensureAudioSession();
@@ -873,7 +919,9 @@ class MaglisPlatform {
         await Helper.setAppleAudioConfiguration(
           AppleAudioConfiguration(
             appleAudioCategory: AppleAudioCategory.playAndRecord,
-            appleAudioMode: AppleAudioMode.videoChat,
+            appleAudioMode: hasExternal
+                ? AppleAudioMode.default_
+                : AppleAudioMode.videoChat,
             appleAudioCategoryOptions: {
               AppleAudioCategoryOption.defaultToSpeaker,
               AppleAudioCategoryOption.allowBluetooth,
@@ -882,52 +930,44 @@ class MaglisPlatform {
             },
           ),
         );
-        await Helper.setSpeakerphoneOn(_preferredSpeakerOn);
       }
 
-      // 3. Configure system audio_session for loud media playout & hardware speakerphone
+      // 3. Event listeners only (DO NOT call session.configure on Android or iOS;
+      // flutter_webrtc owns AudioManager and AVAudioSession during Maglis).
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
         try {
           final session = await AudioSession.instance;
-          await session.configure(
-            AudioSessionConfiguration(
-              avAudioSessionCategory: AVAudioSessionCategory.playAndRecord,
-              avAudioSessionCategoryOptions:
-                  AVAudioSessionCategoryOptions.defaultToSpeaker |
-                      AVAudioSessionCategoryOptions.allowBluetooth |
-                      AVAudioSessionCategoryOptions.allowBluetoothA2dp |
-                      AVAudioSessionCategoryOptions.allowAirPlay,
-              avAudioSessionMode: AVAudioSessionMode.videoChat,
-              androidAudioAttributes: const AndroidAudioAttributes(
-                contentType: AndroidAudioContentType.speech,
-                usage: AndroidAudioUsage.voiceCommunication,
-              ),
-              androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
-              androidWillPauseWhenDucked: false,
-            ),
-          );
-          if (defaultTargetPlatform == TargetPlatform.iOS) {
-            await session.setActive(true);
-          }
 
-          _deviceChangeSub?.cancel();
-          _deviceChangeSub = session.devicesChangedEventStream.listen((_) {
-            if (_audioInitialized) applyPreferredSpeaker();
+          await _deviceChangeSub?.cancel();
+          _deviceChangeSub =
+              session.devicesChangedEventStream.listen((_) async {
+            if (!_audioInitialized) return;
+            if (await hasExternalAudioDevice()) {
+              if (defaultTargetPlatform == TargetPlatform.android) {
+                try {
+                  await Helper.clearAndroidCommunicationDevice();
+                  await Helper.setAndroidAudioConfiguration(
+                      _androidMediaConfig);
+                } catch (_) {}
+              }
+              return;
+            }
+            unawaited(applyPreferredSpeaker());
           });
 
-          _becomingNoisySub?.cancel();
+          await _becomingNoisySub?.cancel();
           _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
-            if (_audioInitialized) applyPreferredSpeaker();
+            if (_audioInitialized) unawaited(applyPreferredSpeaker());
           });
 
-          _interruptionSub?.cancel();
+          await _interruptionSub?.cancel();
           _interruptionSub = session.interruptionEventStream.listen((event) {
             if (!_audioInitialized) return;
             if (event.begin) {
               onAudioInterrupted?.call(true);
             } else {
-              applyPreferredSpeaker();
+              unawaited(applyPreferredSpeaker());
               onAudioInterrupted?.call(false);
             }
           });
@@ -936,7 +976,37 @@ class MaglisPlatform {
 
       await applyPreferredSpeaker();
     } catch (e) {
-      debugPrint('[MaglisPlatform] initAudio error: $e');
+      if (kDebugMode) debugPrint('[MaglisPlatform] initAudio error: $e');
+    }
+  }
+
+  static Future<bool> hasExternalAudioDevice() async {
+    if (kIsWeb) return false;
+    try {
+      final session = await AudioSession.instance;
+      final devices = await session.getDevices(includeInputs: false);
+      // ignore: experimental_member_use
+      final hasExternal = devices.any((d) =>
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.bluetoothSco ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.bluetoothA2dp ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.bluetoothLe ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.wiredHeadset ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.wiredHeadphones ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.usbAudio ||
+          // ignore: experimental_member_use
+          d.type == AudioDeviceType.airPlay);
+      if (hasExternalOutputNotifier.value != hasExternal) {
+        hasExternalOutputNotifier.value = hasExternal;
+      }
+      return hasExternal;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -980,14 +1050,25 @@ class MaglisPlatform {
       while (_pendingSpeakerTarget != null) {
         final target = _pendingSpeakerTarget!;
         _pendingSpeakerTarget = null;
-        if (defaultTargetPlatform == TargetPlatform.android ||
-            defaultTargetPlatform == TargetPlatform.iOS) {
-          await Helper.setSpeakerphoneOn(target);
-          if (defaultTargetPlatform == TargetPlatform.android) {
+        if (await hasExternalAudioDevice()) {
+          continue; // Never override wired headphones or Bluetooth
+        }
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          if (target) {
+            // MODE_NORMAL routes automatically to loudspeaker -- do NOT call setSpeakerphoneOn(true)
             try {
-              await Helper.selectAudioOutput(target ? 'speaker' : 'earpiece');
+              await Helper.clearAndroidCommunicationDevice();
+            } catch (_) {}
+            await Helper.setAndroidAudioConfiguration(_androidMediaConfig);
+          } else {
+            await Helper.setAndroidAudioConfiguration(_androidEarpieceConfig);
+            await Helper.setSpeakerphoneOn(false);
+            try {
+              await Helper.selectAudioOutput('earpiece');
             } catch (_) {}
           }
+        } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+          await Helper.setSpeakerphoneOn(target);
         }
       }
     } catch (_) {
@@ -1001,16 +1082,19 @@ class MaglisPlatform {
     if (speakerNotifier.value != true) {
       speakerNotifier.value = true;
     }
+    if (hasExternalOutputNotifier.value) {
+      hasExternalOutputNotifier.value = false;
+    }
     if (kIsWeb) return;
     try {
       await stopBackgroundCallService();
       _audioInitialized = false;
       onAudioInterrupted = null;
-      _deviceChangeSub?.cancel();
+      unawaited(_deviceChangeSub?.cancel());
       _deviceChangeSub = null;
-      _becomingNoisySub?.cancel();
+      unawaited(_becomingNoisySub?.cancel());
       _becomingNoisySub = null;
-      _interruptionSub?.cancel();
+      unawaited(_interruptionSub?.cancel());
       _interruptionSub = null;
 
       if (defaultTargetPlatform == TargetPlatform.android) {
@@ -1053,7 +1137,7 @@ class MaglisPlatform {
   }
 }
 
-/// Converts any Eastern Arabic digits (٠-٩) in [input] to standard ASCII digits (0-9).
+/// Converts any Eastern Arabic digits (Ù -Ù©) in [input] to standard ASCII digits (0-9).
 String normalizeArabicDigits(String input) =>
     QuranTypography.toWesternDigits(input);
 

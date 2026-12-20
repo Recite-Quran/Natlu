@@ -122,6 +122,7 @@ class EngineHealthStore extends ChangeNotifier {
   final DateTime Function() _clock;
   HealthKeyValueStore? _store;
   bool _loaded = false;
+  Future<void>? _loadFuture;
 
   SdkFailureCategory? _category;
   String? _lastErrorCode;
@@ -195,11 +196,17 @@ class EngineHealthStore extends ChangeNotifier {
     return false;
   }
 
-  Future<void> load({String? currentAppVersion}) async {
+  Future<void> load({String? currentAppVersion}) {
     if (_loaded &&
         (currentAppVersion == null || currentAppVersion == _appVersion)) {
-      return;
+      return Future<void>.value();
     }
+    return _loadFuture ??= _doLoad(currentAppVersion).whenComplete(() {
+      _loadFuture = null;
+    });
+  }
+
+  Future<void> _doLoad(String? currentAppVersion) async {
     _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
     final store = _store!;
 
@@ -374,8 +381,11 @@ class EngineHealthStore extends ChangeNotifier {
   Future<void> markModelPurged() async {
     _needsModelPurge = false;
     _primaryCachedHint = false;
-    await _store?.setBool(_kPurgeModel, false);
-    await _store?.setBool(_kPrimaryCachedHint, false);
+    _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
+    await Future.wait([
+      _store!.setBool(_kPurgeModel, false),
+      _store!.setBool(_kPrimaryCachedHint, false),
+    ]);
   }
 
   /// Persists whether the Primary SDK model was observed cached on disk so
@@ -424,7 +434,8 @@ class EngineHealthStore extends ChangeNotifier {
   /// Allows an explicit manual or connectivity-triggered retry to proceed now.
   Future<void> clearCooldownForProbe() async {
     _retryAt = null;
-    await _store?.remove(_kRetryAtMs);
+    _store ??= SharedPrefsHealthStore(await SharedPreferences.getInstance());
+    await _store!.remove(_kRetryAtMs);
     notifyListeners();
   }
 
@@ -528,39 +539,25 @@ class EngineHealthStore extends ChangeNotifier {
   Future<void> _persistState() async {
     final store = _store;
     if (store == null) return;
-    if (_category != null) {
-      await store.setString(_kCategory, _category!.name);
-    }
-    if (_lastErrorCode != null) {
-      await store.setString(_kErrorCode, _lastErrorCode!);
-    }
-    if (_lastCauseErrorCode != null) {
-      await store.setString(_kCauseErrorCode, _lastCauseErrorCode!);
-    } else {
-      await store.remove(_kCauseErrorCode);
-    }
-    if (_lastNeeds != null) {
-      await store.setString(_kNeeds, _lastNeeds!);
-    } else {
-      await store.remove(_kNeeds);
-    }
-    await store.setInt(_kFailures, _consecutiveFailures);
-    if (_lastFailureAt != null) {
-      await store.setInt(
-        _kLastFailureMs,
-        _lastFailureAt!.millisecondsSinceEpoch,
-      );
-    }
-    if (_retryAt != null) {
-      await store.setInt(_kRetryAtMs, _retryAt!.millisecondsSinceEpoch);
-    }
-    await store.setBool(_kPurgeModel, _needsModelPurge);
-    if (_primaryCachedHint != null) {
-      await store.setBool(_kPrimaryCachedHint, _primaryCachedHint!);
-    }
-    if (_appVersion != null) {
-      await store.setString(_kAppVersion, _appVersion!);
-    }
+    await Future.wait([
+      if (_category != null) store.setString(_kCategory, _category!.name),
+      if (_lastErrorCode != null) store.setString(_kErrorCode, _lastErrorCode!),
+      _lastCauseErrorCode != null
+          ? store.setString(_kCauseErrorCode, _lastCauseErrorCode!)
+          : store.remove(_kCauseErrorCode),
+      _lastNeeds != null
+          ? store.setString(_kNeeds, _lastNeeds!)
+          : store.remove(_kNeeds),
+      store.setInt(_kFailures, _consecutiveFailures),
+      if (_lastFailureAt != null)
+        store.setInt(_kLastFailureMs, _lastFailureAt!.millisecondsSinceEpoch),
+      if (_retryAt != null)
+        store.setInt(_kRetryAtMs, _retryAt!.millisecondsSinceEpoch),
+      store.setBool(_kPurgeModel, _needsModelPurge),
+      if (_primaryCachedHint != null)
+        store.setBool(_kPrimaryCachedHint, _primaryCachedHint!),
+      if (_appVersion != null) store.setString(_kAppVersion, _appVersion!),
+    ]);
   }
 
   Future<void> _clearPersistedLocked() async {

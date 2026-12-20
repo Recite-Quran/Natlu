@@ -4,11 +4,10 @@ import 'package:record/record.dart';
 
 /// AppAudioProcessor
 ///
-/// Delivers 16kHz Float32 PCM chunks to the TajweedFormer V4 ASR engine.
+/// Delivers 16kHz Int16 PCM chunks to the TajweedFormer V4 ASR engine.
 /// - In Solo Recording Mode: Uses raw 16 kHz mono PCM capture with DSP disabled.
-/// - In Maglis Mode: Harmonizes with active WebRTC room using [AndroidAudioSource.mic] and
-///   [AudioManagerMode.modeInCommunication] without hardware AEC ([echoCancel: false])
-///   to prevent buffer starvation while avoiding ducking.
+/// - In Maglis Mode: Harmonizes with active WebRTC room using [AndroidAudioSource.mic]
+///   without forcing [AudioManagerMode.modeInCommunication] so WebRTC stays in MODE_NORMAL.
 class AppAudioProcessor {
   AppAudioProcessor({this.onAfterStop});
 
@@ -37,7 +36,6 @@ class AppAudioProcessor {
     audioInterruption: AudioInterruptionMode.none,
     androidConfig: AndroidRecordConfig(
       audioSource: AndroidAudioSource.mic,
-      audioManagerMode: AudioManagerMode.modeInCommunication,
       manageBluetooth: false,
     ),
     iosConfig: IosRecordConfig(
@@ -54,6 +52,7 @@ class AppAudioProcessor {
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _subscription;
   Future<void>? _activeOp;
+  bool _disposed = false;
 
   Future<bool> hasPermission() async {
     final recorder = AudioRecorder();
@@ -68,14 +67,16 @@ class AppAudioProcessor {
     required void Function(Int16List chunk, bool isFinal) onChunk,
     bool inMaglisSession = false,
   }) async {
+    if (_disposed) return;
     while (_activeOp != null) {
       await _activeOp;
     }
+    if (_disposed) return;
     final completer = Completer<void>();
     _activeOp = completer.future;
 
     try {
-      await _stopInternal();
+      await _stopInternal(notifyAfterStop: false);
 
       final recorder = AudioRecorder();
       _recorder = recorder;
@@ -128,9 +129,16 @@ class AppAudioProcessor {
     _carryByte = bytes.length.isOdd ? bytes[bytes.length - 1] : null;
     if (even == 0) return null;
 
+    final sampleCount = even ~/ 2;
+    if (Endian.host == Endian.little && bytes.offsetInBytes.isEven) {
+      return Int16List.fromList(
+        bytes.buffer.asInt16List(bytes.offsetInBytes, sampleCount),
+      );
+    }
+
     final data = ByteData.sublistView(bytes, 0, even);
-    final samples = Int16List(even ~/ 2);
-    for (var i = 0; i < samples.length; i++) {
+    final samples = Int16List(sampleCount);
+    for (var i = 0; i < sampleCount; i++) {
       samples[i] = data.getInt16(i * 2, Endian.little);
     }
     return samples;
@@ -155,7 +163,8 @@ class AppAudioProcessor {
     }
   }
 
-  Future<void> _stopInternal() async {
+  Future<void> _stopInternal({bool notifyAfterStop = true}) async {
+    final bool hadActive = _subscription != null || _recorder != null;
     await _subscription?.cancel();
     _subscription = null;
 
@@ -173,10 +182,13 @@ class AppAudioProcessor {
       _carryByte = null;
     }
 
-    onAfterStop?.call();
+    if (notifyAfterStop && hadActive) {
+      onAfterStop?.call();
+    }
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await stop();
   }
 }

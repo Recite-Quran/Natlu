@@ -404,8 +404,6 @@ class _MiniFeatureTile extends StatelessWidget {
   }
 }
 
-typedef WhatsNewDialog = AppGuideDialog;
-
 // ══════════════════════════════════════════════════════════════════════════════
 // 2. MEETING QUICK GUIDE (On-demand from ? icon — 3 short visual steps)
 // ══════════════════════════════════════════════════════════════════════════════
@@ -414,13 +412,6 @@ class MaglisExplanationDialog extends StatelessWidget {
   const MaglisExplanationDialog({super.key});
 
   static const String _kTutorialSeenKey = 'has_seen_meeting_tutorial_v2';
-
-  static Future<void> showIfFirstTime(BuildContext context) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(_kTutorialSeenKey) ?? false) return;
-    if (!context.mounted) return;
-    await show(context);
-  }
 
   static Future<void> show(BuildContext context) async {
     await showDialog<void>(

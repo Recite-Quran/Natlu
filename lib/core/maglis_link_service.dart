@@ -48,35 +48,38 @@ class MaglisLinkService {
     }
   }
 
+  static final RegExp _nonDigitRegex = RegExp(r'\D');
+  static final RegExp _fragmentRoomCodeRegex =
+      RegExp(r'(?:^|/)(?:m/)?(\d{5})(?:$|/)');
+
   /// Extracts 5-digit room code from incoming URI
   static String? extractRoomCode(Uri uri) {
     final segments = uri.pathSegments;
 
     // 1. Direct root format: /48291
     if (segments.length == 1) {
-      final code = segments.first.replaceAll(RegExp(r'\D'), '');
+      final code = segments.first.replaceAll(_nonDigitRegex, '');
       if (code.length == 5) return code;
     }
 
     // 2. Prefixed path format: /m/48291
     final mIndex = segments.indexOf('m');
     if (mIndex != -1 && mIndex + 1 < segments.length) {
-      final code = segments[mIndex + 1].replaceAll(RegExp(r'\D'), '');
+      final code = segments[mIndex + 1].replaceAll(_nonDigitRegex, '');
       if (code.length == 5) return code;
     }
 
     // 3. Custom scheme: natlu://maglis/48291
     if (uri.scheme == 'natlu' && uri.host == 'maglis') {
       if (segments.isNotEmpty) {
-        final code = segments.first.replaceAll(RegExp(r'\D'), '');
+        final code = segments.first.replaceAll(_nonDigitRegex, '');
         if (code.length == 5) return code;
       }
     }
 
     // 4. Web Hash route format: #/48291 or #/m/48291
     if (uri.fragment.isNotEmpty) {
-      final fragmentMatch =
-          RegExp(r'(?:^|/)(?:m/)?(\d{5})(?:$|/)').firstMatch(uri.fragment);
+      final fragmentMatch = _fragmentRoomCodeRegex.firstMatch(uri.fragment);
       if (fragmentMatch != null) {
         return fragmentMatch.group(1);
       }
@@ -87,7 +90,7 @@ class MaglisLinkService {
         uri.queryParameters['code'] ??
         uri.queryParameters['maglis'];
     if (queryParam != null) {
-      final code = queryParam.replaceAll(RegExp(r'\D'), '');
+      final code = queryParam.replaceAll(_nonDigitRegex, '');
       if (code.length == 5) return code;
     }
 
@@ -163,7 +166,7 @@ class MaglisLinkService {
           Navigator.of(ctx, rootNavigator: true).pop();
         } catch (_) {}
       }
-      DialogService.showMaglisEntry(ctx, initialTab: 0, initialCode: code);
+      DialogService.showMaglisEntry(ctx, initialCode: code);
     });
   }
 

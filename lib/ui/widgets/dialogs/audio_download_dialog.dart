@@ -26,6 +26,21 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
   Map<int, double> _remainingMap = {};
   bool _loading = true;
 
+  late final Listenable _shellListenable = Listenable.merge([
+    AppState.instance.themeAndLanguageListenable,
+    QuranDownloadService.instance.isDownloading,
+  ]);
+
+  late final Listenable _progressListenable = Listenable.merge([
+    QuranDownloadService.instance.progress,
+    QuranDownloadService.instance.isPaused,
+    QuranDownloadService.instance.statusMessage,
+    QuranDownloadService.instance.downloadedMb,
+    QuranDownloadService.instance.totalMb,
+    QuranDownloadService.instance.completedAyahs,
+    QuranDownloadService.instance.totalAyahs,
+  ]);
+
   @override
   void initState() {
     super.initState();
@@ -82,18 +97,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
     final app = AppState.instance;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        app.themeNotifier,
-        app.languageNotifier,
-        QuranDownloadService.instance.isDownloading,
-        QuranDownloadService.instance.progress,
-        QuranDownloadService.instance.isPaused,
-        QuranDownloadService.instance.statusMessage,
-        QuranDownloadService.instance.downloadedMb,
-        QuranDownloadService.instance.totalMb,
-        QuranDownloadService.instance.completedAyahs,
-        QuranDownloadService.instance.totalAyahs,
-      ]),
+      listenable: _shellListenable,
       builder: (context, _) {
         final c = app.colors;
         final isAr = app.isArabic;
@@ -235,6 +239,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
             borderRadius: BorderRadius.circular(UiRadius.md),
             child: ListView.builder(
               physics: const BouncingScrollPhysics(),
+              addAutomaticKeepAlives: false,
               itemCount: 114,
               itemExtent: rowExtent,
               itemBuilder: (context, idx) {
@@ -475,16 +480,19 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
 
   Widget _buildDownloading(ThemeColors c, bool isAr, bool isDark) {
     final srv = QuranDownloadService.instance;
-    final progress = srv.progress.value.clamp(0.0, 1.0);
-    final isPaused = srv.isPaused.value;
-    final percent = (progress * 100).toStringAsFixed(0);
-    final msg = srv.statusMessage.value;
-    final accent = isPaused ? c.warning : c.primary;
-
-    return Column(
+    return ListenableBuilder(
       key: const ValueKey('download_progress'),
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      listenable: _progressListenable,
+      builder: (context, _) {
+        final progress = srv.progress.value.clamp(0.0, 1.0);
+        final isPaused = srv.isPaused.value;
+        final percent = (progress * 100).toStringAsFixed(0);
+        final msg = srv.statusMessage.value;
+        final accent = isPaused ? c.warning : c.primary;
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 12),
         Center(
@@ -661,6 +669,8 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
           ],
         ),
       ],
+    );
+      },
     );
   }
 }

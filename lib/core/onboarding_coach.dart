@@ -83,14 +83,6 @@ class OnboardingCoach extends ChangeNotifier {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('$_kPrefix${id.name}', true);
-    if (id == CoachTipId.openingTour) {
-      await prefs.setBool('natlu_coach_v2_seen', true);
-      await prefs.setBool('natlu_dock_legend_seen', true);
-      await prefs.setBool('natlu_mushaf_hint_seen', true);
-    } else if (id == CoachTipId.meetingEntry) {
-      await prefs.setBool('has_seen_meeting_tutorial_v2', true);
-      await prefs.setBool('has_seen_maglis_explanation', true);
-    }
   }
 
   /// Requests showing a main-screen floating tip.
@@ -121,9 +113,6 @@ class OnboardingCoach extends ChangeNotifier {
       _seen.add(current);
       SharedPreferences.getInstance().then((prefs) {
         prefs.setBool('$_kPrefix${current.name}', true);
-        if (current == CoachTipId.openingTour) {
-          prefs.setBool('natlu_coach_v2_seen', true);
-        }
       });
     }
     notifyListeners();

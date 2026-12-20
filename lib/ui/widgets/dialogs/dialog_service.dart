@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
@@ -11,7 +13,7 @@ import 'app_picker_dialogs.dart';
 import 'app_guide_dialogs.dart';
 import 'error_detail_dialog.dart';
 import 'voice_search_dialog.dart';
-import 'maglis_entry_dialog.dart';
+import '../../meeting_screen.dart';
 import 'settings_sheet.dart';
 import 'surah_picker_sheet.dart';
 import 'tajweed_rules_dialog.dart';
@@ -45,20 +47,18 @@ abstract final class DialogService {
     );
   }
 
-  static void showVoiceSearch(
+  static Future<void> showVoiceSearch(
     BuildContext context, {
     required VoidCallback onStop,
     ValueListenable<bool>? isLoading,
-    ValueListenable<String>? asrTextNotifier,
     ValueListenable<VoiceSearchResult?>? searchResultNotifier,
     void Function(int surah, int ayah)? onSelectCandidate,
     ValueChanged<bool>? onHoldChanged,
   }) {
-    VoiceSearchDialog.show(
+    return VoiceSearchDialog.show(
       context,
       onStop: onStop,
       isLoading: isLoading,
-      asrTextNotifier: asrTextNotifier,
       searchResultNotifier: searchResultNotifier,
       onSelectCandidate: onSelectCandidate,
       onHoldChanged: onHoldChanged,
@@ -138,16 +138,11 @@ abstract final class DialogService {
     return TajweedRulesDialog.show(context);
   }
 
-  static void showMaglisEntry(
+  static Future<void> showMaglisEntry(
     BuildContext context, {
-    int initialTab = 1,
     String? initialCode,
   }) {
-    MaglisEntryDialog.show(
-      context,
-      initialTab: initialTab,
-      initialCode: initialCode,
-    );
+    return MeetingScreen.open(context, initialCode: initialCode);
   }
 
   static Future<void> showSurahPicker(
@@ -187,7 +182,7 @@ abstract final class QuranInteractionService {
       return;
     }
     if (controller.isAudioActive) {
-      QuranAudioService.instance.stop();
+      unawaited(QuranAudioService.instance.stop());
       controller.clearAudio();
     }
     controller.setCoordinate(

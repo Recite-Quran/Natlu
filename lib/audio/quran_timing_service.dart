@@ -88,35 +88,14 @@ class AyahTiming {
 /// Complete timing model for a Surah loaded once and cached on disk.
 class SurahTiming {
   final int surah;
-  final List<WordTiming> words;
   final Map<int, AyahTiming> ayahs;
 
   const SurahTiming({
     required this.surah,
-    required this.words,
     required this.ayahs,
   });
 
   AyahTiming? getAyah(int ayah) => ayahs[ayah];
-
-  WordTiming? findActiveWordAtMs(int t) {
-    if (words.isEmpty) return null;
-    int low = 0;
-    int high = words.length - 1;
-    while (low <= high) {
-      final mid = (low + high) >> 1;
-      final w = words[mid];
-      if (w.startMs <= t) {
-        if (t < w.endMs) {
-          return w;
-        }
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return null;
-  }
 }
 
 /// High-performance Quran timing service integrating Quran.com's official
@@ -145,9 +124,11 @@ class QuranTimingService {
   AudioFailureReason lastFailureReason = AudioFailureReason.networkOffline;
 
   SurahTiming? getSurahTiming(int surah) {
-    final timing = _inMemorySurahs.remove(surah);
-    if (timing != null) {
-      _inMemorySurahs[surah] = timing; // Promote to most recently used
+    final timing = _inMemorySurahs[surah];
+    if (timing == null) return null;
+    if (_inMemorySurahs.length > 1 && _inMemorySurahs.keys.last != surah) {
+      _inMemorySurahs.remove(surah);
+      _inMemorySurahs[surah] = timing;
     }
     return timing;
   }
@@ -175,8 +156,8 @@ class QuranTimingService {
       if (_cachedTimingsDirPath == null) {
         final dir = await getApplicationSupportDirectory();
         final timingsDir = Directory('${dir.path}/quran_segments/husary');
-        if (!timingsDir.existsSync()) {
-          timingsDir.createSync(recursive: true);
+        if (!await timingsDir.exists()) {
+          await timingsDir.create(recursive: true);
         }
         _cachedTimingsDirPath = timingsDir.path;
       }
@@ -202,7 +183,7 @@ class QuranTimingService {
     final completer = Completer<SurahTiming?>();
     _activeFetches[surah] = completer.future;
 
-    () async {
+    unawaited((() async {
       try {
         // 1. Check pre-bundled offline asset (instant 0ms, 100% offline)
         try {
@@ -233,9 +214,14 @@ class QuranTimingService {
                 return;
               }
             }
+            // Corrupt or truncated cache file — remove so next fetch heals cleanly
+            unawaited(cacheFile.delete().catchError((_) => cacheFile));
           } catch (e) {
-            log('Error reading disk timing cache for Surah $surah: $e',
-                name: 'QuranTimingService');
+            if (kDebugMode) {
+              log('Error reading disk timing cache for Surah $surah: $e',
+                  name: 'QuranTimingService');
+            }
+            unawaited(cacheFile.delete().catchError((_) => cacheFile));
           }
         }
 
@@ -246,15 +232,17 @@ class QuranTimingService {
         }
         completer.complete(timing);
       } catch (e) {
-        log('Error loading Surah $surah timings: $e',
-            name: 'QuranTimingService');
+        if (kDebugMode) {
+          log('Error loading Surah $surah timings: $e',
+              name: 'QuranTimingService');
+        }
         completer.complete(null);
       } finally {
-        _activeFetches.remove(surah);
+        final _ = _activeFetches.remove(surah);
       }
-    }();
+    })());
 
-    return await completer.future;
+    return completer.future;
   }
 
   Future<AyahTiming?> ensureAyahLoaded(int surah, int ayah) async {
@@ -277,31 +265,46 @@ class QuranTimingService {
       if (response.statusCode == 200) {
         final body = utf8.decode(response.bodyBytes);
 
-        // Cache to disk asynchronously for instant future loads on native
+        // Cache to disk atomically for instant future loads on native
         if (!kIsWeb) {
-          _getDiskCacheFile(surah).then((file) {
-            if (file != null) file.writeAsString(body).catchError((_) => file);
-          }).catchError((_) {});
+          unawaited(_writeTimingCacheAtomic(surah, body));
         }
 
         return await _parseJsonAuto(surah, body);
       }
 
-      lastFailureReason = response.statusCode >= 500
-          ? AudioFailureReason.serverUnavailable
-          : AudioFailureReason.networkOffline;
+      lastFailureReason = response.statusCode == 429
+          ? AudioFailureReason.rateLimited
+          : (response.statusCode >= 500
+              ? AudioFailureReason.serverUnavailable
+              : AudioFailureReason.networkOffline);
       return null;
     } catch (e) {
-      log('HTTP error fetching timings for Surah $surah: $e',
-          name: 'QuranTimingService');
+      if (kDebugMode) {
+        log('HTTP error fetching timings for Surah $surah: $e',
+            name: 'QuranTimingService');
+      }
       lastFailureReason = AudioFailureReason.networkOffline;
       return null;
     }
   }
 
-  /// Automatically parses in background Isolate when payload > 25KB to guarantee zero UI frame drops.
+  Future<void> _writeTimingCacheAtomic(int surah, String body) async {
+    try {
+      final file = await _getDiskCacheFile(surah);
+      if (file == null) return;
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(body, flush: true);
+      if (await file.exists()) {
+        await file.delete();
+      }
+      await tmp.rename(file.path);
+    } catch (_) {}
+  }
+
+  /// Automatically parses in background Isolate when payload > 12KB to guarantee zero UI frame drops.
   static Future<SurahTiming?> _parseJsonAuto(int surah, String content) async {
-    if (content.length > 25000 && !kIsWeb) {
+    if (content.length > 12000 && !kIsWeb) {
       try {
         return await Isolate.run(() => _parseQuranComJson(surah, content));
       } catch (_) {
@@ -321,7 +324,6 @@ class QuranTimingService {
       final dynamic timestamps = audioFile['timestamps'];
       if (timestamps is! List) return null;
 
-      final List<WordTiming> allWords = [];
       final Map<int, AyahTiming> ayahTimings = {};
 
       for (final dynamic item in timestamps) {
@@ -357,14 +359,12 @@ class QuranTimingService {
             final int relEndMs =
                 (segEnd - timestampFrom).round().clamp(0, 9999999);
 
-            final wt = WordTiming(
+            aWords.add(WordTiming(
               ayah: aNum,
               wordIndex: wordIdx0,
               startMs: relStartMs,
               endMs: relEndMs,
-            );
-            aWords.add(wt);
-            allWords.add(wt);
+            ));
           }
         }
 
@@ -375,14 +375,15 @@ class QuranTimingService {
         // In some Quran.com recitations, segments omit word 1 and start at word 2.
         if (aWords.isNotEmpty && aWords.first.wordIndex > 0) {
           final firstSegStart = aWords.first.startMs;
-          final synth = WordTiming(
-            ayah: aNum,
-            wordIndex: 0,
-            startMs: 0,
-            endMs: firstSegStart > 0 ? firstSegStart : 400,
+          aWords.insert(
+            0,
+            WordTiming(
+              ayah: aNum,
+              wordIndex: 0,
+              startMs: 0,
+              endMs: firstSegStart > 0 ? firstSegStart : 400,
+            ),
           );
-          aWords.insert(0, synth);
-          allWords.add(synth);
         } else if (aWords.isNotEmpty && aWords.first.startMs > 0) {
           final first = aWords.first;
           aWords[0] = WordTiming(
@@ -404,16 +405,15 @@ class QuranTimingService {
         );
       }
 
-      allWords.sort((a, b) => a.startMs.compareTo(b.startMs));
-
       return SurahTiming(
         surah: surah,
-        words: allWords,
         ayahs: ayahTimings,
       );
     } catch (e, stack) {
-      log('Error parsing timing JSON for Surah $surah: $e',
-          name: 'QuranTimingService', error: e, stackTrace: stack);
+      if (kDebugMode) {
+        log('Error parsing timing JSON for Surah $surah: $e',
+            name: 'QuranTimingService', error: e, stackTrace: stack);
+      }
       return null;
     }
   }

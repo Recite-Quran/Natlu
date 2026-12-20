@@ -331,7 +331,8 @@ class LegacyRecitationEngine extends RecitationEngine {
         words.map((w) => w.phoneme.replaceAll(' ', '')).toList(growable: false);
     final List<List<rq_legacy.WordTajweedRule>> wordRules =
         words.map((w) => w.rules).toList(growable: false);
-    final List<int> boundaries = calculateBoundaries(phonemeWords);
+    final List<int> boundaries =
+        calculateBoundaries(phonemeWords, alreadyNormalized: true);
     final String fullPhonemes = phonemeWords.join('');
     final int clampedAyah = ayah > 0 ? ayah : 1;
     final int startGlobalWord =
@@ -537,12 +538,15 @@ class LegacyRecitationEngine extends RecitationEngine {
 
   /// Calculates cumulative character offsets for each phoneme word.
   @visibleForTesting
-  static List<int> calculateBoundaries(List<String> words) {
+  static List<int> calculateBoundaries(
+    List<String> words, {
+    bool alreadyNormalized = false,
+  }) {
     final List<int> bounds = [];
     int cursor = 0;
     for (final w in words) {
       bounds.add(cursor);
-      cursor += w.replaceAll(' ', '').length;
+      cursor += alreadyNormalized ? w.length : w.replaceAll(' ', '').length;
     }
     bounds.add(cursor);
     return bounds;
@@ -724,20 +728,25 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   @override
-  void destroy() {
+  Future<void> destroyAsync({bool closeClient = true}) async {
     if (_disposed) return;
     _disposed = true;
-    unawaited(_sherpaSub?.cancel());
+    await _sherpaSub?.cancel();
     _sherpaSub = null;
-    unawaited(_wordSub?.cancel());
+    await _wordSub?.cancel();
     _wordSub = null;
-    unawaited(_searchSub?.cancel());
+    await _searchSub?.cancel();
     _searchSub = null;
-    if (_search != null && _searchLoadListener != null) {
-      _search!.isIndexLoading.removeListener(_searchLoadListener!);
-    }
-    _search?.clear();
+    final search = _search;
     _search = null;
+    if (search != null) {
+      if (_searchLoadListener != null) {
+        search.isIndexLoading.removeListener(_searchLoadListener!);
+      }
+      search.clear();
+      search.dispose();
+    }
+    _searchLoadListener = null;
     if (_isolateStarted) {
       _isolateStarted = false;
       _isolate.stop();
@@ -745,10 +754,17 @@ class LegacyRecitationEngine extends RecitationEngine {
     _surahWords = const [];
     _repo = null;
     _sherpa.destroy();
-    unawaited(_transcriptCtrl.close());
-    unawaited(_wordCtrl.close());
-    unawaited(_searchLoadingCtrl.close());
-    unawaited(_searchResultCtrl.close());
-    unawaited(_errorCtrl.close());
+    await Future.wait([
+      if (!_transcriptCtrl.isClosed) _transcriptCtrl.close(),
+      if (!_wordCtrl.isClosed) _wordCtrl.close(),
+      if (!_searchLoadingCtrl.isClosed) _searchLoadingCtrl.close(),
+      if (!_searchResultCtrl.isClosed) _searchResultCtrl.close(),
+      if (!_errorCtrl.isClosed) _errorCtrl.close(),
+    ]);
+  }
+
+  @override
+  void destroy() {
+    unawaited(destroyAsync());
   }
 }

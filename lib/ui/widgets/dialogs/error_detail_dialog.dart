@@ -398,7 +398,7 @@ class ErrorDetailDialog extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.04)
         : c.surfaceHigh.withValues(alpha: 0.65);
 
-    return Container(
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: cardBackground,
         borderRadius: BorderRadius.circular(UiRadius.lg),
@@ -938,6 +938,10 @@ class ErrorDetailDialog extends StatelessWidget {
     );
   }
 
+  static final RegExp _repeatedLetterRegex = RegExp(r'([\u0621-\u064A])\1+');
+  static final RegExp _repeatedClusterRegex =
+      RegExp(r'([\u0621-\u064A][\u064B-\u065F]?)(?:\1)+');
+
   static String _cleanPhonetic(String input, [bool isAr = true]) {
     if (input.isEmpty) return input;
     final s = input.trim();
@@ -996,12 +1000,12 @@ class ErrorDetailDialog extends StatelessWidget {
         .replaceAll('\u200D', '');
 
     cleaned = cleaned.replaceAllMapped(
-      RegExp(r'([\u0621-\u064A])\1+'),
+      _repeatedLetterRegex,
       (match) => match.group(1)!,
     );
 
     cleaned = cleaned.replaceAllMapped(
-      RegExp(r'([\u0621-\u064A][\u064B-\u065F]?)(?:\1)+'),
+      _repeatedClusterRegex,
       (match) => match.group(1)!,
     );
 
@@ -1063,6 +1067,7 @@ class _QvpWordPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (page.isDisposed) return;
     final double wordW = word.x1 - word.x0;
     final double wordH = word.y1 - word.y0;
     if (wordW <= 0 || wordH <= 0) return;

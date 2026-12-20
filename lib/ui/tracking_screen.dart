@@ -12,6 +12,7 @@ import '../audio/quran_download_service.dart';
 import '../core/platform_utils.dart';
 import 'design/ui_style.dart';
 import 'widgets/dialogs/dialog_service.dart';
+import 'widgets/dialogs/voice_search_dialog.dart';
 import 'widgets/first_run_hints.dart';
 import '../core/app_state.dart';
 import '../core/onboarding_coach.dart';
@@ -28,8 +29,6 @@ class TrackingScreen extends StatefulWidget {
   final QuranRepository repository;
   final bool isRecording;
   final bool isVoiceSearching;
-  final String voiceSearchText;
-  final ValueListenable<String>? voiceSearchTextNotifier;
   final VoidCallback onToggleRecord;
   final VoidCallback onVoiceSearchToggle;
   final bool isLoadingEngine;
@@ -38,7 +37,6 @@ class TrackingScreen extends StatefulWidget {
   final void Function(int surah, int ayah)? onSelectVoiceCandidate;
   final ValueChanged<bool>? onVoiceSearchHoldChanged;
   final VoidCallback onClearBuffer;
-  final VoidCallback? onTempToggleEngine; // TEMP: Remove after testing
 
   const TrackingScreen({
     super.key,
@@ -46,8 +44,6 @@ class TrackingScreen extends StatefulWidget {
     required this.repository,
     required this.isRecording,
     required this.isVoiceSearching,
-    this.voiceSearchText = '',
-    this.voiceSearchTextNotifier,
     this.voiceSearchResultNotifier,
     this.onSelectVoiceCandidate,
     this.onVoiceSearchHoldChanged,
@@ -56,7 +52,6 @@ class TrackingScreen extends StatefulWidget {
     this.isLoadingEngine = false,
     this.isVoiceSearchLoading,
     required this.onClearBuffer,
-    this.onTempToggleEngine, // TEMP: Remove after testing
   });
 
   @override
@@ -64,11 +59,10 @@ class TrackingScreen extends StatefulWidget {
 }
 
 class _TrackingScreenState extends State<TrackingScreen>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   static const MethodChannel _lifecycleChannel =
       MethodChannel('com.recitequran.app/audio_lifecycle');
 
-  final ValueNotifier<String> _voiceSearchNotifier = ValueNotifier('');
   final GlobalKey<VerseListViewState> _verseListKey =
       GlobalKey<VerseListViewState>();
   final ValueNotifier<bool> _isAutoScrolling = ValueNotifier<bool>(false);
@@ -79,8 +73,10 @@ class _TrackingScreenState extends State<TrackingScreen>
   AppBannerInfo? _lastBanner;
   int? _lastAyah;
   int? _lastSurah;
+  bool _isVoiceSearchDialogOpen = false;
   late final Listenable _screenThemeLanguageListenable;
   late final Listenable _bottomBarListenable;
+  late final Listenable _downloadPillListenable;
 
   @override
   void initState() {
@@ -90,17 +86,20 @@ class _TrackingScreenState extends State<TrackingScreen>
     _isRecordingNotifier = ValueNotifier<bool>(widget.isRecording);
     _mushafView = _buildMushafView();
     _screenThemeLanguageListenable = Listenable.merge([
-      app.themeNotifier,
-      app.languageNotifier,
+      app.themeAndLanguageListenable,
       app.mushafModeNotifier,
     ]);
     _bottomBarListenable = Listenable.merge([
-      app.themeNotifier,
-      app.languageNotifier,
+      app.themeAndLanguageListenable,
       app.blurModeNotifier,
       app.modeNotifier,
       _surahNotifier,
       MaglisController.instance.sessionListenable,
+    ]);
+    _downloadPillListenable = Listenable.merge([
+      QuranDownloadService.instance.isDownloading,
+      QuranDownloadService.instance.isMinimized,
+      QuranDownloadService.instance.progress,
     ]);
     if (!PlatformCapabilities.isWeb) {
       WidgetsBinding.instance.addObserver(this);
@@ -194,7 +193,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     widget.controller.activeAyah.removeListener(_onActiveAyahChanged);
     AppState.instance.mushafModeNotifier.removeListener(_onMushafModeChanged);
     AppState.instance.currentMushafPage.removeListener(_onMushafPageChanged);
-    _voiceSearchNotifier.dispose();
     _isAutoScrolling.dispose();
     _isRecordingNotifier.dispose();
     _surahNotifier.dispose();
@@ -207,7 +205,6 @@ class _TrackingScreenState extends State<TrackingScreen>
       controller: widget.controller,
       isRecording: widget.isRecording,
       isRecordingListenable: _isRecordingNotifier,
-      showBottomPageNumber: false,
     );
   }
 
@@ -237,46 +234,33 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     if (widget.isVoiceSearching && !oldWidget.isVoiceSearching) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          DialogService.showVoiceSearch(
-            context,
-            onStop: widget.onVoiceSearchToggle,
-            isLoading: widget.isVoiceSearchLoading,
-            asrTextNotifier:
-                widget.voiceSearchTextNotifier ?? _voiceSearchNotifier,
-            searchResultNotifier: widget.voiceSearchResultNotifier,
-            onSelectCandidate: widget.onSelectVoiceCandidate,
-            onHoldChanged: widget.onVoiceSearchHoldChanged,
-          );
+        if (!mounted || _isVoiceSearchDialogOpen || !widget.isVoiceSearching) {
+          return;
         }
+        _isVoiceSearchDialogOpen = true;
+        DialogService.showVoiceSearch(
+          context,
+          onStop: widget.onVoiceSearchToggle,
+          isLoading: widget.isVoiceSearchLoading,
+          searchResultNotifier: widget.voiceSearchResultNotifier,
+          onSelectCandidate: widget.onSelectVoiceCandidate,
+          onHoldChanged: widget.onVoiceSearchHoldChanged,
+        ).whenComplete(() {
+          _isVoiceSearchDialogOpen = false;
+        });
       });
     } else if (!widget.isVoiceSearching && oldWidget.isVoiceSearching) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && Navigator.of(context).canPop()) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
+        if (mounted && _isVoiceSearchDialogOpen) {
+          Navigator.of(context, rootNavigator: true).popUntil(
+            (route) => route.settings.name != VoiceSearchDialog.routeName,
+          );
         }
       });
     }
   }
 
   void _onControllerUpdate() {
-    if (widget.isRecording &&
-        AppState.instance.currentMode == AppMode.tajweed &&
-        !OnboardingCoach.instance.isSeen(CoachTipId.yellowTajweedWord)) {
-      final int surah = widget.controller.targetSurah;
-      final int? ayah = widget.controller.activeAyah.value;
-      if (ayah != null) {
-        for (int i = 0; i < 60; i++) {
-          if (widget.controller.isWordYellow(ayah, i, surah: surah)) {
-            OnboardingCoach.instance.requestMainTip(
-              CoachTipId.yellowTajweedWord,
-              replaceOpeningTour: true,
-            );
-            break;
-          }
-        }
-      }
-    }
     final newSurah = widget.controller.targetSurah;
     if (newSurah == _lastSurah) return;
     _lastSurah = newSurah;
@@ -365,7 +349,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       onToggleRecord: widget.onToggleRecord,
       onVoiceSearchToggle: widget.onVoiceSearchToggle,
       onPick: (n, {ayah}) async {
-        QuranAudioService.instance.stop();
+        unawaited(QuranAudioService.instance.stop());
         if (widget.isRecording) {
           widget.onToggleRecord();
         }
@@ -403,8 +387,9 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    final safeLeft = MediaQuery.paddingOf(context).left;
+    final padding = MediaQuery.paddingOf(context);
+    final bottom = padding.bottom;
+    final safeLeft = padding.left;
     final double pageLabelLeft = safeLeft + 16.0;
     final app = AppState.instance;
 
@@ -425,7 +410,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (verseContentChild != null) verseContentChild,
+                    ?verseContentChild,
 
                     // Bottom Action Bar
                     AnimatedPositioned(
@@ -491,7 +476,6 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 maglisPeerCount: peerCount,
                                 isRemoteReciting: maglis.isRemoteReciting,
                                 onMaglisTap: () async {
-                                  app.recordMaglisTap();
                                   await MeetingScreen.open(context);
                                 },
                                 onMaglisExitTap: () async {
@@ -500,7 +484,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                                   }
                                   app.exitMaglisSession();
                                   await maglis.leaveSession();
-                                  app.showBanner(AppBannerInfo(
+                                  app.showBanner(const AppBannerInfo(
                                     id: 'maglis_left',
                                     messageAr: 'تمت مغادرة الاجتماع بنجاح',
                                     messageEn: 'Left meeting session',
@@ -561,38 +545,6 @@ class _TrackingScreenState extends State<TrackingScreen>
                       bottom: bottom + 70,
                       child: FirstRunHints(isRecording: widget.isRecording),
                     ),
-
-                    // TEMP: Engine toggle pill for testing (remove later)
-                    if (widget.onTempToggleEngine != null)
-                      Positioned(
-                        top: MediaQuery.paddingOf(context).top + 8,
-                        right: 12,
-                        child: ValueListenableBuilder<bool>(
-                          valueListenable: app.isUsingFallbackNotifier,
-                          builder: (context, isFallback, _) => GestureDetector(
-                            onTap: widget.onTempToggleEngine,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: (isFallback ? Colors.orange : Colors.green)
-                                    .withValues(alpha: 0.85),
-                                borderRadius: BorderRadius.circular(UiRadius.md),
-                              ),
-                              child: Text(
-                                isFallback ? 'Fallback' : 'Primary',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                   ],
                 );
               },
@@ -607,29 +559,26 @@ class _TrackingScreenState extends State<TrackingScreen>
   /// Positioned above [BottomActionBar] so it never overlaps the dock.
   Widget _buildMinimizedDownloadPill(
       ThemeColors c, AppState app, double bottom) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        QuranDownloadService.instance.isDownloading,
-        QuranDownloadService.instance.isMinimized,
-        QuranDownloadService.instance.progress,
-      ]),
-      builder: (context, _) {
-        final isDownloading = QuranDownloadService.instance.isDownloading.value;
-        final isMinimized = QuranDownloadService.instance.isMinimized.value;
-        if (!isDownloading || !isMinimized) {
-          return const SizedBox.shrink();
-        }
+    return Positioned(
+      bottom: bottom + 74,
+      left: 16,
+      right: 16,
+      child: ListenableBuilder(
+        listenable: _downloadPillListenable,
+        builder: (context, _) {
+          final isDownloading =
+              QuranDownloadService.instance.isDownloading.value;
+          final isMinimized = QuranDownloadService.instance.isMinimized.value;
+          if (!isDownloading || !isMinimized) {
+            return const SizedBox.shrink();
+          }
 
-        final progress = QuranDownloadService.instance.progress.value;
-        final percent = (progress * 100).toInt();
-        final isAr = app.isArabic;
-        final isDark = app.isDarkMode;
+          final progress = QuranDownloadService.instance.progress.value;
+          final percent = (progress * 100).toInt();
+          final isAr = app.isArabic;
+          final isDark = app.isDarkMode;
 
-        return Positioned(
-          bottom: bottom + 74,
-          left: 16,
-          right: 16,
-          child: Center(
+          return Center(
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -690,9 +639,9 @@ class _TrackingScreenState extends State<TrackingScreen>
                 ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -922,10 +871,37 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
   }
 }
 
-class _MushafPageBadge extends StatelessWidget {
+class _MushafPageBadge extends StatefulWidget {
   final ValueListenable<bool> isRecordingListenable;
 
   const _MushafPageBadge({required this.isRecordingListenable});
+
+  @override
+  State<_MushafPageBadge> createState() => _MushafPageBadgeState();
+}
+
+class _MushafPageBadgeState extends State<_MushafPageBadge> {
+  late Listenable _badgeListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _badgeListenable = Listenable.merge([
+      widget.isRecordingListenable,
+      MaglisController.instance.sessionListenable,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant _MushafPageBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isRecordingListenable != widget.isRecordingListenable) {
+      _badgeListenable = Listenable.merge([
+        widget.isRecordingListenable,
+        MaglisController.instance.sessionListenable,
+      ]);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -961,13 +937,10 @@ class _MushafPageBadge extends StatelessWidget {
     );
 
     final Widget badge = ListenableBuilder(
-      listenable: Listenable.merge([
-        isRecordingListenable,
-        MaglisController.instance.sessionListenable,
-      ]),
+      listenable: _badgeListenable,
       child: label,
       builder: (context, child) {
-        final bool recording = isRecordingListenable.value;
+        final bool recording = widget.isRecordingListenable.value;
         final bool inMaglis = MaglisController.instance.inSession;
         final bool drop = recording && !inMaglis;
         return TweenAnimationBuilder<double>(

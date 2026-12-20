@@ -54,7 +54,6 @@ class MushafProvider {
   Completer<void>? _loadingCompleter;
   String? _extractedPagesPath;
 
-  bool isSyncingSurah = false;
 
   final ValueNotifier<bool> isPageScrolling = ValueNotifier<bool>(false);
   bool get isReady => _isReady;
@@ -70,6 +69,7 @@ class MushafProvider {
   }
 
   final LinkedHashMap<int, QvpPage> _pageCache = LinkedHashMap<int, QvpPage>();
+  final Map<int, Set<int>> _pageAyahKeys = {};
   final Map<int, Size> _pageLayoutSizes = {};
   static const int _maxCachedPages = 8;
   final Map<int, Future<QvpPage?>> _pendingLoads = {};
@@ -158,9 +158,6 @@ class MushafProvider {
     unawaited(loadData(force: force));
   }
 
-  /// Pages are fetched and cached strictly on-demand as the user navigates,
-  /// matching the pure on-demand architecture of quran-engine.
-  void startBackgroundMushafCaching() {}
 
   Future<void> _ensureExtracted({bool force = false}) async {
     if (kIsWeb || (_extractedPagesPath != null && !force)) return;
@@ -170,14 +167,14 @@ class MushafProvider {
       final marker = File('${dir.path}/.extracted');
       final atlasFile = File('${dir.path}/atlas.qva');
       if (!force &&
-          dir.existsSync() &&
-          marker.existsSync() &&
-          atlasFile.existsSync() &&
-          atlasFile.lengthSync() > 0) {
+          await dir.exists() &&
+          await marker.exists() &&
+          await atlasFile.exists() &&
+          await atlasFile.length() > 0) {
         _extractedPagesPath = dir.path;
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
           try {
-            const MethodChannel('com.recitequran.app/storage')
+            await const MethodChannel('com.recitequran.app/storage')
                 .invokeMethod('excludeFromBackup', {'path': dir.path});
           } catch (_) {}
         }
@@ -200,12 +197,12 @@ class MushafProvider {
       _extractedPagesPath = targetPath;
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         try {
-          const MethodChannel('com.recitequran.app/storage')
+          await const MethodChannel('com.recitequran.app/storage')
               .invokeMethod('excludeFromBackup', {'path': targetPath});
         } catch (_) {}
       }
     } catch (e) {
-      debugPrint('Error extracting pages.tar.xz: $e');
+      if (kDebugMode) debugPrint('Error extracting pages.tar.xz: $e');
     }
   }
 
@@ -225,7 +222,7 @@ class MushafProvider {
       }
       File('${outDir.path}/.extracted').writeAsStringSync('ok');
     } catch (e) {
-      debugPrint('Error inside _extractTarXzIsolate: $e');
+      if (kDebugMode) debugPrint('Error inside _extractTarXzIsolate: $e');
     }
   }
 
@@ -289,7 +286,7 @@ class MushafProvider {
           final localAtlas = _extractedPagesPath != null
               ? File('$_extractedPagesPath/atlas.qva')
               : null;
-          if (localAtlas != null && localAtlas.existsSync()) {
+          if (localAtlas != null && await localAtlas.exists()) {
             final atlasBytes = await localAtlas.readAsBytes();
             _atlas = _engine!.loadAtlas(atlasBytes);
           } else {
@@ -307,10 +304,9 @@ class MushafProvider {
         final initialPage =
             QuranMetadata.clampPage(AppState.instance.currentMushafPage.value);
         unawaited(getPage(initialPage));
-        startBackgroundMushafCaching();
       }
     } catch (e, st) {
-      debugPrint('Error loading MushafProvider QVP data: $e\n$st');
+      if (kDebugMode) debugPrint('Error loading MushafProvider QVP data: $e\n$st');
     } finally {
       _isLoading = false;
       _loadingCompleter?.complete();
@@ -346,9 +342,10 @@ class MushafProvider {
       if (kIsWeb) {
         final key = QuranMetadata.formatPageKey(pageNumber);
         pageBytes = await web_storage.getPageFromIndexedDb(key);
-        if (pageBytes == null || pageBytes.isEmpty) {
+        final unpaddedKey = '$pageNumber.qvp';
+        if ((pageBytes == null || pageBytes.isEmpty) && unpaddedKey != key) {
           // Fallback check unpadded key
-          pageBytes = await web_storage.getPageFromIndexedDb('$pageNumber.qvp');
+          pageBytes = await web_storage.getPageFromIndexedDb(unpaddedKey);
         }
         if (pageBytes == null || pageBytes.isEmpty) {
           pageBytes = await web_storage.fetchPageFromCdn(key);
@@ -400,17 +397,25 @@ class MushafProvider {
               (evictKey - currentPage).abs() > 2) {
             final oldestPage = _pageCache.remove(evictKey);
             oldestPage?.dispose();
+            _pageAyahKeys.remove(evictKey);
             _pageLayoutSizes.remove(evictKey);
           } else {
             break;
           }
         }
         _pageCache[pageNumber] = page;
+        final ayahKeys = <int>{};
+        for (final w in page.words) {
+          if (w.surah > 0 && w.ayah > 0) {
+            ayahKeys.add((w.surah << 16) | w.ayah);
+          }
+        }
+        _pageAyahKeys[pageNumber] = ayahKeys;
         return page;
       }
       return null;
     } catch (e) {
-      debugPrint('Error loading QVP page $pageNumber: $e');
+      if (kDebugMode) debugPrint('Error loading QVP page $pageNumber: $e');
       return null;
     }
   }
@@ -419,6 +424,7 @@ class MushafProvider {
     final page = _pageCache[pageNumber];
     if (page != null && page.isDisposed) {
       _pageCache.remove(pageNumber);
+      _pageAyahKeys.remove(pageNumber);
       return null;
     }
     if (page != null) {
@@ -453,8 +459,11 @@ class MushafProvider {
       return false;
     }
     final page = _pageCache[pageNumber];
-    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
-      return page.words.any((w) => w.surah == surah && w.ayah == ayah);
+    if (page != null && !page.isDisposed) {
+      final cachedKeys = _pageAyahKeys[pageNumber];
+      if (cachedKeys != null && cachedKeys.isNotEmpty) {
+        return cachedKeys.contains((surah << 16) | ayah);
+      }
     }
     final range = _atlas?.pageRange(pageNumber);
     if (range != null) {
@@ -559,6 +568,3 @@ class MushafProvider {
     return result;
   }
 }
-
-/// Backward compatibility alias
-typedef MushafRepository = MushafProvider;

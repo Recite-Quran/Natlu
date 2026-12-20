@@ -6,7 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../core/app_state.dart' show QuranMetadata;
+import '../core/app_state.dart' show AppState, QuranMetadata;
 import 'quran_audio_service.dart';
 
 /// Central AudioHandler connecting `just_audio` to `audio_service` and Android MediaSession.
@@ -23,20 +23,27 @@ class QuranAudioHandler extends BaseAudioHandler
       _instance ??= QuranAudioHandler._internal();
 
   static bool _isServiceInitialized = false;
+  static Future<void>? _initFuture;
   static Uri? _cachedArtUri;
+  String? _lastMediaItemId;
 
   QuranAudioHandler._internal();
 
   /// Initializes the system AudioService singleton on mobile platforms (Android & iOS).
-  /// Safe to call multiple times; executes only once.
-  static Future<void> ensureInitialized() async {
-    if (_isServiceInitialized) return;
+  /// Safe to call multiple times concurrently; executes only once.
+  static Future<void> ensureInitialized() {
+    if (_isServiceInitialized) return Future<void>.value();
     // TODO(playstore-fgs): Temporarily skipped on Android while FOREGROUND_SERVICE_MEDIA_PLAYBACK
     // is removed for Play Store update; restore (!Platform.isAndroid && !Platform.isIOS) next update.
     if (kIsWeb || !Platform.isIOS) {
-      return;
+      return Future<void>.value();
     }
+    return _initFuture ??= _doInitialize().whenComplete(() {
+      _initFuture = null;
+    });
+  }
 
+  static Future<void> _doInitialize() async {
     try {
       await _cacheAppIconUri();
 
@@ -54,7 +61,9 @@ class QuranAudioHandler extends BaseAudioHandler
 
       _isServiceInitialized = true;
     } catch (e, stack) {
-      debugPrint('[QuranAudioHandler] Initialization error: $e\n$stack');
+      if (kDebugMode) {
+        debugPrint('[QuranAudioHandler] Initialization error: $e\n$stack');
+      }
     }
   }
 
@@ -66,28 +75,40 @@ class QuranAudioHandler extends BaseAudioHandler
       final byteData = await rootBundle.load('assets/icon/app_icon.png');
       final tempDir = await getTemporaryDirectory();
       final file = File('${tempDir.path}/quran_app_logo.png');
-      if (!file.existsSync() || file.lengthSync() != byteData.lengthInBytes) {
-        await file.writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+      final exists = await file.exists();
+      if (!exists || await file.length() != byteData.lengthInBytes) {
+        final bytes = byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        );
+        await file.writeAsBytes(bytes, flush: true);
       }
       _cachedArtUri = Uri.file(file.path);
     } catch (e) {
-      debugPrint('[QuranAudioHandler] Failed to cache app logo: $e');
+      if (kDebugMode) {
+        debugPrint('[QuranAudioHandler] Failed to cache app logo: $e');
+      }
     }
   }
 
   /// Updates the current verse metadata in the system notification.
-  void updateVerse({required int surah, required int ayah}) {
+  void updateVerse({required int surah, required int ayah, Duration? duration}) {
     if (!_isServiceInitialized) return;
+
+    final String itemId = '$surah:$ayah';
+    if (_lastMediaItemId == itemId && duration == null) return;
+    _lastMediaItemId = itemId;
 
     final String surahName = QuranMetadata.getSurahNameArabic(surah);
     final String verseLabel = 'سورة $surahName - الآية $ayah';
 
     final item = MediaItem(
-      id: '$surah:$ayah',
+      id: itemId,
       album: 'القران العظيم',
       title: verseLabel,
       displayTitle: 'القران العظيم',
       displaySubtitle: verseLabel,
+      duration: duration,
       artUri: _cachedArtUri,
     );
 
@@ -115,6 +136,15 @@ class QuranAudioHandler extends BaseAudioHandler
       processing = AudioProcessingState.idle;
     }
 
+    final currentItem = mediaItem.valueOrNull;
+    final playerDuration = player.duration;
+    if (currentItem != null &&
+        playerDuration != null &&
+        playerDuration > Duration.zero &&
+        currentItem.duration != playerDuration) {
+      mediaItem.add(currentItem.copyWith(duration: playerDuration));
+    }
+
     playbackState.add(
       PlaybackState(
         controls: [
@@ -139,6 +169,7 @@ class QuranAudioHandler extends BaseAudioHandler
 
   /// Resets the notification state when playback stops.
   void resetState() {
+    _lastMediaItemId = null;
     if (!_isServiceInitialized) return;
     playbackState.add(
       PlaybackState(
@@ -153,7 +184,14 @@ class QuranAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play() async {
-    await QuranAudioService.instance.resume();
+    final audio = QuranAudioService.instance;
+    if (audio.isPaused) {
+      await audio.resume();
+    } else if (!audio.isPlaying && !audio.isBuffering) {
+      final s = audio.activeSurah ?? AppState.instance.lastSurah;
+      final a = audio.activeAyah ?? AppState.instance.lastAyah;
+      await audio.play(surah: s, ayah: a, continuous: true);
+    }
   }
 
   @override

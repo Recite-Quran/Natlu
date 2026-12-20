@@ -59,8 +59,8 @@ class QuranDownloadService {
   static Future<bool> isAyahDownloaded(int surah, int ayah) async {
     if (kIsWeb) return false;
     try {
-      final file = await VerseAudioPlayer.getLocalAyahFile(surah, ayah);
-      return file.existsSync() && file.lengthSync() > 1024;
+      final cached = await VerseAudioPlayer.getCachedFileNames();
+      return cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, ayah));
     } catch (_) {
       return false;
     }
@@ -75,10 +75,11 @@ class QuranDownloadService {
     final int maxAyahs = QuranMetadata.getAyahCount(surah);
     if (maxAyahs <= 0) return false;
 
-    // Check each Ayah audio file
+    final cached = await VerseAudioPlayer.getCachedFileNames();
     for (int a = 1; a <= maxAyahs; a++) {
-      final hasAyah = await isAyahDownloaded(surah, a);
-      if (!hasAyah) return false;
+      if (!cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
+        return false;
+      }
     }
     return true;
   }
@@ -87,14 +88,17 @@ class QuranDownloadService {
   static Future<int> getDownloadedAyahsCount(int surah) async {
     if (kIsWeb) return 0;
     final int maxAyahs = QuranMetadata.getAyahCount(surah);
+    final cached = await VerseAudioPlayer.getCachedFileNames();
     int count = 0;
     for (int a = 1; a <= maxAyahs; a++) {
-      if (await isAyahDownloaded(surah, a)) count++;
+      if (cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
+        count++;
+      }
     }
     return count;
   }
 
-  /// High-performance batch check of all 114 Surahs via single directory scan (< 2ms).
+  /// High-performance batch check of all 114 Surahs via in-memory cached file index.
   static Future<({Set<int> downloadedSurahs, Map<int, double> remainingMb})> getCachedStatus() async {
     final Set<int> downloaded = {};
     final Map<int, double> remaining = {};
@@ -107,20 +111,14 @@ class QuranDownloadService {
     }
 
     try {
-      final sample = await VerseAudioPlayer.getLocalAyahFile(1, 1);
-      final audioDir = sample.parent;
+      final cachedNames = await VerseAudioPlayer.getCachedFileNames();
       final Map<int, int> countMap = {};
 
-      if (audioDir.existsSync()) {
-        for (final entity in audioDir.listSync()) {
-          final name = entity.uri.pathSegments.isNotEmpty
-              ? entity.uri.pathSegments.last
-              : entity.path.split(Platform.pathSeparator).last;
-          if (name.length >= 6 && name.endsWith('.mp3')) {
-            final s = int.tryParse(name.substring(0, 3));
-            if (s != null && s >= 1 && s <= 114) {
-              countMap[s] = (countMap[s] ?? 0) + 1;
-            }
+      for (final name in cachedNames) {
+        if (name.length >= 6 && name.endsWith('.mp3')) {
+          final s = int.tryParse(name.substring(0, 3));
+          if (s != null && s >= 1 && s <= 114) {
+            countMap[s] = (countMap[s] ?? 0) + 1;
           }
         }
       }
@@ -201,6 +199,10 @@ class QuranDownloadService {
     int currentCompleted = 0;
 
     try {
+      final Set<String> cachedNames = kIsWeb
+          ? const <String>{}
+          : await VerseAudioPlayer.getCachedFileNames();
+
       for (final surah in surahs) {
         if (_isCancelled) break;
 
@@ -212,7 +214,8 @@ class QuranDownloadService {
         // Download each missing Ayah audio file with 3-worker concurrency (3x speed)
         final List<int> missingAyahs = [];
         for (int a = 1; a <= maxAyahs; a++) {
-          if (await isAyahDownloaded(surah, a)) {
+          if (cachedNames.contains(
+              VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
             currentCompleted++;
           } else {
             missingAyahs.add(a);
@@ -326,7 +329,8 @@ class QuranDownloadService {
       }
 
       try {
-        final client = _activeClient ?? http.Client();
+        final client = _activeClient;
+        if (client == null) return false;
         final request = http.Request('GET', Uri.parse(url));
         request.headers['User-Agent'] = 'Flutter/Natlu';
 
@@ -337,33 +341,35 @@ class QuranDownloadService {
         if (streamedResponse.statusCode == 200) {
           final tmpFile = File('${file.path}.tmp');
           final sink = tmpFile.openWrite();
-
-          await streamedResponse.stream.listen(
-            (chunk) {
-              if (!_isCancelled) {
-                sink.add(chunk);
-              }
-            },
-            cancelOnError: true,
-          ).asFuture();
-
-          await sink.flush();
-          await sink.close();
+          try {
+            await streamedResponse.stream.listen(
+              (chunk) {
+                if (!_isCancelled) {
+                  sink.add(chunk);
+                }
+              },
+              cancelOnError: true,
+            ).asFuture();
+            await sink.flush();
+          } finally {
+            await sink.close();
+          }
 
           if (_isCancelled) {
             try {
-              if (tmpFile.existsSync()) tmpFile.deleteSync();
+              if (await tmpFile.exists()) await tmpFile.delete();
             } catch (_) {}
             return false;
           }
 
-          if (tmpFile.existsSync() && tmpFile.lengthSync() > 1024) {
-            if (file.existsSync()) {
+          if (await tmpFile.exists() && await tmpFile.length() > 1024) {
+            if (await file.exists()) {
               try {
-                file.deleteSync();
+                await file.delete();
               } catch (_) {}
             }
             await tmpFile.rename(file.path);
+            VerseAudioPlayer.markAyahCached(surah, ayah);
             return true;
           }
         }

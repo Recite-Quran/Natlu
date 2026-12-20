@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' show max, min;
+import 'dart:typed_data';
 
 import 'package:quran_tarteel/quran_tarteel.dart';
 
@@ -88,6 +89,7 @@ class PageAnchorCoordinator {
   final QuranRepository repository;
   final List<String> ignorePrefixes;
   final VoiceSearchController _search;
+  final bool _ownsSearch;
 
   final List<({int streamEpoch, TranscriptionResult result, String phonemes})>
       _pendingEpochs = [];
@@ -96,18 +98,26 @@ class PageAnchorCoordinator {
   bool _armed = false;
   int _generation = 0;
   bool _disposed = false;
+  bool _evalInFlight = false;
+  TranscriptionResult? _queuedEval;
+  int? _cachedPrefixStrip;
+  String? _cachedPrefixWindow;
+  bool _cachedStripBasmalah = false;
 
   PageAnchorCoordinator({
     required this.repository,
     this.ignorePrefixes = const [],
+    VoiceSearchController? searchController,
     bool enableDebugLogs = false,
-  }) : _search = VoiceSearchController(
-          repository: repository,
-          ignorePrefixes: ignorePrefixes,
-          useAdaptiveErrorRatio: true,
-          allowSuffixFallback: true,
-          enableDebugLogs: enableDebugLogs,
-        );
+  })  : _ownsSearch = searchController == null,
+        _search = searchController ??
+            VoiceSearchController(
+              repository: repository,
+              ignorePrefixes: ignorePrefixes,
+              useAdaptiveErrorRatio: true,
+              allowSuffixFallback: true,
+              enableDebugLogs: enableDebugLogs,
+            );
 
   Stream<QuranTarteelLog> get onLog => _search.onLog;
   bool get enableDebugLogs => _search.enableDebugLogs;
@@ -140,6 +150,10 @@ class PageAnchorCoordinator {
   void _clearBuffers() {
     _generation++;
     _pendingEpochs.clear();
+    _queuedEval = null;
+    _cachedPrefixStrip = null;
+    _cachedPrefixWindow = null;
+    _cachedStripBasmalah = false;
     _search.clear();
   }
 
@@ -175,9 +189,33 @@ class PageAnchorCoordinator {
     return buf.toString();
   }
 
+  int _maxPrefixWindowLength(PageAnchorScope scope) {
+    int maxIgnore = 0;
+    for (final p in ignorePrefixes) {
+      if (p.length > maxIgnore) maxIgnore = p.length;
+    }
+    int total = maxIgnore > 0 ? maxIgnore + max(1, (maxIgnore * 0.20).floor()) : 0;
+    if (scope.stripBasmalahPrefix && repository.isLoaded) {
+      final int basmalahLen = repository.getVerse(1, 1).textPhoneme.length;
+      if (basmalahLen > 0) {
+        total += basmalahLen + max(1, (basmalahLen * 0.20).floor());
+      }
+    }
+    return total;
+  }
+
   /// Returns leading non-verse prefix chars (Isti'adha and conditional Basmalah).
   int computePrefixStripLength(String query, PageAnchorScope scope) {
     if (query.isEmpty) return 0;
+    final cachedStrip = _cachedPrefixStrip;
+    final cachedWin = _cachedPrefixWindow;
+    if (cachedStrip != null &&
+        cachedWin != null &&
+        _cachedStripBasmalah == scope.stripBasmalahPrefix &&
+        query.length >= cachedWin.length &&
+        query.startsWith(cachedWin)) {
+      return cachedStrip;
+    }
     int offset = 0;
     for (final p in ignorePrefixes) {
       final next = _matchPrefixEnd(query, offset, p);
@@ -189,6 +227,12 @@ class PageAnchorCoordinator {
     if (scope.stripBasmalahPrefix && repository.isLoaded) {
       final basmalah = repository.getVerse(1, 1).textPhoneme;
       offset = _matchPrefixEnd(query, offset, basmalah);
+    }
+    final maxWin = _maxPrefixWindowLength(scope);
+    if (maxWin > 0 && query.length >= maxWin) {
+      _cachedPrefixStrip = offset;
+      _cachedPrefixWindow = query.substring(0, maxWin);
+      _cachedStripBasmalah = scope.stripBasmalahPrefix;
     }
     return offset;
   }
@@ -207,39 +251,64 @@ class PageAnchorCoordinator {
     if (phonemes.isEmpty) return null;
 
     _recordEpoch(res, phonemes);
-    final combined = _combinedPhonemes();
-    final int prefixStrip = computePrefixStripLength(combined, scope);
-    final String query =
-        prefixStrip < combined.length ? combined.substring(prefixStrip) : '';
-
-    if (query.isEmpty) {
-      if (res.isFinal && prefixStrip > 0) _pendingEpochs.clear();
+    if (_evalInFlight) {
+      _queuedEval = res;
       return null;
     }
 
-    final int evalGen = _generation;
-    final VoiceSearchResult? searchRes = await _queryScoped(
-      query: query,
-      scope: scope,
-      isFinal: res.isFinal,
-    );
+    _evalInFlight = true;
+    TranscriptionResult current = res;
+    try {
+      while (true) {
+        _queuedEval = null;
+        final activeScope = _scope;
+        if (_disposed || !_armed || activeScope == null || activeScope.isEmpty) {
+          return null;
+        }
+        final combined = _combinedPhonemes();
+        final int prefixStrip = computePrefixStripLength(combined, activeScope);
+        final String query =
+            prefixStrip < combined.length ? combined.substring(prefixStrip) : '';
 
-    if (_disposed || !_armed || evalGen != _generation) {
-      return null;
+        if (query.isEmpty) {
+          if (current.isFinal && prefixStrip > 0) _pendingEpochs.clear();
+          final next = _queuedEval;
+          if (next == null) return null;
+          current = next;
+          continue;
+        }
+
+        final int evalGen = _generation;
+        final VoiceSearchResult? searchRes = await _queryScoped(
+          query: query,
+          scope: activeScope,
+          isFinal: current.isFinal,
+        );
+
+        if (_disposed || !_armed || evalGen != _generation) {
+          return null;
+        }
+        if (searchRes != null &&
+            searchRes.isUnique &&
+            searchRes.topMatch != null) {
+          final target = PageAnchorScope.extractAnchorCoord(searchRes.topMatch!);
+          final replay = [for (final e in _pendingEpochs) e.result];
+          _setScope(null, armed: false);
+          return PageAnchorResolution(
+            target: target,
+            stripLeadingChars: prefixStrip,
+            replayTranscripts: replay,
+          );
+        }
+
+        final next = _queuedEval;
+        if (next == null) return null;
+        current = next;
+      }
+    } finally {
+      _evalInFlight = false;
+      _queuedEval = null;
     }
-    if (searchRes == null || !searchRes.isUnique || searchRes.topMatch == null) {
-      return null;
-    }
-
-    final target = PageAnchorScope.extractAnchorCoord(searchRes.topMatch!);
-    final replay = [for (final e in _pendingEpochs) e.result];
-    _setScope(null, armed: false);
-
-    return PageAnchorResolution(
-      target: target,
-      stripLeadingChars: prefixStrip,
-      replayTranscripts: replay,
-    );
   }
 
   Future<VoiceSearchResult?> _queryScoped({
@@ -304,8 +373,11 @@ class PageAnchorCoordinator {
 
     final int maxDist = max(1, (prefix.length * 0.20).floor());
     final int win = min(avail, prefix.length + maxDist);
-    var prev = List<int>.generate(win + 1, (j) => j);
-    var curr = List<int>.filled(win + 1, 0);
+    var prev = Int32List(win + 1);
+    for (var j = 0; j <= win; j++) {
+      prev[j] = j;
+    }
+    var curr = Int32List(win + 1);
     for (var i = 1; i <= prefix.length; i++) {
       curr[0] = i;
       final pc = prefix.codeUnitAt(i - 1);
@@ -332,6 +404,8 @@ class PageAnchorCoordinator {
     if (_disposed) return;
     _disposed = true;
     _setScope(null, armed: false);
-    _search.dispose();
+    if (_ownsSearch) {
+      _search.dispose();
+    }
   }
 }

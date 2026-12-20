@@ -82,6 +82,9 @@ class AppSdkRunner {
   StreamSubscription<TajweedChunk>? _chunkSub;
   StreamSubscription<TajweedEvent>? _eventSub;
 
+  static const int _maxQueuedPushes = 32;
+  int _queuedPushes = 0;
+
   Future<TajweedModel>? _initFuture;
   Completer<TajweedModel>? _activeModelCompleter;
   Future<void> _sessionOp = Future<void>.value();
@@ -597,105 +600,116 @@ class AppSdkRunner {
 
   void transcribe(Int16List audioChunk, {bool isFinal = false}) {
     if (_disposed || _model == null) return;
-    final copy = Int16List.fromList(audioChunk);
     final int pushEpoch = _cancelEpoch;
 
-    if (copy.isNotEmpty) {
+    if (audioChunk.isNotEmpty && _queuedPushes < _maxQueuedPushes) {
+      _queuedPushes++;
       unawaited(_enqueueOp<void>(() async {
-        if (_disposed ||
-            _model == null ||
-            pushEpoch != _cancelEpoch ||
-            _endedWithError) {
-          return;
-        }
         try {
-          if (_session == null) {
-            for (var attempt = 0; ; attempt++) {
-              try {
-                await _openPushSessionLocked(pushEpoch);
-                break;
-              } on TajweedError catch (e) {
-                if (e.code == TajweedErrorCode.sessionOpen &&
-                    attempt < 2 &&
-                    pushEpoch == _cancelEpoch &&
-                    !_endedWithError &&
-                    !_disposed) {
-                  await Future<void>.delayed(
-                    Duration(milliseconds: 120 * (attempt + 1)),
-                  );
-                  if (pushEpoch != _cancelEpoch ||
-                      _endedWithError ||
-                      _disposed ||
-                      _session != null) {
-                    break;
-                  }
-                  continue;
-                }
-                rethrow;
-              }
-            }
-          }
-          final session = _session;
-          if (session == null ||
+          if (_disposed ||
+              _model == null ||
               pushEpoch != _cancelEpoch ||
               _endedWithError) {
             return;
           }
           try {
-            await session.pushInt16(copy).timeout(_effectivePushTimeout);
-          } on TajweedError catch (e) {
-            if (e.code == TajweedErrorCode.sessionClosed &&
-                identical(_session, session) &&
-                pushEpoch == _cancelEpoch &&
-                !_endedWithError &&
-                !_disposed) {
-              _session = null;
-              await _openPushSessionLocked(pushEpoch);
-              final reopened = _session;
-              if (reopened != null &&
+            if (_session == null) {
+              for (var attempt = 0; ; attempt++) {
+                try {
+                  await _openPushSessionLocked(pushEpoch);
+                  break;
+                } on TajweedError catch (e) {
+                  if (e.code == TajweedErrorCode.sessionOpen &&
+                      attempt < 2 &&
+                      pushEpoch == _cancelEpoch &&
+                      !_endedWithError &&
+                      !_disposed) {
+                    await Future<void>.delayed(
+                      Duration(milliseconds: 120 * (attempt + 1)),
+                    );
+                    if (pushEpoch != _cancelEpoch ||
+                        _endedWithError ||
+                        _disposed ||
+                        _session != null) {
+                      break;
+                    }
+                    continue;
+                  }
+                  rethrow;
+                }
+              }
+            }
+            final session = _session;
+            if (session == null ||
+                pushEpoch != _cancelEpoch ||
+                _endedWithError) {
+              return;
+            }
+            try {
+              await session
+                  .pushInt16(audioChunk)
+                  .timeout(_effectivePushTimeout);
+            } on TajweedError catch (e) {
+              if (e.code == TajweedErrorCode.sessionClosed &&
+                  identical(_session, session) &&
                   pushEpoch == _cancelEpoch &&
                   !_endedWithError &&
                   !_disposed) {
-                await reopened.pushInt16(copy).timeout(_effectivePushTimeout);
+                _session = null;
+                await _openPushSessionLocked(pushEpoch);
+                final reopened = _session;
+                if (reopened != null &&
+                    pushEpoch == _cancelEpoch &&
+                    !_endedWithError &&
+                    !_disposed) {
+                  await reopened
+                      .pushInt16(audioChunk)
+                      .timeout(_effectivePushTimeout);
+                }
+              } else {
+                rethrow;
               }
-            } else {
-              rethrow;
             }
+          } on TimeoutException {
+            if (pushEpoch == _cancelEpoch && !_endedWithError && !_disposed) {
+              _endedWithError = true;
+            }
+            final stalled = _session;
+            _session = null;
+            if (stalled != null) {
+              unawaited(
+                stalled
+                    .cancel()
+                    .timeout(_effectiveCloseTimeout)
+                    .catchError((_) {}),
+              );
+            }
+            rethrow;
+          } on TajweedError catch (e) {
+            if (e.code == TajweedErrorCode.cancelled) {
+              return;
+            }
+            // If an active-epoch session could not open or failed even after
+            // reopening/retrying, promote to engineFailed so FallbackRecitationEngine
+            // demotes cleanly instead of silently dropping chunks.
+            if (pushEpoch == _cancelEpoch &&
+                !_endedWithError &&
+                !_disposed &&
+                (e.code == TajweedErrorCode.sessionClosed ||
+                    e.code == TajweedErrorCode.sessionOpen)) {
+              _endedWithError = true;
+              throw TajweedError(
+                TajweedErrorCode.engineFailed,
+                'TajweedFormer session remained unavailable (${e.code}): ${e.message}',
+                fix: e.fix,
+                docs: e.docs,
+                cause: e.cause,
+              );
+            }
+            rethrow;
           }
-        } on TimeoutException {
-          if (pushEpoch == _cancelEpoch && !_endedWithError && !_disposed) {
-            _endedWithError = true;
-          }
-          final stalled = _session;
-          _session = null;
-          if (stalled != null) {
-            unawaited(
-              stalled.cancel().timeout(_effectiveCloseTimeout).catchError((_) {}),
-            );
-          }
-          rethrow;
-        } on TajweedError catch (e) {
-          if (e.code == TajweedErrorCode.cancelled) {
-            return;
-          }
-          // If an active-epoch session could not open or failed even after
-          // reopening/retrying, promote to engineFailed so FallbackRecitationEngine
-          // demotes cleanly instead of silently dropping chunks.
-          if (pushEpoch == _cancelEpoch &&
-              !_endedWithError &&
-              !_disposed &&
-              (e.code == TajweedErrorCode.sessionClosed ||
-                  e.code == TajweedErrorCode.sessionOpen)) {
-            _endedWithError = true;
-            throw TajweedError(
-              TajweedErrorCode.engineFailed,
-              'TajweedFormer session remained unavailable (${e.code}): ${e.message}',
-              fix: e.fix,
-              docs: e.docs,
-              cause: e.cause,
-            );
-          }
-          rethrow;
+        } finally {
+          _queuedPushes = (_queuedPushes - 1).clamp(0, _maxQueuedPushes);
         }
       }, activeEpoch: pushEpoch).catchError((_) {}));
     }
@@ -774,6 +788,11 @@ class AppSdkRunner {
         await session.cancel().timeout(_closeTimeout);
       } catch (_) {}
     }
+    // Wait for any in-flight _sessionOp (pushInt16 / model.session) to unwind
+    // before closing the native model handle.
+    try {
+      await _sessionOp.timeout(_effectiveCloseTimeout, onTimeout: () {});
+    } catch (_) {}
 
     await _withNativeLock(() async {
       if (model != null) {

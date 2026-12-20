@@ -179,6 +179,10 @@ class _SurahBrowserState extends State<SurahBrowser> {
   final ValueNotifier<String> _queryNotifier = ValueNotifier('');
   final TextEditingController _searchCtrl = TextEditingController();
   late final ScrollController _scrollCtrl;
+  late final Listenable _listenable = Listenable.merge([
+    AppState.instance.themeAndLanguageListenable,
+    AppState.instance.mushafModeNotifier,
+  ]);
 
   @override
   void initState() {
@@ -265,11 +269,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        AppState.instance.themeNotifier,
-        AppState.instance.languageNotifier,
-        AppState.instance.mushafModeNotifier,
-      ]),
+      listenable: _listenable,
       builder: (context, _) => _buildBody(context),
     );
   }
@@ -352,7 +352,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
                       ),
                       ValueListenableBuilder<String>(
                         valueListenable: _queryNotifier,
-                        builder: (_, q, __) => q.isNotEmpty
+                        builder: (_, q, _) => q.isNotEmpty
                             ? IconButton(
                                 visualDensity: VisualDensity.compact,
                                 icon: const Icon(Icons.close_rounded, size: 18),

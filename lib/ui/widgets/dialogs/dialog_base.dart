@@ -155,22 +155,32 @@ class AppScaleButton extends StatefulWidget {
 }
 
 class _AppScaleButtonState extends State<AppScaleButton> {
-  bool _isDown = false;
+  final ValueNotifier<bool> _isDown = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _isDown.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => setState(() => _isDown = true),
-      onTapUp: (_) => setState(() => _isDown = false),
-      onTapCancel: () => setState(() => _isDown = false),
+      onTapDown: (_) => _isDown.value = true,
+      onTapUp: (_) => _isDown.value = false,
+      onTapCancel: () => _isDown.value = false,
       onTap: widget.onTap,
       onLongPress: widget.onLongPress,
-      child: AnimatedScale(
-        scale: _isDown ? widget.scaleDown : 1.0,
-        duration: widget.duration,
-        curve: _isDown ? Curves.easeOutQuad : Curves.easeOutBack,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _isDown,
         child: widget.child,
+        builder: (_, isDown, child) => AnimatedScale(
+          scale: isDown ? widget.scaleDown : 1.0,
+          duration: widget.duration,
+          curve: isDown ? Curves.easeOutQuad : Curves.easeOutBack,
+          child: child,
+        ),
       ),
     );
   }
@@ -574,7 +584,7 @@ class AppDialog extends StatelessWidget {
 
     return RepaintBoundary(
       child: ListenableBuilder(
-        listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+        listenable: app.themeAndLanguageListenable,
         builder: (context, _) {
           final c = app.colors;
           final isAr = app.isArabic;
@@ -700,7 +710,7 @@ typedef AppBottomSheetContentBuilder = Widget Function(
 );
 
 /// Standardized, theme-reactive modal bottom sheet shell for Natlu.
-class AppBottomSheet extends StatelessWidget {
+class AppBottomSheet extends StatefulWidget {
   final Widget? child;
   final AppBottomSheetContentBuilder? builder;
   final Widget? header;
@@ -725,28 +735,51 @@ class AppBottomSheet extends StatelessWidget {
   }) : assert(child != null || builder != null, 'Provide either child or builder');
 
   @override
+  State<AppBottomSheet> createState() => _AppBottomSheetState();
+}
+
+class _AppBottomSheetState extends State<AppBottomSheet> {
+  late Listenable _listenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _listenable = _buildListenable(widget.extraListenable);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppBottomSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.extraListenable != widget.extraListenable) {
+      _listenable = _buildListenable(widget.extraListenable);
+    }
+  }
+
+  static Listenable _buildListenable(Listenable? extra) {
+    final base = AppState.instance.themeAndLanguageListenable;
+    return extra != null ? Listenable.merge([base, extra]) : base;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
 
-    final listenables = extraListenable != null
-        ? [app.themeNotifier, app.languageNotifier, extraListenable!]
-        : [app.themeNotifier, app.languageNotifier];
-
     return RepaintBoundary(
       child: ListenableBuilder(
-        listenable: Listenable.merge(listenables),
+        listenable: _listenable,
         builder: (context, _) {
           final c = app.colors;
           final isAr = app.isArabic;
           final isDark = app.isDarkMode;
           final screenHeight = MediaQuery.sizeOf(context).height;
 
-          final effectiveHeader = headerBuilder != null
-              ? headerBuilder!(context, c, isAr, isDark)
-              : header;
+          final effectiveHeader = widget.headerBuilder != null
+              ? widget.headerBuilder!(context, c, isAr, isDark)
+              : widget.header;
 
-          final effectiveChild =
-              builder != null ? builder!(context, c, isAr, isDark) : child!;
+          final effectiveChild = widget.builder != null
+              ? widget.builder!(context, c, isAr, isDark)
+              : widget.child!;
 
           return Directionality(
             textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
@@ -755,11 +788,11 @@ class AppBottomSheet extends StatelessWidget {
                 bottom: MediaQuery.viewInsetsOf(context).bottom,
               ),
               child: Container(
-                height: isFixed ? screenHeight * maxHeightFactor : null,
-                constraints: isFixed
+                height: widget.isFixed ? screenHeight * widget.maxHeightFactor : null,
+                constraints: widget.isFixed
                     ? null
                     : BoxConstraints(
-                        maxHeight: screenHeight * maxHeightFactor,
+                        maxHeight: screenHeight * widget.maxHeightFactor,
                       ),
                 decoration: BoxDecoration(
                   color: c.surface,
@@ -779,14 +812,14 @@ class AppBottomSheet extends StatelessWidget {
                   color: Colors.transparent,
                   child: SafeArea(
                     top: false,
-                    child: isFixed
+                    child: widget.isFixed
                         ? Column(
                             children: [
-                              if (showHandle) const AppDragHandle(),
-                              if (effectiveHeader != null) effectiveHeader,
+                              if (widget.showHandle) const AppDragHandle(),
+                              ?effectiveHeader,
                               Expanded(
                                 child: Padding(
-                                  padding: padding,
+                                  padding: widget.padding,
                                   child: effectiveChild,
                                 ),
                               ),
@@ -795,11 +828,11 @@ class AppBottomSheet extends StatelessWidget {
                         : Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (showHandle) const AppDragHandle(),
-                              if (effectiveHeader != null) effectiveHeader,
+                              if (widget.showHandle) const AppDragHandle(),
+                              ?effectiveHeader,
                               Flexible(
                                 child: Padding(
-                                  padding: padding,
+                                  padding: widget.padding,
                                   child: effectiveChild,
                                 ),
                               ),

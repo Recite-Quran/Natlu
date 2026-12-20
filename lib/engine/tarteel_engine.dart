@@ -484,7 +484,10 @@ class TarteelRecitationEngine extends RecitationEngine {
   void setTajweedMode(bool active) => _scorer.setTajweedMode(active);
 
   @override
-  Future<void> startSearch() => _search.startSearch();
+  Future<void> startSearch() {
+    cancelPageAnchor();
+    return _search.startSearch();
+  }
 
   @override
   Future<({int surah, int ayah})?> processRealtimeSearch(String text) async {

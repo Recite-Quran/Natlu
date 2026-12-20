@@ -40,11 +40,14 @@ class MaglisPeerSession {
   }) {
     _startHeartbeatTimer();
     MaglisPlatform.speakerNotifier.addListener(_onSpeakerPreferenceChanged);
+    MaglisPlatform.hasExternalOutputNotifier
+        .addListener(_onAudioRouteChanged);
   }
 
   MediaStream? localStream;
   bool isMicMuted = false;
   bool disposed = false;
+  String? _activeReciterId;
   Timer? _heartbeatTimer;
 
   final Map<String, RTCPeerConnection> peers = {};
@@ -63,6 +66,7 @@ class MaglisPeerSession {
   final Map<String, Set<String>> sentCandidateKeys = {};
   final Map<String, Timer> iceDebounceTimers = {};
   final Map<String, Timer> iceRestartGraceTimers = {};
+  final Map<String, Timer> _catchupTimers = {};
   final Map<String, MaglisPeerRecoveryWindow> recoveryWindows = {};
   final Map<String, int> reconnectAttempts = {};
   final Map<String, bool> isRestartInProgress = {};
@@ -108,20 +112,39 @@ class MaglisPeerSession {
   bool get _remoteAudioEnabled =>
       _isMobileAudioRoute || MaglisPlatform.isSpeakerOn;
 
+  /// While the local user holds the floor on a built-in mobile loudspeaker,
+  /// soft-duck remote audio to 0.15 so software AEC3 never clips Tajweed.
+  bool get _shouldSoftDuckRemote =>
+      _isMobileAudioRoute &&
+      _activeReciterId == localPeerId &&
+      MaglisPlatform.isSpeakerOn &&
+      !MaglisPlatform.hasExternalOutput;
+
+  double get _remoteAudioVolume {
+    if (!_remoteAudioEnabled) return 0.0;
+    return _shouldSoftDuckRemote ? 0.15 : 1.0;
+  }
+
   void _onSpeakerPreferenceChanged() {
-    if (disposed || _isMobileAudioRoute) return;
+    if (disposed) return;
+    _syncRemoteAudioOutput();
+  }
+
+  void _onAudioRouteChanged() {
+    if (disposed) return;
     _syncRemoteAudioOutput();
   }
 
   void _syncRemoteAudioOutput() {
     final bool enabled = _remoteAudioEnabled;
+    final double volume = _remoteAudioVolume;
     for (final entry in List<MapEntry<String, List<MediaStreamTrack>>>.from(
         remoteTracks.entries)) {
       for (final t in List<MediaStreamTrack>.from(entry.value)) {
         t.enabled = enabled;
         if (!kIsWeb) {
           unawaited(
-            Helper.setVolume(enabled ? 1.0 : 0.0, t).catchError((_) {}),
+            Helper.setVolume(volume, t).catchError((_) {}),
           );
         }
       }
@@ -136,6 +159,7 @@ class MaglisPeerSession {
   }
 
   void updateActiveFloor(String? activeReciterId) {
+    _activeReciterId = activeReciterId;
     localStream?.getAudioTracks().forEach((t) {
       t.enabled = !isMicMuted;
       if (!kIsWeb) {
@@ -143,8 +167,8 @@ class MaglisPeerSession {
       }
     });
 
-    // Keep remote audio tracks enabled on Android/iOS (where Speaker toggles
-    // loudspeaker vs earpiece) and honor the speaker mute toggle on Web/Desktop.
+    // Keep remote audio tracks enabled on Android/iOS (with 0.15 soft-duck
+    // while reciting on built-in loudspeaker) and honor mute on Web/Desktop.
     _syncRemoteAudioOutput();
 
     MaglisPlatform.setSpeaker(true);
@@ -206,8 +230,18 @@ class MaglisPeerSession {
   }
 
   Future<T> runPeerExclusive<T>(String peerId, Future<T> Function() block) {
-    if (disposed) return Future.error(StateError('MaglisPeerSession disposed'));
+    if (disposed) return Future.error(const _PeerTaskCancelledException());
     return _taskQueue.run(peerId, block);
+  }
+
+  Future<void> _runPeerVoid(
+      String peerId, Future<void> Function() block) async {
+    if (disposed) return;
+    try {
+      await _taskQueue.run(peerId, block);
+    } on _PeerTaskCancelledException {
+      return;
+    }
   }
 
   void queueOutboundIce(String remoteId, Map<String, dynamic> candMap) {
@@ -233,13 +267,14 @@ class MaglisPeerSession {
   }
 
   Future<void> initiatePeerConnection(String remoteId) {
-    if (departedPeers.contains(remoteId)) return Future.value();
-    return runPeerExclusive(
+    if (disposed || departedPeers.contains(remoteId)) return Future.value();
+    return _runPeerVoid(
         remoteId, () => initiatePeerConnectionInternal(remoteId));
   }
 
   Future<void> initiatePeerConnectionInternal(String remoteId) async {
-    if (departedPeers.contains(remoteId) ||
+    if (disposed ||
+        departedPeers.contains(remoteId) ||
         peers.containsKey(remoteId) ||
         negotiatingPeers.contains(remoteId)) {
       return;
@@ -267,8 +302,12 @@ class MaglisPeerSession {
         RTCSessionDescription(mungedSdp, offer.type),
       );
       await sendSignal('offer', targetId: remoteId, data: {'sdp': mungedSdp});
+    } on _PeerTaskCancelledException {
+      return;
     } catch (e) {
-      debugPrint('[MaglisPeerSession] initiatePeerConnection error: $e');
+      if (kDebugMode) {
+        debugPrint('[MaglisPeerSession] initiatePeerConnection error: $e');
+      }
       await cleanupPeerInternal(remoteId);
     } finally {
       negotiatingPeers.remove(remoteId);
@@ -279,25 +318,69 @@ class MaglisPeerSession {
     if (peers.containsKey(remoteId)) {
       await cleanupPeerInternal(remoteId, isReconnecting: true);
       await Future.delayed(const Duration(milliseconds: 150));
+      if (disposed || departedPeers.contains(remoteId)) {
+        throw const _PeerTaskCancelledException();
+      }
     }
     final pc = await createPeerConnection(MaglisConfigManager.rtcConfig);
+    if (disposed || departedPeers.contains(remoteId)) {
+      try {
+        await pc.close();
+      } catch (_) {}
+      try {
+        await pc.dispose();
+      } catch (_) {}
+      throw const _PeerTaskCancelledException();
+    }
     peers[remoteId] = pc;
     remoteDescSet[remoteId] = false;
     iceQueues.putIfAbsent(remoteId, () => []);
 
     // Ensure local stream is active before adding to peer
     if (localStream == null || localStream!.getAudioTracks().isEmpty) {
+      final hasExternal = await MaglisPlatform.hasExternalAudioDevice();
+      MediaStream? acquired;
       try {
-        localStream = await navigator.mediaDevices.getUserMedia(
-          MaglisMediaHelper.buildAudioConstraints(),
+        acquired = await navigator.mediaDevices.getUserMedia(
+          MaglisMediaHelper.buildAudioConstraints(
+            useEchoCancellation: !hasExternal,
+          ),
         );
       } catch (_) {
-        try {
-          localStream = await navigator.mediaDevices.getUserMedia({
-            'audio': true,
-            'video': false,
-          });
-        } catch (_) {}
+        if (!disposed) {
+          try {
+            acquired = await navigator.mediaDevices.getUserMedia({
+              'audio': true,
+              'video': false,
+            });
+          } catch (_) {}
+        }
+      }
+      if (disposed || departedPeers.contains(remoteId)) {
+        if (acquired != null) {
+          for (final t in acquired.getTracks()) {
+            try {
+              await t.stop();
+            } catch (_) {}
+          }
+          try {
+            await acquired.dispose();
+          } catch (_) {}
+        }
+        if (identical(peers[remoteId], pc)) {
+          peers.remove(remoteId);
+          remoteDescSet.remove(remoteId);
+          try {
+            await pc.close();
+          } catch (_) {}
+          try {
+            await pc.dispose();
+          } catch (_) {}
+        }
+        throw const _PeerTaskCancelledException();
+      }
+      if (acquired != null) {
+        localStream = acquired;
       }
     }
 
@@ -314,7 +397,9 @@ class MaglisPeerSession {
             await pc.addTrack(track, localStream!);
           }
         } catch (e) {
-          debugPrint('[MaglisPeerSession] addTrack error: $e');
+          if (kDebugMode) {
+            debugPrint('[MaglisPeerSession] addTrack error: $e');
+          }
         }
       }
     }
@@ -416,7 +501,7 @@ class MaglisPeerSession {
         peerStates[remoteId] =
             RTCIceConnectionState.RTCIceConnectionStateConnected;
         if (!disposed) {
-          onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+          onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
         }
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         lastSeenPeerMs[remoteId] = 0;
@@ -460,7 +545,7 @@ class MaglisPeerSession {
         }
         if (!kIsWeb) {
           unawaited(
-            Helper.setVolume(remoteOn ? 1.0 : 0.0, ev.track).catchError((_) {}),
+            Helper.setVolume(_remoteAudioVolume, ev.track).catchError((_) {}),
           );
         }
         if (peerStates[remoteId] !=
@@ -468,7 +553,7 @@ class MaglisPeerSession {
           peerStates[remoteId] =
               RTCIceConnectionState.RTCIceConnectionStateConnected;
           if (!disposed) {
-            onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+            onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
           }
         }
         MaglisPlatform.setSpeaker(true);
@@ -488,9 +573,8 @@ class MaglisPeerSession {
   }
 
   Future<void> triggerIceRestart(String remoteId) {
-    if (departedPeers.contains(remoteId)) return Future.value();
-    return runPeerExclusive(
-        remoteId, () => triggerIceRestartInternal(remoteId));
+    if (disposed || departedPeers.contains(remoteId)) return Future.value();
+    return _runPeerVoid(remoteId, () => triggerIceRestartInternal(remoteId));
   }
 
   Future<void> triggerIceRestartInternal(String remoteId) async {
@@ -499,6 +583,7 @@ class MaglisPeerSession {
     if (isRestartInProgress[remoteId] == true) return;
     isRestartInProgress[remoteId] = true;
     sentCandidateKeys[remoteId]?.clear();
+    bool restartSent = false;
     try {
       final curSigState = await pc.getSignalingState() ?? pc.signalingState;
       if (curSigState != RTCSignalingState.RTCSignalingStateStable) {
@@ -549,24 +634,30 @@ class MaglisPeerSession {
         await sendSignal('reconnect_request',
             targetId: remoteId, data: {'iceRestart': true});
       }
+      restartSent = true;
     } catch (e) {
-      debugPrint('[MaglisPeerSession] restartIce error: $e');
+      if (kDebugMode) {
+        debugPrint('[MaglisPeerSession] restartIce error: $e');
+      }
       await cleanupPeerInternal(remoteId);
       await sendSignal('beacon', targetId: remoteId, data: const {});
     } finally {
-      iceRestartGraceTimers[remoteId]?.cancel();
-      iceRestartGraceTimers[remoteId] =
-          Timer(const Duration(milliseconds: 2500), () {
+      if (restartSent) {
+        iceRestartGraceTimers[remoteId]?.cancel();
+        iceRestartGraceTimers[remoteId] =
+            Timer(const Duration(milliseconds: 2500), () {
+          isRestartInProgress[remoteId] = false;
+          iceRestartGraceTimers.remove(remoteId);
+        });
+      } else {
         isRestartInProgress[remoteId] = false;
-        iceRestartGraceTimers.remove(remoteId);
-      });
+      }
     }
   }
 
   Future<void> recoverDataChannel(String remoteId) {
-    if (departedPeers.contains(remoteId)) return Future.value();
-    return runPeerExclusive(
-        remoteId, () => recoverDataChannelInternal(remoteId));
+    if (disposed || departedPeers.contains(remoteId)) return Future.value();
+    return _runPeerVoid(remoteId, () => recoverDataChannelInternal(remoteId));
   }
 
   Future<void> recoverDataChannelInternal(String remoteId) async {
@@ -629,13 +720,20 @@ class MaglisPeerSession {
           'dcRecovery': true,
         });
       } catch (e) {
-        debugPrint('[MaglisPeerSession] recoverDataChannel error: $e');
+        if (kDebugMode) {
+          debugPrint('[MaglisPeerSession] recoverDataChannel error: $e');
+        }
       } finally {
         negotiatingPeers.remove(remoteId);
       }
     } else {
-      sendSignal('reconnect_request',
-          targetId: remoteId, data: {'reason': 'dc_recovery'});
+      unawaited(
+        sendSignal(
+          'reconnect_request',
+          targetId: remoteId,
+          data: {'reason': 'dc_recovery'},
+        ),
+      );
     }
   }
 
@@ -726,7 +824,7 @@ class MaglisPeerSession {
       peerStates[remoteId] =
           RTCIceConnectionState.RTCIceConnectionStateConnected;
       if (!disposed) {
-        onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+        onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
       }
       checkSocketSleepState();
 
@@ -738,7 +836,9 @@ class MaglisPeerSession {
 
       // Hedged 350ms follow-up snapshot + peer gossip guarantees state and mesh synchronization
       // even if initial frame was sent before remote listener binding or concurrent peer negotiation completed.
-      Future.delayed(const Duration(milliseconds: 350), () {
+      _catchupTimers[remoteId]?.cancel();
+      _catchupTimers[remoteId] = Timer(const Duration(milliseconds: 350), () {
+        _catchupTimers.remove(remoteId);
         if (!disposed &&
             channels[remoteId] == dc &&
             dc.state == RTCDataChannelState.RTCDataChannelOpen) {
@@ -776,7 +876,7 @@ class MaglisPeerSession {
         peerStates[remoteId] =
             RTCIceConnectionState.RTCIceConnectionStateConnected;
         if (!disposed) {
-          onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+          onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
         }
       }
       if (msg.isBinary) {
@@ -902,7 +1002,7 @@ class MaglisPeerSession {
           peerStates[pkt.senderId] =
               RTCIceConnectionState.RTCIceConnectionStateConnected;
           if (!disposed) {
-            onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+            onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
           }
         }
       }
@@ -1059,9 +1159,9 @@ class MaglisPeerSession {
     bool isIceRestart = false,
     bool isDataChannelRecovery = false,
   }) async {
-    if (departedPeers.contains(remoteId)) return;
-    return runPeerExclusive(remoteId, () async {
-      if (departedPeers.contains(remoteId)) return;
+    if (disposed || departedPeers.contains(remoteId)) return;
+    return _runPeerVoid(remoteId, () async {
+      if (disposed || departedPeers.contains(remoteId)) return;
       if (!peers.containsKey(remoteId) && peers.length >= maxRemotePeers) {
         return;
       }
@@ -1096,6 +1196,9 @@ class MaglisPeerSession {
         return;
       }
       negotiatingPeers.add(remoteId);
+      if (isIceRestart) {
+        sentCandidateKeys[remoteId]?.clear();
+      }
       try {
         var pc = peers[remoteId] ?? await createPeerInternal(remoteId);
         final curSigState = await pc.getSignalingState() ?? pc.signalingState;
@@ -1105,6 +1208,7 @@ class MaglisPeerSession {
             // Local peer has higher ID and yields to lower ID peer.
             // Reset peer connection cleanly to accept remote offer without native rollback crash.
             await cleanupPeerInternal(remoteId, isReconnecting: true);
+            negotiatingPeers.add(remoteId);
             pc = await createPeerInternal(remoteId);
           } else {
             // Local peer has lower ID (designated offerer); its offer takes precedence
@@ -1160,18 +1264,33 @@ class MaglisPeerSession {
         await flushIceQueue(remoteId);
         await sendSignal('answer',
             targetId: remoteId, data: {'sdp': mungedSdp});
+      } on _PeerTaskCancelledException {
+        return;
       } catch (e) {
-        debugPrint('[MaglisPeerSession] handleOffer SDP exchange error: $e');
+        if (kDebugMode) {
+          debugPrint('[MaglisPeerSession] handleOffer SDP exchange error: $e');
+        }
         await cleanupPeerInternal(remoteId);
       } finally {
         negotiatingPeers.remove(remoteId);
+      }
+
+      if (renegotiatePending.remove(remoteId) &&
+          !disposed &&
+          !departedPeers.contains(remoteId)) {
+        if (isInitiator) {
+          unawaited(triggerIceRestart(remoteId));
+        } else {
+          unawaited(sendSignal('reconnect_request',
+              targetId: remoteId, data: {'iceRestart': true}));
+        }
       }
     });
   }
 
   Future<void> handleAnswer(String remoteId, String sdp) async {
-    if (departedPeers.contains(remoteId)) return;
-    return runPeerExclusive(remoteId, () async {
+    if (disposed || departedPeers.contains(remoteId)) return;
+    return _runPeerVoid(remoteId, () async {
       final pc = peers[remoteId];
       if (pc == null || disposed || departedPeers.contains(remoteId)) return;
       if (answerInFlight[remoteId] == true) return;
@@ -1187,7 +1306,9 @@ class MaglisPeerSession {
         remoteDescSet[remoteId] = true;
         await flushIceQueue(remoteId);
       } catch (e) {
-        debugPrint('[MaglisPeerSession] setRemoteDescription answer error: $e');
+        if (kDebugMode) {
+          debugPrint('[MaglisPeerSession] setRemoteDescription answer error: $e');
+        }
       } finally {
         answerInFlight[remoteId] = false;
       }
@@ -1203,29 +1324,32 @@ class MaglisPeerSession {
 
   Future<void> handleIceBatch(String remoteId, List<dynamic> list) async {
     if (disposed || departedPeers.contains(remoteId)) return;
-    for (final item in list) {
-      if (item is Map) {
-        final candStr = item['candidate'] as String?;
-        if (!MaglisMediaHelper.isValidCandidate(candStr)) continue;
-        final cand = RTCIceCandidate(
-          candStr,
-          item['sdpMid'] as String?,
-          item['sdpMLineIndex'] as int?,
-        );
-        if (remoteDescSet[remoteId] == true && peers[remoteId] != null) {
-          try {
-            await peers[remoteId]!.addCandidate(cand);
-          } catch (_) {
+    return _runPeerVoid(remoteId, () async {
+      if (disposed || departedPeers.contains(remoteId)) return;
+      for (final item in list) {
+        if (item is Map) {
+          final candStr = item['candidate'] as String?;
+          if (!MaglisMediaHelper.isValidCandidate(candStr)) continue;
+          final cand = RTCIceCandidate(
+            candStr,
+            item['sdpMid'] as String?,
+            item['sdpMLineIndex'] as int?,
+          );
+          if (remoteDescSet[remoteId] == true && peers[remoteId] != null) {
+            try {
+              await peers[remoteId]!.addCandidate(cand);
+            } catch (_) {
+              iceQueues.putIfAbsent(remoteId, () => []).add(cand);
+            }
+          } else {
             iceQueues.putIfAbsent(remoteId, () => []).add(cand);
           }
-        } else {
-          iceQueues.putIfAbsent(remoteId, () => []).add(cand);
         }
       }
-    }
+    });
   }
 
-  void sendPacket(MaglisPacket packet, {bool throttle = false}) {
+  void sendPacket(MaglisPacket packet) {
     if (disposed) return;
     final bytes = packet.packBinary();
     final bool isVitalFloorEvent = packet.type == MaglisPacketType.floorClaim ||
@@ -1238,14 +1362,32 @@ class MaglisPeerSession {
 
   Future<void> setMicMuted(bool muted) async {
     isMicMuted = muted;
+    if (disposed) return;
     if (!muted &&
         (localStream == null || localStream!.getAudioTracks().isEmpty)) {
+      final hasExternal = await MaglisPlatform.hasExternalAudioDevice();
+      if (disposed) return;
       try {
-        localStream = await navigator.mediaDevices.getUserMedia(
-          MaglisMediaHelper.buildAudioConstraints(),
+        final acquired = await navigator.mediaDevices.getUserMedia(
+          MaglisMediaHelper.buildAudioConstraints(
+            useEchoCancellation: !hasExternal,
+          ),
         );
+        if (disposed) {
+          for (final t in acquired.getTracks()) {
+            try {
+              await t.stop();
+            } catch (_) {}
+          }
+          try {
+            await acquired.dispose();
+          } catch (_) {}
+          return;
+        }
+        localStream = acquired;
         for (final entry
             in List<MapEntry<String, RTCPeerConnection>>.from(peers.entries)) {
+          if (disposed) return;
           if (localStream != null) {
             for (final track in localStream!.getAudioTracks()) {
               track.enabled = true;
@@ -1262,10 +1404,10 @@ class MaglisPeerSession {
           }
           final isInitiator = localPeerId.compareTo(entry.key) < 0;
           if (isInitiator) {
-            triggerIceRestart(entry.key);
+            unawaited(triggerIceRestart(entry.key));
           } else {
-            sendSignal('reconnect_request',
-                targetId: entry.key, data: {'iceRestart': true});
+            unawaited(sendSignal('reconnect_request',
+                targetId: entry.key, data: {'iceRestart': true}));
           }
         }
       } catch (_) {}
@@ -1298,7 +1440,7 @@ class MaglisPeerSession {
   }
 
   Future<void> cleanupPeer(String peerId) {
-    return runPeerExclusive(peerId, () => cleanupPeerInternal(peerId));
+    return _runPeerVoid(peerId, () => cleanupPeerInternal(peerId));
   }
 
   Future<void> cleanupPeerInternal(String peerId,
@@ -1310,6 +1452,7 @@ class MaglisPeerSession {
     pendingOutboundCandidates.remove(peerId);
     iceDebounceTimers.remove(peerId)?.cancel();
     iceRestartGraceTimers.remove(peerId)?.cancel();
+    _catchupTimers.remove(peerId)?.cancel();
     recoveryWindows.remove(peerId)?.cancel();
     sentCandidateKeys.remove(peerId);
     reconnectAttempts.remove(peerId);
@@ -1335,6 +1478,12 @@ class MaglisPeerSession {
     if (streams != null) {
       for (final s in streams) {
         try {
+          for (final t in s.getTracks()) {
+            try {
+              t.enabled = false;
+              await t.stop();
+            } catch (_) {}
+          }
           await s.dispose();
         } catch (_) {}
       }
@@ -1353,6 +1502,9 @@ class MaglisPeerSession {
       for (final t in tracks) {
         t.enabled = false;
         unawaited(Helper.setVolume(0.0, t).catchError((_) {}));
+        try {
+          await t.stop();
+        } catch (_) {}
       }
     }
 
@@ -1396,13 +1548,16 @@ class MaglisPeerSession {
     }
 
     if (!disposed) {
-      onStatesChanged(Map.unmodifiable(Map.from(peerStates)));
+      onStatesChanged(
+          Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
     }
   }
 
   Future<void> dispose() async {
     disposed = true;
     MaglisPlatform.speakerNotifier.removeListener(_onSpeakerPreferenceChanged);
+    MaglisPlatform.hasExternalOutputNotifier
+        .removeListener(_onAudioRouteChanged);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     for (final timer in List<Timer>.from(iceDebounceTimers.values)) {
@@ -1413,6 +1568,10 @@ class MaglisPeerSession {
       timer.cancel();
     }
     iceRestartGraceTimers.clear();
+    for (final timer in List<Timer>.from(_catchupTimers.values)) {
+      timer.cancel();
+    }
+    _catchupTimers.clear();
     for (final window
         in List<MaglisPeerRecoveryWindow>.from(recoveryWindows.values)) {
       window.cancel();
@@ -1442,7 +1601,7 @@ class MaglisPeerSession {
       localStream = null;
     } catch (_) {}
 
-    // 2. Clear all DataChannels callbacks
+    // 2. Detach DataChannel callbacks (leave in map so cleanupPeerInternal closes open channels)
     for (final dc in List<RTCDataChannel>.from(channels.values)) {
       try {
         dc.onDataChannelState = null;
@@ -1450,15 +1609,29 @@ class MaglisPeerSession {
         dc.onBufferedAmountLow = null;
       } catch (_) {}
     }
-    channels.clear();
 
-    // 3. Tear down all peer connections and remote audio tracks
+    // 3. Tear down all peer connections, DataChannels, and remote audio tracks
     for (final id in List<String>.from(peers.keys)) {
       await cleanupPeerInternal(id);
     }
+    // Close any orphan DataChannels whose PeerConnection was already removed
+    for (final dc in List<RTCDataChannel>.from(channels.values)) {
+      try {
+        if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+          await dc.close();
+        }
+      } catch (_) {}
+    }
+    channels.clear();
     for (final list in List<List<MediaStream>>.from(remoteStreams.values)) {
       for (final s in list) {
         try {
+          for (final t in s.getTracks()) {
+            try {
+              t.enabled = false;
+              await t.stop();
+            } catch (_) {}
+          }
           await s.dispose();
         } catch (_) {}
       }
@@ -1490,7 +1663,9 @@ class MaglisPeerSession {
         }
         renderer.srcObject = stream;
       } catch (e) {
-        debugPrint('[MaglisPeerSession] Web audio renderer error: $e');
+        if (kDebugMode) {
+          debugPrint('[MaglisPeerSession] Web audio renderer error: $e');
+        }
       }
     }());
   }
@@ -1600,7 +1775,7 @@ class PeerTaskQueue {
     if (queue != null) {
       for (final t in queue) {
         if (!t.completer.isCompleted) {
-          t.completer.completeError(StateError('Peer $peerId queue cancelled'));
+          t.completer.completeError(const _PeerTaskCancelledException());
         }
       }
     }
@@ -1612,8 +1787,7 @@ class PeerTaskQueue {
       if (queue != null) {
         for (final t in queue) {
           if (!t.completer.isCompleted) {
-            t.completer
-                .completeError(StateError('Peer $peerId queue cancelled'));
+            t.completer.completeError(const _PeerTaskCancelledException());
           }
         }
       }
@@ -1621,6 +1795,10 @@ class PeerTaskQueue {
     _queues.clear();
     _running.clear();
   }
+}
+
+class _PeerTaskCancelledException implements Exception {
+  const _PeerTaskCancelledException();
 }
 
 class _QueuedTask {

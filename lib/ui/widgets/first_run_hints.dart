@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/app_state.dart';
 import '../../core/onboarding_coach.dart';
+import '../../core/platform_utils.dart';
 import '../design/ui_style.dart';
 
 /// Main-screen non-blocking coach-mark host driven by [OnboardingCoach].
@@ -79,7 +80,7 @@ class _FirstRunHintsState extends State<FirstRunHints> {
     ),
   ];
 
-  static final _CoachStep _recordingToolsStep = _CoachStep(
+  static const _CoachStep _recordingToolsStep = _CoachStep(
     icon: Icons.tune_rounded,
     titleAr: 'أدوات التلاوة والحفظ',
     titleEn: 'Tajweed & memorization tools',
@@ -100,17 +101,42 @@ class _FirstRunHintsState extends State<FirstRunHints> {
 
   int _openingIndex = 0;
   Timer? _gateTimer;
+  bool _openingGateWaiting = false;
+  late final Listenable _listenable = Listenable.merge([
+    OnboardingCoach.instance,
+    AppState.instance.themeAndLanguageListenable,
+  ]);
 
   @override
   void initState() {
     super.initState();
+    AppModalRouteObserver.instance.activeModalsNotifier
+        .addListener(_onModalStateChanged);
     _scheduleOpeningGate();
+  }
+
+  @override
+  void didUpdateWidget(covariant FirstRunHints oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_openingGateWaiting && oldWidget.isRecording && !widget.isRecording) {
+      _tryShowOpeningTour();
+    }
   }
 
   @override
   void dispose() {
     _gateTimer?.cancel();
+    AppModalRouteObserver.instance.activeModalsNotifier
+        .removeListener(_onModalStateChanged);
     super.dispose();
+  }
+
+  void _onModalStateChanged() {
+    if (_openingGateWaiting && !AppModalRouteObserver.instance.isModalOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _tryShowOpeningTour();
+      });
+    }
   }
 
   /// Waits calmly until startup/theme dialogs close before requesting Phase 1.
@@ -123,15 +149,21 @@ class _FirstRunHintsState extends State<FirstRunHints> {
     if (!mounted) return;
     final coach = OnboardingCoach.instance;
     await coach.ensureLoaded();
-    if (!mounted || coach.isSeen(CoachTipId.openingTour)) return;
-
-    // Wait while theme picker or any startup dialog is covering this screen.
-    final bool isTopRoute = ModalRoute.of(context)?.isCurrent ?? true;
-    if (!isTopRoute || widget.isRecording) {
-      _gateTimer = Timer(const Duration(milliseconds: 900), _tryShowOpeningTour);
+    if (!mounted || coach.isSeen(CoachTipId.openingTour)) {
+      _openingGateWaiting = false;
       return;
     }
 
+    // Wait while theme picker or any startup dialog is covering this screen.
+    final bool isTopRoute = ModalRoute.of(context)?.isCurrent ?? true;
+    if (AppModalRouteObserver.instance.isModalOpen ||
+        !isTopRoute ||
+        widget.isRecording) {
+      _openingGateWaiting = true;
+      return;
+    }
+
+    _openingGateWaiting = false;
     await coach.requestMainTip(CoachTipId.openingTour);
   }
 
@@ -148,11 +180,7 @@ class _FirstRunHintsState extends State<FirstRunHints> {
   Widget build(BuildContext context) {
     final coach = OnboardingCoach.instance;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        coach,
-        AppState.instance.themeNotifier,
-        AppState.instance.languageNotifier,
-      ]),
+      listenable: _listenable,
       builder: (context, _) {
         final ThemeColors c = AppState.instance.colors;
         final bool isDark = AppState.instance.isDarkMode;
@@ -245,6 +273,11 @@ class ContextualInlineTip extends StatefulWidget {
 }
 
 class _ContextualInlineTipState extends State<ContextualInlineTip> {
+  late final Listenable _listenable = Listenable.merge([
+    OnboardingCoach.instance,
+    AppState.instance.themeAndLanguageListenable,
+  ]);
+
   @override
   void initState() {
     super.initState();
@@ -255,11 +288,7 @@ class _ContextualInlineTipState extends State<ContextualInlineTip> {
   Widget build(BuildContext context) {
     final coach = OnboardingCoach.instance;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        coach,
-        AppState.instance.themeNotifier,
-        AppState.instance.languageNotifier,
-      ]),
+      listenable: _listenable,
       builder: (context, _) {
         if (!coach.isLoaded || coach.isSeen(widget.tipId)) {
           return const SizedBox.shrink();
@@ -532,6 +561,14 @@ class _CoachBubbleCard extends StatelessWidget {
 }
 
 class _PointerTailPainter extends CustomPainter {
+  static final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _strokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0
+    ..strokeJoin = StrokeJoin.round;
+  static final Path _fillPath = Path();
+  static final Path _strokePath = Path();
+
   final Color fill;
   final Color border;
   final bool pointsUp;
@@ -547,45 +584,39 @@ class _PointerTailPainter extends CustomPainter {
     final double w = size.width;
     final double h = size.height;
 
-    final Path path = Path();
+    _fillPath.reset();
     if (pointsUp) {
-      path.moveTo(0, h + 1);
-      path.lineTo(w * 0.5, 0);
-      path.lineTo(w, h + 1);
-      path.close();
+      _fillPath
+        ..moveTo(0, h + 1)
+        ..lineTo(w * 0.5, 0)
+        ..lineTo(w, h + 1)
+        ..close();
     } else {
-      path.moveTo(0, -1);
-      path.lineTo(w * 0.5, h);
-      path.lineTo(w, -1);
-      path.close();
+      _fillPath
+        ..moveTo(0, -1)
+        ..lineTo(w * 0.5, h)
+        ..lineTo(w, -1)
+        ..close();
     }
 
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = fill
-        ..style = PaintingStyle.fill,
-    );
+    _fillPaint.color = fill;
+    canvas.drawPath(_fillPath, _fillPaint);
 
-    final Path strokePath = Path();
+    _strokePath.reset();
     if (pointsUp) {
-      strokePath.moveTo(0.5, h);
-      strokePath.lineTo(w * 0.5, 0.5);
-      strokePath.lineTo(w - 0.5, h);
+      _strokePath
+        ..moveTo(0.5, h)
+        ..lineTo(w * 0.5, 0.5)
+        ..lineTo(w - 0.5, h);
     } else {
-      strokePath.moveTo(0.5, 0);
-      strokePath.lineTo(w * 0.5, h - 0.5);
-      strokePath.lineTo(w - 0.5, 0);
+      _strokePath
+        ..moveTo(0.5, 0)
+        ..lineTo(w * 0.5, h - 0.5)
+        ..lineTo(w - 0.5, 0);
     }
 
-    canvas.drawPath(
-      strokePath,
-      Paint()
-        ..color = border
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
-        ..strokeJoin = StrokeJoin.round,
-    );
+    _strokePaint.color = border;
+    canvas.drawPath(_strokePath, _strokePaint);
   }
 
   @override

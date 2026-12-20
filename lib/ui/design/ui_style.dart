@@ -218,6 +218,14 @@ class MeetingLogoIcon extends StatelessWidget {
 }
 
 class _MeetingLogoPainter extends CustomPainter {
+  static final Paint _bodyPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+  static final Paint _lensPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+  static final Path _lensPath = Path();
+
   final Color color;
   final Color lensColor;
 
@@ -240,14 +248,12 @@ class _MeetingLogoPainter extends CustomPainter {
       bottomLeft: Radius.circular(h * 0.22),
       bottomRight: Radius.circular(h * 0.10),
     );
-    final Paint bodyPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    canvas.drawRRect(body, bodyPaint);
+    _bodyPaint.color = color;
+    canvas.drawRRect(body, _bodyPaint);
 
     // 2. Compact Zoom trapezoidal lens nestled closely to the right of body.
-    final Path lens = Path()
+    _lensPath
+      ..reset()
       ..moveTo(w * 0.70, h * 0.425)
       ..quadraticBezierTo(w * 0.70, h * 0.39, w * 0.735, h * 0.365)
       ..lineTo(w * 0.885, h * 0.27)
@@ -258,55 +264,14 @@ class _MeetingLogoPainter extends CustomPainter {
       ..quadraticBezierTo(w * 0.70, h * 0.61, w * 0.70, h * 0.575)
       ..close();
 
-    final Paint lensPaint = Paint()
-      ..color = lensColor
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    canvas.drawPath(lens, lensPaint);
+    _lensPaint.color = lensColor;
+    canvas.drawPath(_lensPath, _lensPaint);
   }
 
   @override
   bool shouldRepaint(covariant _MeetingLogoPainter old) =>
       old.color != color || old.lensColor != lensColor;
 }
-
-/// Zoom's iconic rounded-squircle meeting badge, themed natively to Natlu's
-/// Light, Sepia, and Dark palettes.
-class MeetingLogoBadge extends StatelessWidget {
-  final double size;
-  final Color? color;
-  final Color? iconColor;
-
-  const MeetingLogoBadge({
-    super.key,
-    this.size = 40,
-    this.color,
-    this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    final Color base = color ?? c.primary;
-    final Color fg = iconColor ?? c.onPrimary;
-
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: base,
-        borderRadius: BorderRadius.circular(size * 0.26),
-      ),
-      alignment: Alignment.center,
-      child: MeetingLogoIcon(
-        size: size * 0.58,
-        color: fg,
-        lensColor: fg,
-      ),
-    );
-  }
-}
-
 
 class UiIconBadge extends StatelessWidget {
   final IconData icon;
@@ -443,24 +408,6 @@ class UiChevron extends StatelessWidget {
   }
 }
 
-/// Forward arrow that flips with the reading direction (CTA affordance).
-class UiForwardArrow extends StatelessWidget {
-  final Color color;
-  final double size;
-
-  const UiForwardArrow({super.key, required this.color, this.size = 20});
-
-  @override
-  Widget build(BuildContext context) {
-    return Icon(
-      AppState.instance.isArabic
-          ? Icons.arrow_back_rounded
-          : Icons.arrow_forward_rounded,
-      size: size,
-      color: color,
-    );
-  }
-}
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ELEVATION & MOTION PRIMITIVES
@@ -475,13 +422,6 @@ abstract final class UiShadow {
         ),
       ];
 
-  static List<BoxShadow> floating(bool isDark) => [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.10),
-          blurRadius: 16,
-          offset: const Offset(0, 6),
-        ),
-      ];
 
   static List<BoxShadow> upward(bool isDark) => [
         BoxShadow(
@@ -521,11 +461,17 @@ class UiPressable extends StatefulWidget {
 }
 
 class _UiPressableState extends State<UiPressable> {
-  bool _down = false;
+  final ValueNotifier<bool> _down = ValueNotifier<bool>(false);
 
   void _set(bool value) {
-    if (_down == value || !mounted) return;
-    setState(() => _down = value);
+    if (_down.value == value || !mounted) return;
+    _down.value = value;
+  }
+
+  @override
+  void dispose() {
+    _down.dispose();
+    super.dispose();
   }
 
   @override
@@ -541,11 +487,15 @@ class _UiPressableState extends State<UiPressable> {
               widget.onTap!();
             },
       onLongPress: widget.onLongPress,
-      child: AnimatedScale(
-        scale: _down ? widget.scale : 1.0,
-        duration: UiMotion.instant,
-        curve: Curves.easeOutCubic,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _down,
         child: widget.child,
+        builder: (context, down, child) => AnimatedScale(
+          scale: down ? widget.scale : 1.0,
+          duration: UiMotion.instant,
+          curve: Curves.easeOutCubic,
+          child: child,
+        ),
       ),
     );
   }
@@ -584,6 +534,39 @@ class _UiAutoTextState extends State<UiAutoText> {
   double? _cachedWidth;
   String? _cachedText;
   double? _cachedScale;
+  TextStyle? _cachedStyle;
+  int? _cachedMaxLines;
+  double? _cachedMinFontSize;
+  double? _cachedStep;
+  double? _cachedMaxHeight;
+  TextAlign? _cachedTextAlign;
+  TextDirection? _cachedDir;
+
+  bool _fits(
+    double size,
+    double width,
+    TextDirection dir,
+    TextScaler scaler,
+  ) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: widget.text,
+        style: widget.style.copyWith(fontSize: size),
+      ),
+      maxLines: widget.maxLines,
+      textDirection: dir,
+      textAlign: widget.textAlign,
+      textScaler: scaler,
+    );
+    try {
+      tp.layout(maxWidth: width);
+      final bool fitsHeight =
+          widget.maxHeight == null || tp.height <= widget.maxHeight!;
+      return !tp.didExceedMaxLines && fitsHeight;
+    } finally {
+      tp.dispose();
+    }
+  }
 
   double _resolveSize(
     BuildContext context,
@@ -591,36 +574,53 @@ class _UiAutoTextState extends State<UiAutoText> {
     TextScaler scaler,
   ) {
     final double scaleKey = scaler.scale(1000) / 1000;
+    final TextDirection dir =
+        widget.textDirection ?? Directionality.of(context);
     if (_cachedSize != null &&
         _cachedWidth == width &&
         _cachedText == widget.text &&
-        _cachedScale == scaleKey) {
+        _cachedScale == scaleKey &&
+        _cachedStyle == widget.style &&
+        _cachedMaxLines == widget.maxLines &&
+        _cachedMinFontSize == widget.minFontSize &&
+        _cachedStep == widget.step &&
+        _cachedMaxHeight == widget.maxHeight &&
+        _cachedTextAlign == widget.textAlign &&
+        _cachedDir == dir) {
       return _cachedSize!;
     }
     final double base = widget.style.fontSize ?? 14;
-    final TextDirection dir =
-        widget.textDirection ?? Directionality.of(context);
+    final double step = widget.step > 0 ? widget.step : 0.5;
     double size = base;
-    while (size > widget.minFontSize) {
-      final tp = TextPainter(
-        text: TextSpan(
-          text: widget.text,
-          style: widget.style.copyWith(fontSize: size),
-        ),
-        maxLines: widget.maxLines,
-        textDirection: dir,
-        textAlign: widget.textAlign,
-        textScaler: scaler,
-      )..layout(maxWidth: width);
-      final bool fitsHeight =
-          widget.maxHeight == null || tp.height <= widget.maxHeight!;
-      if (!tp.didExceedMaxLines && fitsHeight) break;
-      size -= widget.step;
+    if (base > widget.minFontSize && !_fits(base, width, dir, scaler)) {
+      final int maxSteps = ((base - widget.minFontSize) / step).ceil();
+      int lo = 1;
+      int hi = maxSteps;
+      int best = maxSteps;
+      while (lo <= hi) {
+        final int mid = (lo + hi) >> 1;
+        final double candidate =
+            (base - mid * step).clamp(widget.minFontSize, base);
+        if (_fits(candidate, width, dir, scaler)) {
+          best = mid;
+          hi = mid - 1;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      size = (base - best * step).clamp(widget.minFontSize, base);
     }
     _cachedSize = size;
     _cachedWidth = width;
     _cachedText = widget.text;
     _cachedScale = scaleKey;
+    _cachedStyle = widget.style;
+    _cachedMaxLines = widget.maxLines;
+    _cachedMinFontSize = widget.minFontSize;
+    _cachedStep = widget.step;
+    _cachedMaxHeight = widget.maxHeight;
+    _cachedTextAlign = widget.textAlign;
+    _cachedDir = dir;
     return size;
   }
 
@@ -642,140 +642,6 @@ class _UiAutoTextState extends State<UiAutoText> {
           style: widget.style.copyWith(fontSize: size),
         );
       },
-    );
-  }
-}
-
-/// Soft breathing ring drawn behind [child]. Respects system Reduce Motion and
-/// stops its ticker completely when [enabled] is false.
-class UiPulseRing extends StatefulWidget {
-  final Widget child;
-  final Color color;
-  final double size;
-  final double minScale;
-  final double maxScale;
-  final Duration duration;
-  final bool enabled;
-  final double strokeWidth;
-
-  const UiPulseRing({
-    super.key,
-    required this.child,
-    required this.color,
-    required this.size,
-    this.minScale = 0.92,
-    this.maxScale = 1.28,
-    this.duration = const Duration(milliseconds: 1700),
-    this.enabled = true,
-    this.strokeWidth = 2,
-  });
-
-  @override
-  State<UiPulseRing> createState() => _UiPulseRingState();
-}
-
-class _UiPulseRingState extends State<UiPulseRing>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  bool _reduceMotion = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(vsync: this, duration: widget.duration);
-    _sync();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final bool next = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (next != _reduceMotion) {
-      _reduceMotion = next;
-      _sync();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant UiPulseRing oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled != widget.enabled ||
-        oldWidget.duration != widget.duration) {
-      _controller.duration = widget.duration;
-      _sync();
-    }
-  }
-
-  void _sync() {
-    if (widget.enabled && !_reduceMotion) {
-      if (!_controller.isAnimating) _controller.repeat();
-    } else {
-      _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
-    if (_reduceMotion) {
-      return Stack(
-        alignment: Alignment.center,
-        clipBehavior: Clip.none,
-        children: [
-          Container(
-            width: widget.size + 8,
-            height: widget.size + 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: widget.color.withValues(alpha: 0.35),
-                width: widget.strokeWidth,
-              ),
-            ),
-          ),
-          widget.child,
-        ],
-      );
-    }
-    return RepaintBoundary(
-      child: Stack(
-        alignment: Alignment.center,
-        clipBehavior: Clip.none,
-        children: [
-          AnimatedBuilder(
-            animation: _controller,
-            builder: (context, _) {
-              final double t = Curves.easeOut.transform(_controller.value);
-              return Opacity(
-                opacity: (1.0 - t) * 0.45,
-                child: Transform.scale(
-                  scale: widget.minScale +
-                      (widget.maxScale - widget.minScale) * t,
-                  child: Container(
-                    width: widget.size,
-                    height: widget.size,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: widget.color,
-                        width: widget.strokeWidth,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-          widget.child,
-        ],
-      ),
     );
   }
 }

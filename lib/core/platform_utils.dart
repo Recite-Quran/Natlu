@@ -53,7 +53,7 @@ class AppModalRouteObserver extends NavigatorObserver {
   AppModalRouteObserver._();
   static final AppModalRouteObserver instance = AppModalRouteObserver._();
 
-  final ValueNotifier<int> _activeModalsCount = ValueNotifier<int>(0);
+  final Set<Route<dynamic>> _openModals = <Route<dynamic>>{};
 
   /// ValueNotifier indicating whether any modal bottom sheet, dialog, or popup is open.
   final ValueNotifier<bool> activeModalsNotifier = ValueNotifier<bool>(false);
@@ -64,7 +64,7 @@ class AppModalRouteObserver extends NavigatorObserver {
   bool _isModal(Route<dynamic> route) => route is PopupRoute;
 
   void _update() {
-    final bool open = _activeModalsCount.value > 0;
+    final bool open = _openModals.isNotEmpty;
     if (activeModalsNotifier.value != open) {
       activeModalsNotifier.value = open;
     }
@@ -74,7 +74,7 @@ class AppModalRouteObserver extends NavigatorObserver {
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
     if (_isModal(route)) {
-      _activeModalsCount.value++;
+      _openModals.add(route);
       _update();
     }
   }
@@ -82,7 +82,7 @@ class AppModalRouteObserver extends NavigatorObserver {
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
-    if (_isModal(route) && _activeModalsCount.value > 0) {
+    if (_isModal(route) && _openModals.contains(route)) {
       if (route is TransitionRoute &&
           route.animation != null &&
           !route.animation!.isDismissed) {
@@ -90,16 +90,16 @@ class AppModalRouteObserver extends NavigatorObserver {
         statusListener = (status) {
           if (status == AnimationStatus.dismissed) {
             route.animation?.removeStatusListener(statusListener);
-            if (_activeModalsCount.value > 0) {
-              _activeModalsCount.value--;
+            if (_openModals.remove(route)) {
               _update();
             }
           }
         };
         route.animation!.addStatusListener(statusListener);
       } else {
-        _activeModalsCount.value--;
-        _update();
+        if (_openModals.remove(route)) {
+          _update();
+        }
       }
     }
   }
@@ -107,8 +107,7 @@ class AppModalRouteObserver extends NavigatorObserver {
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didRemove(route, previousRoute);
-    if (_isModal(route) && _activeModalsCount.value > 0) {
-      _activeModalsCount.value--;
+    if (_isModal(route) && _openModals.remove(route)) {
       _update();
     }
   }
@@ -116,11 +115,11 @@ class AppModalRouteObserver extends NavigatorObserver {
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
-    if (oldRoute != null && _isModal(oldRoute) && _activeModalsCount.value > 0) {
-      _activeModalsCount.value--;
+    if (oldRoute != null && _isModal(oldRoute)) {
+      _openModals.remove(oldRoute);
     }
     if (newRoute != null && _isModal(newRoute)) {
-      _activeModalsCount.value++;
+      _openModals.add(newRoute);
     }
     _update();
   }

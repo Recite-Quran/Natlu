@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
 import '../../design/ui_style.dart';
@@ -41,6 +42,13 @@ class _ThemeOption {
 
 class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
   AppTheme? _selected;
+  Timer? _closeTimer;
+
+  @override
+  void dispose() {
+    _closeTimer?.cancel();
+    super.dispose();
+  }
 
   static const List<_ThemeOption> _options = [
     _ThemeOption(
@@ -78,7 +86,8 @@ class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
   void _pick(AppTheme theme) {
     setState(() => _selected = theme);
     AppState.instance.setTheme(theme);
-    Future.delayed(const Duration(milliseconds: 150), () {
+    _closeTimer?.cancel();
+    _closeTimer = Timer(const Duration(milliseconds: 150), () {
       if (mounted) widget.onThemeSelected();
     });
   }
@@ -88,7 +97,7 @@ class _ThemeSelectionDialogState extends State<ThemeSelectionDialog> {
     final app = AppState.instance;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      listenable: app.themeAndLanguageListenable,
       builder: (context, _) {
         final isAr = app.isArabic;
         final active = _selected ?? app.theme;
@@ -308,11 +317,19 @@ class SpeedSelectionDialog extends StatefulWidget {
 
 class _SpeedSelectionDialogState extends State<SpeedSelectionDialog> {
   int? _selectedIndex;
+  Timer? _closeTimer;
+
+  @override
+  void dispose() {
+    _closeTimer?.cancel();
+    super.dispose();
+  }
 
   void _selectSpeed(AppState app, int speedIndex) {
     setState(() => _selectedIndex = speedIndex);
     app.setAutoScrollSpeed(speedIndex);
-    Future.delayed(const Duration(milliseconds: 100), () {
+    _closeTimer?.cancel();
+    _closeTimer = Timer(const Duration(milliseconds: 100), () {
       if (mounted) widget.onSpeedSelected();
     });
   }
@@ -322,7 +339,7 @@ class _SpeedSelectionDialogState extends State<SpeedSelectionDialog> {
     final app = AppState.instance;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([app.themeNotifier, app.languageNotifier]),
+      listenable: app.themeAndLanguageListenable,
       builder: (context, _) {
         final c = app.colors;
         final isAr = app.isArabic;

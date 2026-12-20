@@ -61,6 +61,7 @@ class MaglisActiveSession {
   int? lastBroadcastSurah;
   int? lastBroadcastAyah;
   int? lastBroadcastWord;
+  final Set<int> sentErrorWordKeys = <int>{};
 
   MaglisActiveSession({
     required this.roomCode,
@@ -88,6 +89,7 @@ class MaglisActiveSession {
     lastFloorClaimRemoteOriginTs = 0;
     lastPreemptionRemindTs = 0;
     lastFloorReleaseOriginTsByPeer.clear();
+    sentErrorWordKeys.clear();
     await pktSub?.cancel();
     await stateSub?.cancel();
     await natSub?.cancel();

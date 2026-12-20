@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -8,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../core/app_state.dart';
 import '../core/onboarding_coach.dart';
 import '../core/maglis_link_service.dart';
+import '../core/platform_utils.dart';
 import '../maglis/maglis_controller.dart';
 import '../maglis/maglis_core.dart';
 import 'design/ui_style.dart';
@@ -28,11 +28,6 @@ Color _subtleFill(ThemeColors c, bool isDark) => isDark
 Color _hairlineBorder(ThemeColors c, bool isDark) => isDark
     ? Colors.white.withValues(alpha: 0.10)
     : c.text.withValues(alpha: 0.09);
-
-bool _isMobilePlatform() =>
-    !kIsWeb &&
-    (defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS);
 
 /// Quran Meeting Entry & Live Session Sheet — built directly on [AppBottomSheet].
 class MeetingScreen extends StatefulWidget {
@@ -97,8 +92,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
         });
       }
     }
-
-
   }
 
   void _onCodeChanged() {
@@ -120,16 +113,17 @@ class _MeetingScreenState extends State<MeetingScreen> {
 
   bool get _isAr => AppState.instance.isArabic;
 
-  bool get _isLocked => _busy || _joining || MaglisController.instance.isLeaving;
+  bool get _isLocked =>
+      _busy || _joining || MaglisController.instance.isLeaving;
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
   Future<void> _startNewMeeting() async {
     if (_isLocked) return;
     _codeFocus.unfocus();
-    OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry);
+    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry));
     setState(() => _busy = true);
-    HapticFeedback.mediumImpact();
+    unawaited(HapticFeedback.mediumImpact());
     final app = AppState.instance;
     final ok = await MaglisController.instance.startSession(
       isHost: true,
@@ -162,7 +156,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
       _codeCtrl.text = code;
     }
     _codeFocus.unfocus();
-    OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry);
+    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry));
     setState(() => _joining = true);
     final app = AppState.instance;
     final result = await MaglisController.instance.verifyAndJoinRoom(
@@ -174,7 +168,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
     if (!mounted) return;
     setState(() => _joining = false);
     if (result == MaglisJoinResult.success) {
-      HapticFeedback.mediumImpact();
+      unawaited(HapticFeedback.mediumImpact());
       unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
       final String msg = switch (result) {
@@ -182,9 +176,10 @@ class _MeetingScreenState extends State<MeetingScreen> {
           _isAr ? 'لم يتم العثور على هذا الاجتماع' : 'Meeting not found',
         MaglisJoinResult.full =>
           _isAr ? 'الاجتماع ممتلئ (٤ كحد أقصى)' : 'Meeting is full (max 4)',
-        _ => _isAr
-            ? 'تعذر الانضمام. تحقق من الاتصال وحاول مجدداً.'
-            : 'Could not join. Check connection and try again.',
+        _ =>
+          _isAr
+              ? 'تعذر الانضمام. تحقق من الاتصال وحاول مجدداً.'
+              : 'Could not join. Check connection and try again.',
       };
       _showToast(msg);
     }
@@ -195,7 +190,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       final code = _extractRoomCode(data?.text ?? '');
       if (code != null) {
-        HapticFeedback.selectionClick();
+        unawaited(HapticFeedback.selectionClick());
         _codeCtrl.value = TextEditingValue(
           text: code,
           selection: TextSelection.collapsed(offset: code.length),
@@ -357,7 +352,8 @@ class _MeetingEntryBody extends StatelessWidget {
         const ContextualInlineTip(
           tipId: CoachTipId.meetingEntry,
           textAr: 'أنشئ غرفة وشارك رمزها، أو أدخل رمزاً من ٥ أرقام للانضمام.',
-          textEn: 'Create a room and share its code, or enter a 5-digit code to join.',
+          textEn:
+              'Create a room and share its code, or enter a 5-digit code to join.',
           padding: EdgeInsets.fromLTRB(18, 4, 18, 2),
         ),
 
@@ -458,8 +454,9 @@ class _MeetingEntryBody extends StatelessWidget {
                         ),
                         decoration: InputDecoration(
                           hintText: isAr ? 'رمز الاجتماع' : 'Meeting ID',
-                          hintTextDirection:
-                              isAr ? TextDirection.rtl : TextDirection.ltr,
+                          hintTextDirection: isAr
+                              ? TextDirection.rtl
+                              : TextDirection.ltr,
                           hintStyle: UiType.caption(c.muted, size: 14),
                           filled: true,
                           fillColor: fieldFill,
@@ -606,10 +603,7 @@ class _CallSessionSheet extends StatefulWidget {
   final VoidCallback onHide;
   final Future<void> Function() onLeave;
 
-  const _CallSessionSheet({
-    required this.onHide,
-    required this.onLeave,
-  });
+  const _CallSessionSheet({required this.onHide, required this.onLeave});
 
   @override
   State<_CallSessionSheet> createState() => _CallSessionSheetState();
@@ -673,21 +667,18 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
   Future<void> _invite() async {
     final maglis = MaglisController.instance;
     if (maglis.participantCount >= 4) {
-      HapticFeedback.selectionClick();
+      unawaited(HapticFeedback.selectionClick());
       _showToast(_isAr ? 'الاجتماع ممتلئ (٤/٤)' : 'Meeting is full (4/4)');
       return;
     }
     final code = maglis.roomCode;
     if (code.isEmpty) return;
-    HapticFeedback.lightImpact();
-    OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom);
+    unawaited(HapticFeedback.lightImpact());
+    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom));
     final text = MaglisLinkService.formatInviteText(code, isArabic: _isAr);
     try {
       await SharePlus.instance.share(
-        ShareParams(
-          text: text,
-          sharePositionOrigin: _shareOrigin(),
-        ),
+        ShareParams(text: text, sharePositionOrigin: _shareOrigin()),
       );
     } catch (_) {
       if (mounted) _copyCode();
@@ -695,44 +686,48 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
   }
 
   Future<void> _toggleMic() async {
-    HapticFeedback.lightImpact();
+    unawaited(HapticFeedback.lightImpact());
     await MaglisController.instance.toggleMic();
     if (mounted) setState(() {});
   }
 
   Future<void> _toggleSpeaker() async {
-    HapticFeedback.lightImpact();
+    unawaited(HapticFeedback.lightImpact());
     final next = !MaglisPlatform.isSpeakerOn;
     await MaglisPlatform.setUserSpeaker(next);
     if (!mounted) return;
     _showToast(
       next
           ? (_isAr ? 'مكبر الصوت مفعّل' : 'Speaker on')
-          : (_isMobilePlatform()
-              ? (_isAr ? 'سماعة الأذن' : 'Earpiece')
-              : (_isAr ? 'تم كتم الصوت الوارد' : 'Audio muted')),
+          : (PlatformCapabilities.isMobile
+                ? (_isAr ? 'سماعة الأذن' : 'Earpiece')
+                : (_isAr ? 'تم كتم الصوت الوارد' : 'Audio muted')),
       duration: const Duration(milliseconds: 1500),
     );
   }
 
   Future<void> _retryConnections() async {
-    HapticFeedback.lightImpact();
+    unawaited(HapticFeedback.lightImpact());
     _showToast(_isAr ? 'جاري إعادة الاتصال...' : 'Reconnecting...');
     await MaglisController.instance.retryConnections();
   }
 
   Future<void> _leave() async {
     if (MaglisController.instance.isLeaving) return;
-    HapticFeedback.heavyImpact();
+    unawaited(HapticFeedback.heavyImpact());
     await widget.onLeave();
   }
 
   String _formatMemberCount(int count, bool isAr) {
     final int clamped = count.clamp(1, 4);
-    return isAr
-        ? '${QuranTypography.toArabicDigits(clamped)}/٤'
-        : '$clamped/4';
+    return isAr ? '${QuranTypography.toArabicDigits(clamped)}/٤' : '$clamped/4';
   }
+
+  late final Listenable _liveSessionListenable = Listenable.merge([
+    AppState.instance.themeAndLanguageListenable,
+    MaglisController.instance,
+    MaglisPlatform.speakerNotifier,
+  ]);
 
   @override
   Widget build(BuildContext context) {
@@ -740,22 +735,19 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     final maglis = MaglisController.instance;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        app.themeNotifier,
-        app.languageNotifier,
-        maglis,
-        MaglisPlatform.speakerNotifier,
-      ]),
+      listenable: _liveSessionListenable,
       builder: (context, _) {
         final ThemeColors c = app.colors;
         final bool isDark = app.isDarkMode;
         final bool isAr = app.isArabic;
-        final bool isMobile = _isMobilePlatform();
+        final bool isMobile = PlatformCapabilities.isMobile;
         final bool micOn = !maglis.isMicMuted;
         final bool speakerOn = MaglisPlatform.isSpeakerOn;
         final int count =
-            (maglis.participantCount > 0 ? maglis.participantCount : 1)
-                .clamp(1, 4);
+            (maglis.participantCount > 0 ? maglis.participantCount : 1).clamp(
+              1,
+              4,
+            );
         final bool isFull = maglis.participantCount >= 4;
         final double tintAlpha = isDark ? 0.20 : 0.12;
         final String displayCode = maglis.roomCode.isEmpty
@@ -779,8 +771,9 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.center,
                         child: ConstrainedBox(
-                          constraints:
-                              BoxConstraints(minWidth: constraints.maxWidth),
+                          constraints: BoxConstraints(
+                            minWidth: constraints.maxWidth,
+                          ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             crossAxisAlignment: CrossAxisAlignment.center,
@@ -950,8 +943,10 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
 
                 const ContextualInlineTip(
                   tipId: CoachTipId.meetingRoom,
-                  textAr: 'شارك الرمز لدعوة حتى ٤ أفراد، واضغط إخفاء لمتابعة المصحف.',
-                  textEn: 'Share the code to invite up to 4 people — tap Hide to read the Mushaf.',
+                  textAr:
+                      'شارك الرمز لدعوة حتى ٤ أفراد، واضغط إخفاء لمتابعة المصحف.',
+                  textEn:
+                      'Share the code to invite up to 4 people — tap Hide to read the Mushaf.',
                   padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
                 ),
 
@@ -965,13 +960,13 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                           icon: speakerOn
                               ? Icons.volume_up_outlined
                               : (isMobile
-                                  ? Icons.hearing_rounded
-                                  : Icons.volume_off_outlined),
+                                    ? Icons.hearing_rounded
+                                    : Icons.volume_off_outlined),
                           label: speakerOn
                               ? (isAr ? 'مكبر الصوت' : 'Audio')
                               : (isMobile
-                                  ? (isAr ? 'سماعة الأذن' : 'Earpiece')
-                                  : (isAr ? 'مكتوم' : 'Off')),
+                                    ? (isAr ? 'سماعة الأذن' : 'Earpiece')
+                                    : (isAr ? 'مكتوم' : 'Off')),
                           bg: speakerOn
                               ? c.primary.withValues(alpha: tintAlpha)
                               : chipBg,
@@ -1224,11 +1219,15 @@ String _normalizeAllDigits(String input) {
   return out;
 }
 
+final RegExp _meetingUriPattern = RegExp(r'(?:https?://|natlu://)\S+');
+final RegExp _exactFiveDigitsPattern = RegExp(r'(?<!\d)(\d{5})(?!\d)');
+final RegExp _nonDigitPattern = RegExp(r'\D');
+
 String? _extractRoomCode(String raw) {
   final normalized = _normalizeAllDigits(raw).trim();
   if (normalized.isEmpty) return null;
 
-  final uriMatch = RegExp(r'(?:https?://|natlu://)\S+').firstMatch(normalized);
+  final uriMatch = _meetingUriPattern.firstMatch(normalized);
   if (uriMatch != null) {
     final uri = Uri.tryParse(uriMatch.group(0)!);
     if (uri != null) {
@@ -1237,10 +1236,10 @@ String? _extractRoomCode(String raw) {
     }
   }
 
-  final exactFive = RegExp(r'(?<!\d)(\d{5})(?!\d)').firstMatch(normalized);
+  final exactFive = _exactFiveDigitsPattern.firstMatch(normalized);
   if (exactFive != null) return exactFive.group(1);
 
-  final digitsOnly = normalized.replaceAll(RegExp(r'\D'), '');
+  final digitsOnly = normalized.replaceAll(_nonDigitPattern, '');
   if (digitsOnly.length == 5) return digitsOnly;
   return null;
 }
@@ -1261,9 +1260,11 @@ class _MeetingCodeInputFormatter extends TextInputFormatter {
         selection: TextSelection.collapsed(offset: extracted.length),
       );
     }
-    final normalized = _normalizeAllDigits(raw).replaceAll(RegExp(r'\D'), '');
-    final clamped =
-        normalized.length > 5 ? normalized.substring(0, 5) : normalized;
+    final normalized =
+        _normalizeAllDigits(raw).replaceAll(_nonDigitPattern, '');
+    final clamped = normalized.length > 5
+        ? normalized.substring(0, 5)
+        : normalized;
     return TextEditingValue(
       text: clamped,
       selection: TextSelection.collapsed(offset: clamped.length),

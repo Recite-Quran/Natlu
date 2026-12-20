@@ -9,6 +9,7 @@ import '../core/highlighting_controller.dart';
 import '../audio/quran_audio_service.dart';
 import '../audio/quran_timing_service.dart';
 import '../core/app_state.dart';
+import '../ui/design/ui_style.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import '../mushaf/mushaf_provider.dart';
 import 'verse_row.dart';
@@ -98,6 +99,7 @@ class VerseListViewState extends State<VerseListView>
     }
     _autoScrollTicker?.dispose();
     _scroll.dispose();
+    _listController.dispose();
     _keys.clear();
     widget.controller.removeListener(_onControllerUpdate);
     widget.controller.activeAyah.removeListener(_onActiveAyahChanged);
@@ -165,7 +167,6 @@ class VerseListViewState extends State<VerseListView>
     final active = widget.controller.activeAyah.value;
     if (active != null && active != _lastAyah) {
       _lastAyah = active;
-      AppState.instance.saveLastPosition(widget.controller.targetSurah, active);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _ensureAyahVisibleSmart(active);
@@ -416,7 +417,7 @@ class VerseListViewState extends State<VerseListView>
 
     final double baseSpeed =
         ((AppState.instance.fontSize / 24.0) * 1.5) * (16.0 / 50.0);
-    final speedMultipliers = AppState.autoScrollMultipliers;
+    const speedMultipliers = AppState.autoScrollMultipliers;
     final int speedIndex = AppState.instance.autoScrollSpeed.clamp(
       0,
       speedMultipliers.length - 1,
@@ -439,7 +440,7 @@ class VerseListViewState extends State<VerseListView>
   // ── Surah Navigation ───────────────────────────────────────────────────────
   void _navigateToSurah(int newSurah) async {
     if (!QuranMetadata.isValidSurah(newSurah)) return;
-    QuranAudioService.instance.stop();
+    unawaited(QuranAudioService.instance.stop());
 
     if (widget.isRecording) {
       widget.onToggleRecord();
@@ -703,39 +704,10 @@ class VerseListViewState extends State<VerseListView>
       return Opacity(opacity: 0.35, child: content);
     }
 
-    return _TactileScaleButton(
+    return UiPressable(
       onTap: onTap,
+      scale: 0.92,
       child: content,
-    );
-  }
-}
-
-class _TactileScaleButton extends StatefulWidget {
-  final Widget child;
-  final VoidCallback onTap;
-  const _TactileScaleButton({required this.child, required this.onTap});
-
-  @override
-  State<_TactileScaleButton> createState() => _TactileScaleButtonState();
-}
-
-class _TactileScaleButtonState extends State<_TactileScaleButton> {
-  bool _isDown = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _isDown = true),
-      onTapUp: (_) => setState(() => _isDown = false),
-      onTapCancel: () => setState(() => _isDown = false),
-      onTap: widget.onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedScale(
-        scale: _isDown ? 0.92 : 1.0,
-        duration: const Duration(milliseconds: 120),
-        curve: _isDown ? Curves.easeOutQuad : Curves.easeOutCubic,
-        child: widget.child,
-      ),
     );
   }
 }

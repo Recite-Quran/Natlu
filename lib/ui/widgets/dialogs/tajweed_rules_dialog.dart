@@ -155,7 +155,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
         _visibleRulesFor(isUsingFallback).any((r) => _isChecked(r.key));
     if (!hasAnyVisibleCheck) {
       app.setMode(AppMode.wordChecker);
-      app.dismissTajweedBanner();
     } else {
       app.setMode(AppMode.tajweed);
     }
@@ -165,7 +164,6 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   void _onTurnOff() {
     final app = AppState.instance;
     app.setMode(AppMode.wordChecker);
-    app.dismissTajweedBanner();
     Navigator.of(context).pop();
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -54,17 +55,7 @@ class VerseRow extends StatefulWidget {
     _loadingFuture = () async {
       try {
         final jsonStr = await rootBundle.loadString('assets/quran_words.json');
-        final Map<String, dynamic> raw = jsonDecode(jsonStr);
-        final map = <int, List<String>>{};
-        for (final entry in raw.entries) {
-          final colon = entry.key.indexOf(':');
-          if (colon != -1) {
-            final s = int.parse(entry.key.substring(0, colon));
-            final a = int.parse(entry.key.substring(colon + 1));
-            map[(s << 16) | a] = (entry.value as List).cast<String>();
-          }
-        }
-        _quranWords = map;
+        _quranWords = await compute(_parseQuranWordsJson, jsonStr);
       } finally {
         _loadingFuture = null;
       }
@@ -95,6 +86,7 @@ class _VerseRowState extends State<VerseRow> {
 
   /// Cached fingerprint — only rebuilds when visual state changes.
   int _lastFingerprint = -1;
+  bool _fingerprintVerified = false;
 
   /// Cached TextSpan list — avoids re-allocating on every build.
   List<InlineSpan>? _cachedSpans;
@@ -228,6 +220,7 @@ class _VerseRowState extends State<VerseRow> {
 
   void _invalidate() {
     _lastFingerprint = -1;
+    _fingerprintVerified = false;
     _cachedSpans = null;
     _wordLayout?.dispose();
     _wordLayout = null;
@@ -252,6 +245,7 @@ class _VerseRowState extends State<VerseRow> {
             }
           });
         } else {
+          _fingerprintVerified = true;
           setState(() {});
           _scheduleWordPositionCheck();
         }
@@ -470,11 +464,14 @@ class _VerseRowState extends State<VerseRow> {
 
   @override
   Widget build(BuildContext context) {
-    final int fp = _computeFingerprint();
-    if (fp != _lastFingerprint) {
-      _lastFingerprint = fp;
-      _cachedSpans = null;
+    if (!_fingerprintVerified) {
+      final int fp = _computeFingerprint();
+      if (fp != _lastFingerprint) {
+        _lastFingerprint = fp;
+        _cachedSpans = null;
+      }
     }
+    _fingerprintVerified = false;
     final AppState app = AppState.instance;
     final ThemeColors c = app.colors;
     final words = _words;
@@ -603,6 +600,7 @@ class _VerseRowState extends State<VerseRow> {
                             app: app,
                             cachedSpans: _cachedSpans!,
                             getWordRect: (i, w) => _calculateWordRect(i, w),
+                            revision: _lastFingerprint,
                           )
                         : null,
                     child: RichText(
@@ -739,70 +737,83 @@ class _VerseAudioButton extends StatelessWidget {
       }
     }
 
-    return Semantics(
-      button: true,
-      label: isPlaying ? 'إيقاف مؤقت' : 'تشغيل التلاوة',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => QuranInteractionService.toggleAyahAudio(
-          surah: surah,
-          ayah: ayah,
-          controller: controller,
-          isRecording: isRecording,
-          onTap: onTapVerse,
-        ),
-        child: Container(
-          width: 38,
-          height: 38,
-          color: Colors.transparent,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              width: 21.5,
-              height: 21.5,
-              decoration: BoxDecoration(
-                color: bgColor,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: borderColor,
-                  width: 0.85,
+    final bool isActive = isPlaying || isBuffering;
+    final BoxDecoration circleDecoration = BoxDecoration(
+      color: bgColor,
+      shape: BoxShape.circle,
+      border: Border.all(
+        color: borderColor,
+        width: 0.85,
+      ),
+    );
+
+    final Widget badge = isActive
+        ? AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            width: 21.5,
+            height: 21.5,
+            decoration: circleDecoration,
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 150),
+                transitionBuilder: (child, anim) => FadeTransition(
+                  opacity: anim,
+                  child: ScaleTransition(scale: anim, child: child),
                 ),
-              ),
-              child: Center(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 150),
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: ScaleTransition(scale: anim, child: child),
-                  ),
-                  child: isBuffering
-                      ? SizedBox(
-                          key: const ValueKey('buffering'),
-                          width: 10.5,
-                          height: 10.5,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.5,
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(iconColor),
-                          ),
-                        )
-                      : Padding(
-                          key: ValueKey(isPlaying),
-                          padding: EdgeInsets.only(left: isPlaying ? 0 : 0.8),
-                          child: Icon(
-                            isPlaying
-                                ? Icons.stop_rounded
-                                : Icons.play_arrow_rounded,
-                            size: 13.0,
-                            color: iconColor,
-                          ),
+                child: isBuffering
+                    ? SizedBox(
+                        key: const ValueKey('buffering'),
+                        width: 10.5,
+                        height: 10.5,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(iconColor),
                         ),
+                      )
+                    : Padding(
+                        key: const ValueKey('playing'),
+                        padding: EdgeInsets.zero,
+                        child: Icon(
+                          Icons.stop_rounded,
+                          size: 13.0,
+                          color: iconColor,
+                        ),
+                      ),
+              ),
+            ),
+          )
+        : Container(
+            width: 21.5,
+            height: 21.5,
+            decoration: circleDecoration,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 0.8),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 13.0,
+                  color: iconColor,
                 ),
               ),
             ),
-          ),
-        ),
+          );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => QuranInteractionService.toggleAyahAudio(
+        surah: surah,
+        ayah: ayah,
+        controller: controller,
+        isRecording: isRecording,
+        onTap: onTapVerse,
+      ),
+      child: Container(
+        width: 38,
+        height: 38,
+        color: Colors.transparent,
+        child: Center(child: badge),
       ),
     );
   }
@@ -1119,14 +1130,7 @@ class _AyahWordLayout {
     );
 
     final painter = TextPainter(
-      text: TextSpan(
-        children: [
-          for (int i = 0; i < words.length; i++) ...[
-            TextSpan(text: words[i], style: defaultStyle),
-            if (i < words.length - 1) TextSpan(text: ' ', style: defaultStyle),
-          ]
-        ],
-      ),
+      text: TextSpan(text: words.join(' '), style: defaultStyle),
       textAlign: TextAlign.justify,
       textDirection: TextDirection.rtl,
     )..layout(minWidth: width, maxWidth: width);
@@ -1231,4 +1235,18 @@ class _AyahWordLayout {
   void dispose() {
     _painter.dispose();
   }
+}
+
+Map<int, List<String>> _parseQuranWordsJson(String jsonStr) {
+  final Map<String, dynamic> raw = jsonDecode(jsonStr);
+  final map = <int, List<String>>{};
+  for (final entry in raw.entries) {
+    final colon = entry.key.indexOf(':');
+    if (colon != -1) {
+      final s = int.parse(entry.key.substring(0, colon));
+      final a = int.parse(entry.key.substring(colon + 1));
+      map[(s << 16) | a] = (entry.value as List).cast<String>();
+    }
+  }
+  return map;
 }

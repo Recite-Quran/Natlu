@@ -203,26 +203,30 @@ class MaglisConfigManager {
       http.Response? bestRes;
       int highestFoundVersion = _currentVersion;
 
-      // Query multi-tier fallbacks and pick the one with the highest version
-      for (final url in [edgeUrl, cdnUrl, primaryUrl]) {
-        try {
-          final res = await http
-              .get(Uri.parse(url))
-              .timeout(const Duration(milliseconds: 2500));
-          if (res.statusCode == 200) {
-            final data = jsonDecode(res.body);
-            if (data is Map<String, dynamic>) {
-              final v = (data['version'] as int?) ?? 0;
-              // Monotonic upgrade: accept any remote tier >= our current version
-              if (v >= highestFoundVersion) {
-                bestRes = res;
-                highestFoundVersion = v;
-                // If this tier is strictly newer than our current version, we found our update!
-                if (v > _currentVersion) break;
+      // Query multi-tier fallbacks using a single reusable client;
+      // stop immediately once a tier returns a version >= our current version.
+      final client = http.Client();
+      try {
+        for (final url in const [edgeUrl, cdnUrl, primaryUrl]) {
+          try {
+            final res = await client
+                .get(Uri.parse(url))
+                .timeout(const Duration(milliseconds: 2500));
+            if (res.statusCode == 200) {
+              final data = jsonDecode(res.body);
+              if (data is Map<String, dynamic>) {
+                final v = (data['version'] as int?) ?? 0;
+                if (v >= highestFoundVersion) {
+                  bestRes = res;
+                  highestFoundVersion = v;
+                  if (v >= _currentVersion) break;
+                }
               }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+      } finally {
+        client.close();
       }
 
       if (bestRes != null && bestRes.statusCode == 200) {

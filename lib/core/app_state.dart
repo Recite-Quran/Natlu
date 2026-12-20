@@ -1,11 +1,8 @@
 // Global application state singleton.
 //
 // Manages all user-configurable settings (language, theme, font size,
-// blur mode, auto-scroll) and exposes the active [ThemeColors]
-// palette. All UI widgets listen to this via [ChangeNotifier].
-//
-// Design: Zero-persistence — settings reset on app restart.
-// This keeps the codebase dependency-free and startup instant.
+// blur mode, auto-scroll), persists them via [SharedPreferences], and exposes
+// the active [ThemeColors] palette and fine-grained [ValueNotifier]s.
 
 import 'dart:async';
 import 'package:flutter/foundation.dart';
@@ -130,6 +127,10 @@ class AppState extends ChangeNotifier {
   /// Dedicated ValueNotifiers for fine-grained reactivity without rebuilding the entire app tree.
   late final ValueNotifier<AppLanguage> languageNotifier;
   late final ValueNotifier<AppTheme> themeNotifier;
+  late final Listenable themeAndLanguageListenable = Listenable.merge([
+    themeNotifier,
+    languageNotifier,
+  ]);
   final ValueNotifier<AppMode> modeNotifier = ValueNotifier<AppMode>(
     AppMode.tajweed,
   );
@@ -150,24 +151,6 @@ class AppState extends ChangeNotifier {
   /// Quran Lab SDK model download/load progress notifier.
   final ValueNotifier<ModelDownloadProgress> modelDownloadNotifier =
       ValueNotifier<ModelDownloadProgress>(const ModelDownloadProgress());
-
-  void updateModelDownloadProgress({
-    required bool isDownloading,
-    double? progress,
-    int loadedBytes = 0,
-    int totalBytes = 0,
-  }) {
-    if (!isDownloading) {
-      modelDownloadNotifier.value = const ModelDownloadProgress();
-      return;
-    }
-    modelDownloadNotifier.value = ModelDownloadProgress(
-      isDownloading: true,
-      progress: progress,
-      loadedBytes: loadedBytes,
-      totalBytes: totalBytes,
-    );
-  }
 
   void showSdkErrorBanner(TajweedError error) {
     final String arMsg;
@@ -334,29 +317,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // ── Maglis Community Tap Tracking ──────────────────────────────────────────
-
-  int maglisCommunityTapCount = 0;
-  bool get showMaglisNewBadge => maglisCommunityTapCount < 5;
-
-  Future<void> recordMaglisTap() async {
-    if (maglisCommunityTapCount < 5) {
-      maglisCommunityTapCount++;
-      notifyListeners();
-      final prefs = await _getPrefs();
-      await prefs.setInt('maglis_community_tap_count', maglisCommunityTapCount);
-    }
-  }
 
   // ── Theme ──────────────────────────────────────────────────────────────────
 
   AppTheme _theme = AppTheme.white;
   AppTheme get theme => _theme;
   bool get isDarkMode => _theme == AppTheme.black;
-  bool get isBlack => _theme == AppTheme.black;
-  bool get isWhite => _theme == AppTheme.white;
-  bool get isOled => _theme == AppTheme.black;
-  bool get isParchment => _theme == AppTheme.sepia;
 
   void setTheme(AppTheme t) async {
     _theme = t;
@@ -392,20 +358,6 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('blurMode', isBlurMode);
   }
 
-  // ── Tajweed Static Color Mode ──────────────────────────────────────────────
-  bool isTajweedColoring = false;
-  final ValueNotifier<bool> tajweedColoringNotifier = ValueNotifier<bool>(
-    false,
-  );
-
-  void setTajweedColoring(bool val) async {
-    if (isTajweedColoring == val) return;
-    isTajweedColoring = val;
-    tajweedColoringNotifier.value = val;
-    notifyListeners();
-    final prefs = await _getPrefs();
-    await prefs.setBool('tajweedColoring', val);
-  }
 
   // ── Mushaf Layout ──────────────────────────────────────────────────────────
   bool isMushafMode = true;
@@ -471,10 +423,12 @@ class AppState extends ChangeNotifier {
     '3.0x',
   ];
   int autoScrollSpeed = 2; // 2 = 1.0x (index in new array)
+  final ValueNotifier<int> autoScrollSpeedNotifier = ValueNotifier<int>(2);
   bool hasChosenAutoScrollSpeed = false;
 
   void setAutoScrollSpeed(int speed) async {
     autoScrollSpeed = speed;
+    autoScrollSpeedNotifier.value = speed;
     notifyListeners();
     final prefs = await _getPrefs();
     await prefs.setInt('autoScrollSpeed', autoScrollSpeed);
@@ -484,11 +438,6 @@ class AppState extends ChangeNotifier {
     hasChosenAutoScrollSpeed = chosen;
     final prefs = await _getPrefs();
     await prefs.setBool('has_chosen_speed', chosen);
-  }
-
-  void cycleAutoScrollSpeed() {
-    final next = (autoScrollSpeed + 1) % autoScrollMultipliers.length;
-    setAutoScrollSpeed(next);
   }
 
   // ── Font Size ──
@@ -521,21 +470,14 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  int mushafAudioClickCount = 0;
-  bool get hasClickedMushafAudioAyah => mushafAudioClickCount >= 10;
 
-  Future<void> markMushafAudioAyahClicked() async {
-    if (mushafAudioClickCount < 10) {
-      mushafAudioClickCount++;
-      notifyListeners();
-      final prefs = await _getPrefs();
-      await prefs.setInt('mushaf_audio_click_count', mushafAudioClickCount);
-    }
-  }
+  int? _lastSavedMushafPage;
 
   Future<void> saveMushafPage(int page) async {
     if (!QuranMetadata.isValidPage(page)) return;
     currentMushafPage.value = page;
+    if (_lastSavedMushafPage == page) return;
+    _lastSavedMushafPage = page;
     try {
       final prefs = await _getPrefs();
       await prefs.setInt('last_mushaf_page', page);
@@ -621,10 +563,6 @@ class AppState extends ChangeNotifier {
 
   bool get isBannerVisible => currentBanner != null;
 
-  /// Whether audio failure banner is visible (backward compatibility).
-  bool get isAudioErrorBannerVisible => currentBanner?.id == 'audio_error';
-  AudioFailureReason lastAudioFailureReason = AudioFailureReason.networkOffline;
-
   /// Set of banner IDs already seen by the user to provide adaptive display durations.
   final Set<String> _seenBannerIds = <String>{};
 
@@ -688,7 +626,6 @@ class AppState extends ChangeNotifier {
   void triggerAudioError([
     AudioFailureReason reason = AudioFailureReason.networkOffline,
   ]) {
-    lastAudioFailureReason = reason;
 
     final String arMsg;
     final String enMsg;
@@ -733,15 +670,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Retired repeating Tajweed toggle banner (replaced by OnboardingCoach).
-  void showTajweedBanner() {}
 
-  /// Dismisses the Tajweed banner.
-  void dismissTajweedBanner() {
-    if (currentBanner?.id == 'tajweed') {
-      dismissBanner();
-    }
-  }
 
   /// Dispatches the modern Ayah Not Found banner (replacing old SnackBar).
   void showAyahNotFoundBanner() {
@@ -769,8 +698,6 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// Retired repeating Blur toggle banner (replaced by OnboardingCoach).
-  void showBlurBanner(bool isEnabled) {}
 
   /// Dispatches the modern Maglis peer joined banner.
   void showMaglisPeerJoinedBanner() {
@@ -798,15 +725,7 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// Retired 10x repeating Mushaf audio banner (replaced by OnboardingCoach).
-  void showMushafAudioBanner() {}
 
-  /// Dismisses the Mushaf Ayah audio hint banner.
-  void dismissMushafAudioBanner() {
-    if (currentBanner?.id == 'mushaf_audio_hint') {
-      dismissBanner();
-    }
-  }
 
   // ── Colors ─────────────────────────────────────────────────────────────────
 
@@ -855,7 +774,7 @@ class AppState extends ChangeNotifier {
     tashkeel: Color(
       0xFF64748B,
     ), // Slate-500 neutral muted (5.2:1 contrast for diacritics/waqf)
-    tajweed: const TajweedPalette(
+    tajweed: TajweedPalette(
       madd: Color(0xFFE11D48), // Crimson Rose for Madd
       iqlab: Color(0xFFD97706), // Warm Amber for Iqlab small meem
       waqf: Color(0xFF16A34A), // Botanical Green for stop marks
@@ -902,7 +821,7 @@ class AppState extends ChangeNotifier {
     text: Color(0xFF33281B), // Dark coffee ink (11:1 contrast)
     textSecondary: Color(0xFF5C4A34), // Medium sepia ink
     tashkeel: Color(0xFF7A6749), // Faded diacritic ink
-    tajweed: const TajweedPalette(
+    tajweed: TajweedPalette(
       madd: Color(0xFFBE123C),
       iqlab: Color(0xFFB45309),
       waqf: Color(0xFF15803D),
@@ -957,7 +876,7 @@ class AppState extends ChangeNotifier {
     tashkeel: Color(
       0xFF94A3B8,
     ), // Slate-400 steel mist (5.8:1 contrast for diacritics/waqf)
-    tajweed: const TajweedPalette(
+    tajweed: TajweedPalette(
       madd: Color(0xFFFB7185), // Luminous Rose for Madd
       iqlab: Color(0xFFFBBF24), // Amber Gold for Iqlab small meem
       waqf: Color(0xFF34D399), // Emerald Mint for stop marks
@@ -1006,8 +925,6 @@ class AppState extends ChangeNotifier {
       }
       isBlurMode = prefs.getBool('blurMode') ?? false;
       blurModeNotifier.value = isBlurMode;
-      isTajweedColoring = prefs.getBool('tajweedColoring') ?? false;
-      tajweedColoringNotifier.value = isTajweedColoring;
 
       tajweedClickCount = prefs.getInt('tajweed_click_count') ?? 0;
       // Migrate old boolean value if present
@@ -1017,8 +934,6 @@ class AppState extends ChangeNotifier {
       }
       hasClickedTajweedNotifier.value = (tajweedClickCount >= 10);
 
-      mushafAudioClickCount = prefs.getInt('mushaf_audio_click_count') ?? 0;
-      maglisCommunityTapCount = prefs.getInt('maglis_community_tap_count') ?? 0;
 
       final seenBanners = prefs.getStringList('seen_banner_ids');
       if (seenBanners != null) {
@@ -1032,12 +947,14 @@ class AppState extends ChangeNotifier {
       );
       final savedPage = prefs.getInt('last_mushaf_page');
       if (savedPage != null && QuranMetadata.isValidPage(savedPage)) {
+        _lastSavedMushafPage = savedPage;
         currentMushafPage.value = savedPage;
       }
 
       isMushafMode = prefs.getBool('mushafMode') ?? true;
       mushafModeNotifier.value = isMushafMode;
       autoScrollSpeed = prefs.getInt('autoScrollSpeed') ?? 2;
+      autoScrollSpeedNotifier.value = autoScrollSpeed;
       hasChosenAutoScrollSpeed = prefs.getBool('has_chosen_speed') ?? false;
       hasSeenMaglisExplanation =
           prefs.getBool('has_seen_maglis_explanation') ?? false;
@@ -1170,17 +1087,6 @@ class ThemeColors {
     required this.emerald,
   });
 
-  /// A faded version of gold for subtle backgrounds.
-  Color get goldFade => gold.withValues(alpha: 0.25);
-
-  /// A faded version of primary for subtle pill backgrounds.
-  Color get primaryFade => primary.withValues(alpha: 0.12);
-
-  /// Modern eye-comforting word recitation text colors:
-  /// green = correct, red = skipped, yellow/warning = wrong/mistake
-  Color get wordCorrect => green;
-  Color get wordSkipped => red;
-  Color get wordWrong => warning;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1212,15 +1118,9 @@ class QuranHighlightPalette {
     required ThemeColors colors,
     required bool isDark,
   }) {
-    final sig = Object.hash(
-      colors.green,
-      colors.warning,
-      colors.red,
-      colors.wordHighlight,
-      colors.gold,
-      isDark,
-    );
-    if (_memoSig == sig) return _memoPalette!;
+    if (identical(_memoColors, colors) && _memoIsDark == isDark) {
+      return _memoPalette!;
+    }
     final palette = QuranHighlightPalette(
       greenBand: colors.green.withValues(alpha: isDark ? 0.18 : 0.14),
       yellowBand: colors.warning.withValues(alpha: isDark ? 0.18 : 0.20),
@@ -1233,22 +1133,14 @@ class QuranHighlightPalette {
           ? colors.gold.withValues(alpha: 0.14)
           : colors.gold.withValues(alpha: 0.09),
     );
-    _memoSig = sig;
+    _memoColors = colors;
+    _memoIsDark = isDark;
     return _memoPalette = palette;
   }
 
-  static int? _memoSig;
+  static ThemeColors? _memoColors;
+  static bool? _memoIsDark;
   static QuranHighlightPalette? _memoPalette;
-
-  /// Resolves the band color for a numeric word highlight state:
-  /// 1: Green, 2: Yellow, 3: Red, isLead: Active anticipatory cursor.
-  Color bandForState(int state, {bool isLead = false}) {
-    if (isLead) return leadWordBand;
-    if (state == 1) return greenBand;
-    if (state == 2) return yellowBand;
-    if (state == 3) return redBand;
-    return Colors.transparent;
-  }
 
   /// Resolves the foreground ink color directly from a [WordEvaluationVerdict].
   static Color? inkForVerdict(

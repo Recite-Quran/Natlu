@@ -269,6 +269,11 @@ class HighlightingController extends ChangeNotifier {
 
   final ValueNotifier<int?> activeAyah = ValueNotifier(null);
   final ValueNotifier<int> globalRevision = ValueNotifier(0);
+  int _verdictRevision = 0;
+
+  /// Increments only when word verdicts, tajweed errors, completed ayahs, or
+  /// highlight clears change (stays unchanged on pure audio/cursor ticks).
+  int get verdictRevision => _verdictRevision;
 
   /// Optional coordinator callback invoked when a user/UI selects a coordinate.
   void Function(
@@ -310,18 +315,20 @@ class HighlightingController extends ChangeNotifier {
   }) {
     if (event.surah <= 0 || event.ayah <= 0 || event.wordInAyah < 0) return;
 
-    bool changed = _store.setWordVerdict(
+    bool verdictsChanged = _store.setWordVerdict(
       event.surah,
       event.ayah,
       event.wordInAyah,
       event.verdict,
       event.tajweedErrors,
     );
+    bool changed = verdictsChanged;
 
     final bool ayahDone =
         ayahWordCount > 0 && event.wordInAyah >= ayahWordCount - 1;
     if (ayahDone) {
       if (_store.markAyahCompleted(event.surah, event.ayah)) {
+        verdictsChanged = true;
         changed = true;
       }
     }
@@ -348,7 +355,7 @@ class HighlightingController extends ChangeNotifier {
           changed;
     }
 
-    if (changed) _commit();
+    if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
   void applyAutoReanchored(AutoReanchorEvent event) {
@@ -373,9 +380,11 @@ class HighlightingController extends ChangeNotifier {
     bool clearForward = false,
   }) {
     if (surah <= 0 || ayah <= 0) return;
+    bool verdictsChanged = false;
     bool changed = false;
     if (clearForward) {
-      changed = _store.clearSurahFromAyah(surah, ayah);
+      verdictsChanged = _store.clearSurahFromAyah(surah, ayah);
+      changed = verdictsChanged;
     }
     if (!isAudioActive && !_isRemoteReciting) {
       changed = _applyCoordinate(
@@ -388,7 +397,7 @@ class HighlightingController extends ChangeNotifier {
           ) ||
           changed;
     }
-    if (changed) _commit();
+    if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
   /// Clears highlights from `(surah, ayah)` forward and positions the recording
@@ -410,7 +419,7 @@ class HighlightingController extends ChangeNotifier {
       source: HighlightSource.asr,
       updateCoordinate: true,
     );
-    if (cleared || moved) _commit();
+    if (cleared || moved) _commit(verdictsChanged: cleared);
   }
 
   // ── Unified Packet Ingestion (Audio + Maglis) ──
@@ -490,12 +499,14 @@ class HighlightingController extends ChangeNotifier {
       }
     }
 
+    bool verdictsChanged = false;
     if (_mergeVerdicts(
       surah: packet.surah ?? _targetSurah,
       ayah: packet.ayah ?? (activeAyah.value ?? 0),
       words: packet.words,
       cumulative: packet.cumulative,
     )) {
+      verdictsChanged = true;
       changed = true;
     }
 
@@ -505,6 +516,7 @@ class HighlightingController extends ChangeNotifier {
         packet.ayah != null &&
         packet.ayah! > 0) {
       if (_store.markAyahCompleted(packet.surah!, packet.ayah!)) {
+        verdictsChanged = true;
         changed = true;
       }
     }
@@ -526,7 +538,7 @@ class HighlightingController extends ChangeNotifier {
       }
     }
 
-    if (changed) _commit();
+    if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
   bool _mergeVerdicts({
@@ -617,7 +629,8 @@ class HighlightingController extends ChangeNotifier {
     return changed;
   }
 
-  void _commit() {
+  void _commit({bool verdictsChanged = false}) {
+    if (verdictsChanged) _verdictRevision++;
     globalRevision.value++;
     notifyListeners();
   }
@@ -678,7 +691,7 @@ class HighlightingController extends ChangeNotifier {
         clearTargetSurah: clearTargetSurah,
       );
     }
-    _commit();
+    _commit(verdictsChanged: !preserveOtherSurahStates || clearTargetSurah);
   }
 
   void setRemoteReciting(bool isReciting) {
@@ -712,11 +725,9 @@ class HighlightingController extends ChangeNotifier {
   }
 
   void clearHighlightsForwardFrom(int surah, int startAyah) {
-    _store.clearSurahFromAyah(surah, startAyah);
-    for (int s = surah + 1; s <= 114; s++) {
-      _store.clearSurah(s);
+    if (_store.clearSurahFromAyah(surah, startAyah)) {
+      _commit(verdictsChanged: true);
     }
-    _commit();
   }
 
   void clearHighlights() {
@@ -724,7 +735,7 @@ class HighlightingController extends ChangeNotifier {
     _leadWordIndex = null;
     _targetSurah = 0;
     _activeSource = HighlightSource.none;
-    _commit();
+    _commit(verdictsChanged: true);
   }
 
   // ── Queries ──

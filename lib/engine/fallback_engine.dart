@@ -49,6 +49,7 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   RecitationEngine? _active;
   RecitationEngine? _downloadingPrimary;
+  RecitationEngine? _demotingSource;
   final Set<RecitationEngine> _transientEngines = <RecitationEngine>{};
   bool _usingFallback = false;
   bool _inVoiceSearch = false;
@@ -346,22 +347,26 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (!_errorCtrl.isClosed) _errorCtrl.add(error);
       return;
     }
+    if (identical(_demotingSource, sourceEngine)) return;
+    _demotingSource = sourceEngine;
 
-    debugPrint(
-      '[RecitationEngine] Runtime error from Primary ($error), stopping capture and demoting to fallback.',
-    );
-    _inVoiceSearch = false;
-    final category = EngineHealthStore.classify(error);
-    if (category == SdkFailureCategory.corruptLocalModel) {
-      _knownPrimaryCached = false;
-    } else if (error is TajweedError &&
-        (error.code == TajweedErrorCode.invalidKey ||
-            error.code == TajweedErrorCode.serverRejected)) {
-      _knownPrimaryCached = null;
+    if (kDebugMode) {
+      debugPrint(
+        '[RecitationEngine] Runtime error from Primary ($error), stopping capture and demoting to fallback.',
+      );
     }
-    await healthStore.recordFailure(error);
-
+    _inVoiceSearch = false;
     try {
+      final category = EngineHealthStore.classify(error);
+      if (category == SdkFailureCategory.corruptLocalModel) {
+        _knownPrimaryCached = false;
+      } else if (error is TajweedError &&
+          (error.code == TajweedErrorCode.invalidKey ||
+              error.code == TajweedErrorCode.serverRejected)) {
+        _knownPrimaryCached = null;
+      }
+      await healthStore.recordFailure(error);
+
       await _enqueueSwitch(() async {
         if (_disposed || _usingFallback || !identical(_active, sourceEngine)) {
           return;
@@ -390,6 +395,10 @@ class FallbackRecitationEngine extends RecitationEngine {
       _inVoiceSearch = false;
       if (!_disposed && !_errorCtrl.isClosed) {
         _errorCtrl.add(e);
+      }
+    } finally {
+      if (identical(_demotingSource, sourceEngine)) {
+        _demotingSource = null;
       }
     }
   }
@@ -507,7 +516,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       return false;
     }
     if (!_usingFallback) {
-      return await isModelCached();
+      return isModelCached();
     }
     if (_knownPrimaryCached != null) {
       return _knownPrimaryCached!;
@@ -580,17 +589,22 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   Future<bool> _isFallbackModelCached() async {
-    final probe = _usingFallback
-        ? _engine
-        : _fallbackFactory(_lastConfig, _lastTajweed);
+    if (hasBundledFallback) return true;
+    final active = _active;
+    if (_usingFallback && active != null) {
+      try {
+        return await active.isModelCached();
+      } catch (_) {
+        return false;
+      }
+    }
+    final probe = _trackTransient(_fallbackFactory(_lastConfig, _lastTajweed));
     try {
       return await probe.isModelCached();
     } catch (_) {
       return false;
     } finally {
-      if (!identical(probe, _active)) {
-        unawaited(_destroyEngineCleanly(probe));
-      }
+      unawaited(_destroyEngineCleanly(probe));
     }
   }
 
@@ -607,7 +621,7 @@ class FallbackRecitationEngine extends RecitationEngine {
         !await isOnlineCheck()) {
       return false;
     }
-    return await confirmModelDownload();
+    return confirmModelDownload();
   }
 
   /// Ensures the active engine is initialized and ready for capture, gating
@@ -899,10 +913,13 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
     if (_disposed || _isCaptureCurrentlyActive) return;
 
+    final active = _active;
+    if (active == null) return;
     bool cached = false;
     try {
-      cached = await _engine.isModelCached();
+      cached = await active.isModelCached();
       _knownPrimaryCached = cached;
+      await healthStore.setPrimaryCachedHint(cached);
     } catch (e) {
       if (_isSetupFallbackError(e)) {
         await _recordSetupFailure(e);
@@ -953,9 +970,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     );
   }
 
-  // TEMP: Remove after testing
   bool _tempManualFallback = false;
 
+  @visibleForTesting
   Future<void> tempToggleEngine() {
     if (_disposed) return Future<void>.value();
     final existing = _tempToggleFuture;
@@ -1190,11 +1207,13 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (_disposed || _usingFallback) return true;
       if (!_isSetupFallbackError(e)) rethrow;
       await _recordSetupFailure(e);
-      debugPrint(
-        '[RecitationEngine] Primary cache check failed ($e), switching to recite_quran.',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[RecitationEngine] Primary cache check failed ($e), switching to recite_quran.',
+        );
+      }
       final legacy = await _enqueueSwitch(() async => _switchToFallbackLocked(e));
-      return await legacy.isModelCached();
+      return legacy.isModelCached();
     }
   }
 
@@ -1202,8 +1221,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   Future<void> initialize({
     void Function(int done, int total)? onDownloadProgress,
   }) {
-    if (_disposed) return Future<void>.value();
-    if (_engine.isInitialized) return Future<void>.value();
+    final active = _active;
+    if (_disposed || active == null) return Future<void>.value();
+    if (active.isInitialized) return Future<void>.value();
     return _initFuture ??= _doInitialize(onDownloadProgress).whenComplete(() {
       _initFuture = null;
     });
@@ -1257,9 +1277,11 @@ class FallbackRecitationEngine extends RecitationEngine {
         rethrow;
       }
       await _recordSetupFailure(e);
-      debugPrint(
-        '[RecitationEngine] Primary SDK failed ($e), falling back to bundled recite_quran.\n$stack',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[RecitationEngine] Primary SDK failed ($e), falling back to bundled recite_quran.\n$stack',
+        );
+      }
       await _activateFallbackAndInit(reason: e);
     }
   }
@@ -1275,15 +1297,17 @@ class FallbackRecitationEngine extends RecitationEngine {
     _lastTajweed = isTajweed;
     if (surah != null && surah > 0) _lastSurah = surah;
     if (ayah != null && ayah > 0) _lastAyah = ayah;
+    final active = _active;
+    if (_disposed || active == null) return;
     try {
-      await _engine.prepareTracker(
+      await active.prepareTracker(
         surah: surah,
         ayah: ayah,
         config: config,
         isTajweed: isTajweed,
       );
     } catch (e) {
-      if (_usingFallback || !_isSetupFallbackError(e)) {
+      if (_disposed || _usingFallback || !_isSetupFallbackError(e)) {
         rethrow;
       }
       await _recordSetupFailure(e);
@@ -1293,23 +1317,34 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   @override
   void transcribe(Int16List audioChunk, {bool isFinal = false}) {
-    if (_disposed) return;
+    final active = _active;
+    if (_disposed || active == null) return;
     if (isMicStreaming != null && !isMicStreaming!()) return;
-    _engine.transcribe(audioChunk, isFinal: isFinal);
+    active.transcribe(audioChunk, isFinal: isFinal);
   }
 
   @override
-  void resetBuffer() => _engine.resetBuffer();
+  void resetBuffer() {
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.resetBuffer();
+  }
 
   @override
-  void flushThenReset() => _engine.flushThenReset();
+  void flushThenReset() {
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.flushThenReset();
+  }
 
   @override
   void setTarget({required int surah, int? ayah}) {
     if (surah < 1 || surah > 114) return;
     _lastSurah = surah;
     if (ayah != null && ayah > 0) _lastAyah = ayah;
-    _engine.setTarget(surah: surah, ayah: ayah);
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.setTarget(surah: surah, ayah: ayah);
   }
 
   @override
@@ -1319,14 +1354,16 @@ class FallbackRecitationEngine extends RecitationEngine {
     bool clearTargetSurah = true,
   }) async {
     _lastSurah = surah;
+    final active = _active;
+    if (_disposed || active == null) return;
     try {
-      await _engine.setTargetSurah(
+      await active.setTargetSurah(
         surah,
         preserveOtherSurahStates: preserveOtherSurahStates,
         clearTargetSurah: clearTargetSurah,
       );
     } catch (e) {
-      if (_usingFallback || !_isSetupFallbackError(e)) {
+      if (_disposed || _usingFallback || !_isSetupFallbackError(e)) {
         rethrow;
       }
       await _recordSetupFailure(e);
@@ -1338,51 +1375,69 @@ class FallbackRecitationEngine extends RecitationEngine {
   void setTargetAyah(int surah, int ayah) {
     _lastSurah = surah;
     _lastAyah = ayah;
-    _engine.setTargetAyah(surah, ayah);
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.setTargetAyah(surah, ayah);
   }
 
   @override
   void resumeTracking(int surah, int ayah) {
     _lastSurah = surah;
     _lastAyah = ayah;
-    _engine.resumeTracking(surah, ayah);
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.resumeTracking(surah, ayah);
   }
 
   @override
-  void finalize() => _engine.finalize();
+  void finalize() {
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.finalize();
+  }
 
   @override
   void updateConfig(TrackerConfig config) {
     _lastConfig = config;
-    _engine.updateConfig(config);
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.updateConfig(config);
   }
 
   @override
   void updateTajweedConfig(TajweedConfig config) {
     _lastConfig = _lastConfig.copyWith(tajweed: config);
-    _engine.updateTajweedConfig(config);
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.updateTajweedConfig(config);
   }
 
   @override
   void setTajweedMode(bool active) {
     _lastTajweed = active;
-    _engine.setTajweedMode(active);
+    final eng = _active;
+    if (_disposed || eng == null) return;
+    eng.setTajweedMode(active);
   }
 
   @override
   Future<void> startSearch() async {
+    final active = _active;
+    if (_disposed || active == null) return;
     _inVoiceSearch = true;
     try {
-      await _engine.startSearch();
+      await active.startSearch();
     } catch (e) {
-      if (_usingFallback || !_isSetupFallbackError(e)) {
+      if (_disposed || _usingFallback || !_isSetupFallbackError(e)) {
         _inVoiceSearch = false;
         rethrow;
       }
       try {
         await _recordSetupFailure(e);
         await _activateFallbackAndInit(reason: e);
-        await _engine.startSearch();
+        final next = _active;
+        if (_disposed || next == null) return;
+        await next.startSearch();
       } catch (_) {
         _inVoiceSearch = false;
         rethrow;
@@ -1391,13 +1446,21 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   @override
-  Future<({int surah, int ayah})?> processRealtimeSearch(String text) =>
-      _engine.processRealtimeSearch(text);
+  Future<({int surah, int ayah})?> processRealtimeSearch(String text) {
+    final active = _active;
+    if (_disposed || active == null) return Future.value(null);
+    return active.processRealtimeSearch(text);
+  }
 
   @override
   Future<({int surah, int ayah})?> stopSearch(String finalText) async {
+    final active = _active;
+    if (_disposed || active == null) {
+      _inVoiceSearch = false;
+      return null;
+    }
     try {
-      return await _engine.stopSearch(finalText);
+      return await active.stopSearch(finalText);
     } finally {
       _inVoiceSearch = false;
     }
@@ -1406,7 +1469,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   @override
   void clearSearch() {
     _inVoiceSearch = false;
-    _engine.clearSearch();
+    final active = _active;
+    if (_disposed || active == null) return;
+    active.clearSearch();
   }
 
   ({

@@ -319,31 +319,76 @@ class VerseAudioPlayer {
   static String getSurahAudioUrl(int surah) => getAyahAudioUrl(surah, 1);
 
   static String? _cachedAudioDirPath;
+  static Set<String>? _cachedAudioFileNames;
+  static Future<void>? _cacheIndexFuture;
+  static final http.Client _httpClient = http.Client();
+
+  /// Resolves and caches the local audio directory path.
+  static Future<String> _ensureAudioDirPath() async {
+    if (_cachedAudioDirPath != null) return _cachedAudioDirPath!;
+    final dir = await getApplicationSupportDirectory();
+    final audioDir = Directory('${dir.path}/quran_audio/Husary_64kbps');
+    if (!await audioDir.exists()) {
+      await audioDir.create(recursive: true);
+    }
+    _cachedAudioDirPath = audioDir.path;
+    return audioDir.path;
+  }
+
+  /// Populates an in-memory index of cached mp3 filenames once asynchronously,
+  /// avoiding hundreds of filesystem stat calls when starting continuous playback.
+  static Future<Set<String>> _ensureCachedFileIndex() async {
+    if (_cachedAudioFileNames != null) return _cachedAudioFileNames!;
+    final future = _cacheIndexFuture ??= () async {
+      final dirPath = await _ensureAudioDirPath();
+      final names = <String>{};
+      await for (final entity in Directory(dirPath).list(followLinks: false)) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.last;
+          if (name.endsWith('.mp3')) {
+            final stat = await entity.stat();
+            if (stat.size > 1024) names.add(name);
+          }
+        }
+      }
+      _cachedAudioFileNames = names;
+    }().whenComplete(() {
+      _cacheIndexFuture = null;
+    });
+    await future;
+    return _cachedAudioFileNames!;
+  }
+
+  /// Public async accessor for the in-memory cached audio filename index.
+  static Future<Set<String>> getCachedFileNames() async {
+    if (kIsWeb) return const <String>{};
+    return _ensureCachedFileIndex();
+  }
+
+  /// Registers a newly downloaded Ayah file in the in-memory cache index so
+  /// continuous playback immediately uses the local file without restarting.
+  static void markAyahCached(int surah, int ayah) {
+    _cachedAudioFileNames?.add(formatAyahAudioFileName(surah, ayah));
+  }
 
   /// Resolves the local disk cache file for an Ayah.
   static Future<File> getLocalAyahFile(int surah, int ayah) async {
-    if (_cachedAudioDirPath == null) {
-      final dir = await getApplicationSupportDirectory();
-      final audioDir = Directory('${dir.path}/quran_audio/Husary_64kbps');
-      if (!audioDir.existsSync()) {
-        audioDir.createSync(recursive: true);
-      }
-      _cachedAudioDirPath = audioDir.path;
-    }
-    return File('$_cachedAudioDirPath/${formatAyahAudioFileName(surah, ayah)}');
+    final dirPath = await _ensureAudioDirPath();
+    return File('$dirPath/${formatAyahAudioFileName(surah, ayah)}');
   }
 
-  /// Creates an AudioSource for an Ayah, utilizing local cached file if present,
-  /// or progressive streaming URL.
+  /// Creates an AudioSource for an Ayah, utilizing local cached file if present
+  /// (O(1) RAM lookup), or progressive streaming URL.
   static Future<AudioSource> createAyahAudioSource(int surah, int ayah) async {
     final url = getAyahAudioUrl(surah, ayah);
     if (kIsWeb) {
       return AudioSource.uri(Uri.parse(url));
     }
     try {
-      final file = await getLocalAyahFile(surah, ayah);
-      if (file.existsSync() && file.lengthSync() > 1024) {
-        return AudioSource.file(file.path);
+      final fileName = formatAyahAudioFileName(surah, ayah);
+      final cachedNames = await _ensureCachedFileIndex();
+      if (cachedNames.contains(fileName)) {
+        return AudioSource.file('$_cachedAudioDirPath/$fileName');
       }
       return AudioSource.uri(Uri.parse(url));
     } catch (_) {
@@ -361,13 +406,15 @@ class VerseAudioPlayer {
       return url;
     }
     try {
-      final file = await getLocalAyahFile(surah, ayah);
-      if (file.existsSync() && file.lengthSync() > 1024) {
-        return file.path;
+      final fileName = formatAyahAudioFileName(surah, ayah);
+      final cachedNames = await _ensureCachedFileIndex();
+      if (cachedNames.contains(fileName)) {
+        return '$_cachedAudioDirPath/$fileName';
       }
 
-      await _downloadAndCacheAyah(surah, ayah, file);
-      if (file.existsSync() && file.lengthSync() > 1024) {
+      final file = File('$_cachedAudioDirPath/$fileName');
+      await _downloadAndCacheAyah(surah, ayah, file, fileName);
+      if (cachedNames.contains(fileName)) {
         return file.path;
       }
       return url;
@@ -380,16 +427,16 @@ class VerseAudioPlayer {
     int surah,
     int ayah,
     File file,
+    String fileName,
   ) async {
     if (kIsWeb) return;
     final key = '$surah:$ayah';
     if (_inFlightDownloads.contains(key)) return;
     _inFlightDownloads.add(key);
 
-    final client = http.Client();
     try {
       final url = getAyahAudioUrl(surah, ayah);
-      final res = await client.get(
+      final res = await _httpClient.get(
         Uri.parse(url),
         headers: {
           if (!kIsWeb) 'User-Agent': 'Flutter/Natlu',
@@ -399,20 +446,20 @@ class VerseAudioPlayer {
       if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
         final tmpFile = File('${file.path}.tmp');
         await tmpFile.writeAsBytes(res.bodyBytes, flush: true);
-        if (tmpFile.existsSync() && tmpFile.lengthSync() > 1024) {
-          if (file.existsSync()) {
+        if (await tmpFile.exists() && await tmpFile.length() > 1024) {
+          if (await file.exists()) {
             try {
-              file.deleteSync();
+              await file.delete();
             } catch (_) {}
           }
           await tmpFile.rename(file.path);
+          _cachedAudioFileNames?.add(fileName);
         }
       }
     } catch (_) {
       // Background cache failure is non-fatal; playback continues via HTTP stream
     } finally {
       _inFlightDownloads.remove(key);
-      client.close();
     }
   }
 
@@ -547,7 +594,7 @@ class VerseAudioPlayer {
     final int session = ++_sessionId;
 
     try {
-      _player?.stop();
+      unawaited(_player?.stop());
     } catch (_) {}
 
     _isPreparingNewTrack = true;
@@ -682,7 +729,7 @@ class VerseAudioPlayer {
     // Synchronously stop any active audio immediately so no old playback or
     // position callbacks leak through while loading the new verse.
     try {
-      _player?.stop();
+      unawaited(_player?.stop());
     } catch (_) {}
 
     // Fast-path resume if this exact Ayah was paused (and not single-word mode)
@@ -769,8 +816,7 @@ class VerseAudioPlayer {
       _setPlaying(true);
       _setWordIndex(0); // Highlight first word as sound starts
 
-      // Pre-cache current and next Ayah in background
-      unawaited(ensureAyahDownloaded(surah, ayah));
+      // Pre-cache next Ayah in background
       if (ayah < maxAyahs) {
         unawaited(ensureAyahDownloaded(surah, ayah + 1));
       }
@@ -895,7 +941,9 @@ class VerseAudioPlayer {
     final now = DateTime.now().millisecondsSinceEpoch / 1000.0;
     if (_isHandlingComplete ||
         (now - _lastCompleteTime) < 0.2 ||
-        _isAdvancingSurah) return;
+        _isAdvancingSurah) {
+      return;
+    }
     _isHandlingComplete = true;
     _lastCompleteTime = now;
 

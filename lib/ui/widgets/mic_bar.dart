@@ -207,8 +207,7 @@ class BottomActionBar extends StatelessWidget {
                                               ...previousChildren.map(
                                                 (w) => IgnorePointer(child: w),
                                               ),
-                                              if (currentChild != null)
-                                                currentChild,
+                                              ?currentChild,
                                             ],
                                           );
                                         },
@@ -223,55 +222,15 @@ class BottomActionBar extends StatelessWidget {
                                                   const NeverScrollableScrollPhysics(),
                                               child: Row(
                                                 mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  _buildActionButton(
-                                                    child: Icon(
-                                                      isBlur
-                                                          ? Icons
-                                                              .visibility_off_rounded
-                                                          : Icons
-                                                              .visibility_rounded,
-                                                      size: 18.5,
-                                                      color: _btnFg(
-                                                        isDark,
-                                                        isActive: isBlur,
-                                                      ),
-                                                    ),
-                                                    tooltip: isAr
-                                                        ? 'إخفاء الآيات'
-                                                        : 'Hide Verses',
-                                                    isActive: isBlur,
-                                                    isDark: isDark,
-                                                    width: stdBtnWidth,
-                                                    height: btnHeight,
-                                                    dockHeight: dockHeight,
-                                                    onTap: onToggleBlur,
-                                                  ),
-                                                  SizedBox(width: gap),
-                                                  _buildActionButton(
-                                                    child: Icon(
-                                                      isTajweed
-                                                          ? Icons
-                                                              .record_voice_over_rounded
-                                                          : Icons
-                                                              .record_voice_over_outlined,
-                                                      size: 18.5,
-                                                      color: _btnFg(
-                                                        isDark,
-                                                        isActive: isTajweed,
-                                                      ),
-                                                    ),
-                                                    tooltip: isAr
-                                                        ? 'أحكام التجويد'
-                                                        : 'Tajweed Rules',
-                                                    isActive: isTajweed,
-                                                    isDark: isDark,
-                                                    width: stdBtnWidth,
-                                                    height: btnHeight,
-                                                    dockHeight: dockHeight,
-                                                    onTap: onToggleTajweed,
-                                                  ),
-                                                ],
+                                                children:
+                                                    _buildRecitationToolButtons(
+                                                  isDark: isDark,
+                                                  isAr: isAr,
+                                                  width: stdBtnWidth,
+                                                  height: btnHeight,
+                                                  dockHeight: dockHeight,
+                                                  gap: gap,
+                                                ),
                                               ),
                                             ),
 
@@ -285,52 +244,13 @@ class BottomActionBar extends StatelessWidget {
                                               child: Row(
                                                 mainAxisSize: MainAxisSize.min,
                                                 children: [
-                                                  _buildActionButton(
-                                                    child: Icon(
-                                                      isBlur
-                                                          ? Icons
-                                                              .visibility_off_rounded
-                                                          : Icons
-                                                              .visibility_rounded,
-                                                      size: 18.5,
-                                                      color: _btnFg(
-                                                        isDark,
-                                                        isActive: isBlur,
-                                                      ),
-                                                    ),
-                                                    tooltip: isAr
-                                                        ? 'إخفاء الآيات'
-                                                        : 'Hide Verses',
-                                                    isActive: isBlur,
+                                                  ..._buildRecitationToolButtons(
                                                     isDark: isDark,
+                                                    isAr: isAr,
                                                     width: stdBtnWidth,
                                                     height: btnHeight,
                                                     dockHeight: dockHeight,
-                                                    onTap: onToggleBlur,
-                                                  ),
-                                                  SizedBox(width: gap),
-                                                  _buildActionButton(
-                                                    child: Icon(
-                                                      isTajweed
-                                                          ? Icons
-                                                              .record_voice_over_rounded
-                                                          : Icons
-                                                              .record_voice_over_outlined,
-                                                      size: 18.5,
-                                                      color: _btnFg(
-                                                        isDark,
-                                                        isActive: isTajweed,
-                                                      ),
-                                                    ),
-                                                    tooltip: isAr
-                                                        ? 'أحكام التجويد'
-                                                        : 'Tajweed Rules',
-                                                    isActive: isTajweed,
-                                                    isDark: isDark,
-                                                    width: stdBtnWidth,
-                                                    height: btnHeight,
-                                                    dockHeight: dockHeight,
-                                                    onTap: onToggleTajweed,
+                                                    gap: gap,
                                                   ),
                                                   SizedBox(width: gap),
                                                   _buildActionButton(
@@ -583,6 +503,48 @@ class BottomActionBar extends StatelessWidget {
       ),
     );
   }
+
+  List<Widget> _buildRecitationToolButtons({
+    required bool isDark,
+    required bool isAr,
+    required double width,
+    required double height,
+    required double dockHeight,
+    required double gap,
+  }) =>
+      [
+        _buildActionButton(
+          child: Icon(
+            isBlur ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+            size: 18.5,
+            color: _btnFg(isDark, isActive: isBlur),
+          ),
+          tooltip: isAr ? 'إخفاء الآيات' : 'Hide Verses',
+          isActive: isBlur,
+          isDark: isDark,
+          width: width,
+          height: height,
+          dockHeight: dockHeight,
+          onTap: onToggleBlur,
+        ),
+        SizedBox(width: gap),
+        _buildActionButton(
+          child: Icon(
+            isTajweed
+                ? Icons.record_voice_over_rounded
+                : Icons.record_voice_over_outlined,
+            size: 18.5,
+            color: _btnFg(isDark, isActive: isTajweed),
+          ),
+          tooltip: isAr ? 'أحكام التجويد' : 'Tajweed Rules',
+          isActive: isTajweed,
+          isDark: isDark,
+          width: width,
+          height: height,
+          dockHeight: dockHeight,
+          onTap: onToggleTajweed,
+        ),
+      ];
 
   Widget _buildActionButton({
     required Widget child,
@@ -849,16 +811,15 @@ class _EmptyMushafIcon extends StatelessWidget {
 }
 
 class _EmptyMushafPainter extends CustomPainter {
-  final Color color;
-  _EmptyMushafPainter(this.color);
-
-  final Paint _paint = Paint()
+  static final Paint _paint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round
     ..isAntiAlias = true;
+  static final Path _path = Path();
 
-  final Path _path = Path();
+  final Color color;
+  const _EmptyMushafPainter(this.color);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -974,25 +935,21 @@ class _AudioWaveformState extends State<_AudioWaveform>
       child: SizedBox(
         width: 22,
         height: 18,
-        child: AnimatedBuilder(
-          animation: _ctrl,
-          builder: (context, _) =>
-              CustomPaint(painter: _WaveformPainter(_ctrl.value)),
-        ),
+        child: CustomPaint(painter: _WaveformPainter(_ctrl)),
       ),
     );
   }
 }
 
 class _WaveformPainter extends CustomPainter {
-  final double progress;
-  _WaveformPainter(this.progress);
+  final Animation<double> animation;
+  _WaveformPainter(this.animation) : super(repaint: animation);
 
   static final Paint _paint = Paint()..color = Colors.white;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double t = progress * 2.0 * math.pi;
+    final double t = animation.value * 2.0 * math.pi;
     const double barW = 2.6;
     const double gap = 2.6;
     double x = (size.width - (4 * barW + 3 * gap)) / 2.0;
@@ -1017,7 +974,7 @@ class _WaveformPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _WaveformPainter old) =>
-      old.progress != progress;
+      old.animation != animation;
 }
 
 class _TapScale extends StatefulWidget {

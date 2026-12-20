@@ -27,11 +27,13 @@ class MaglisRelayFleet {
   });
 
   late final String privHex = MaglisCrypto.randomHex32();
-  late final String pubHex = MaglisCrypto.getPublicKey(privHex);
+  String? _pubHex;
   List<String> get activeTags => MaglisCrypto.activeBlindedTags(roomCode);
 
   final Map<String, WebSocketChannel> sockets = {};
   final Map<String, Future<bool>> _inFlightConnections = {};
+  final Set<WebSocketChannel> _inFlightSockets = {};
+  final Map<WebSocketChannel, StreamSubscription<dynamic>> _socketSubs = {};
   final Map<WebSocketChannel, String> _socketSubIds = {};
   final Set<String> reconnectingRelays = {};
   final LinkedHashSet<String> seenNostrIds = LinkedHashSet<String>();
@@ -41,6 +43,7 @@ class MaglisRelayFleet {
 
   bool hasNetworkConnectivity = true;
   bool disposed = false;
+  int _connectionEpoch = 0;
   bool isSocketSubscribed = false;
   String? lastSubId;
   DateTime lastRelayFrameTime = DateTime.now();
@@ -93,9 +96,11 @@ class MaglisRelayFleet {
     if (futures.isNotEmpty) {
       final anySuccess = Completer<void>();
       for (final f in futures) {
-        f.then((ok) {
-          if (ok && !anySuccess.isCompleted) anySuccess.complete();
-        });
+        unawaited(
+          f.then((ok) {
+            if (ok && !anySuccess.isCompleted) anySuccess.complete();
+          }),
+        );
       }
       await Future.any([
         Future.wait(futures),
@@ -117,31 +122,47 @@ class MaglisRelayFleet {
     final future = _connectRelayInternal(url);
     _inFlightConnections[url] = future;
     future.whenComplete(() {
-      _inFlightConnections.remove(url);
+      if (_inFlightConnections[url] == future) {
+        _inFlightConnections.remove(url);
+      }
     });
     return future;
   }
 
+  void _closeSocketCleanly(WebSocketChannel ws) {
+    _inFlightSockets.remove(ws);
+    _socketSubIds.remove(ws);
+    final sub = _socketSubs.remove(ws);
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    try {
+      ws.sink.close();
+    } catch (_) {}
+  }
+
   Future<bool> _connectRelayInternal(String url) async {
     if (disposed) return false;
+    final int epoch = _connectionEpoch;
     final completer = Completer<bool>();
     WebSocketChannel? ws;
     try {
       final targetUrl = formatRelayUrl(url, roomCode);
       ws = WebSocketChannel.connect(Uri.parse(targetUrl));
+      _inFlightSockets.add(ws);
 
       bool errored = false;
       void handleFail() {
-        if (ws != null) {
-          _socketSubIds.remove(ws);
-          if (sockets[url] == ws) {
+        final sock = ws;
+        if (sock != null) {
+          _closeSocketCleanly(sock);
+          if (sockets[url] == sock) {
             sockets.remove(url);
           }
-          try {
-            ws.sink.close();
-          } catch (_) {}
-        } else {
-          sockets.remove(url);
+        }
+        if (epoch != _connectionEpoch) {
+          if (!completer.isCompleted) completer.complete(false);
+          return;
         }
         if (sockets.isEmpty) {
           isSocketSubscribed = false;
@@ -149,32 +170,39 @@ class MaglisRelayFleet {
         if (!completer.isCompleted) completer.complete(false);
         if (!errored) {
           errored = true;
-          scheduleReconnect(url);
+          scheduleReconnect(url, failedSocket: sock);
         }
       }
 
-      ws.ready.timeout(const Duration(milliseconds: 5500)).then((_) {
-        if (disposed || errored) {
-          try {
-            ws?.sink.close();
-          } catch (_) {}
-          if (ws != null) {
-            _socketSubIds.remove(ws);
+      unawaited(
+        ws.ready.timeout(const Duration(milliseconds: 5500)).then((_) {
+        final sock = ws;
+        if (sock == null || disposed || errored || epoch != _connectionEpoch) {
+          if (sock != null) {
+            _closeSocketCleanly(sock);
+            if (sockets[url] == sock) {
+              sockets.remove(url);
+            }
           }
-          sockets.remove(url);
           if (!completer.isCompleted) completer.complete(false);
           return;
         }
         try {
-          sockets[url] = ws!;
+          _inFlightSockets.remove(sock);
+          final prev = sockets[url];
+          if (prev != null && prev != sock) {
+            _closeSocketCleanly(prev);
+          }
+          sockets[url] = sock;
           _reconnectionScheduler.recordSuccess(url);
-          subscribeRelay(ws);
+          reconnectingRelays.remove(url);
+          subscribeRelay(sock);
           if (pendingOutboundSignals.isNotEmpty) {
             final toSend = List<String>.from(pendingOutboundSignals);
             pendingOutboundSignals.clear();
             for (final f in toSend) {
               try {
-                ws.sink.add(f);
+                sock.sink.add(f);
               } catch (_) {}
             }
           }
@@ -182,11 +210,12 @@ class MaglisRelayFleet {
         } catch (_) {
           handleFail();
         }
-      }).catchError((_) {
-        handleFail();
-      });
+        }).catchError((_) {
+          handleFail();
+        }),
+      );
 
-      ws.stream.listen(
+      _socketSubs[ws] = ws.stream.listen(
         onRelayFrame,
         onDone: handleFail,
         onError: (_) => handleFail(),
@@ -194,14 +223,16 @@ class MaglisRelayFleet {
       );
       return await completer.future;
     } catch (_) {
-      if (ws != null) {
-        _socketSubIds.remove(ws);
-        try {
-          ws.sink.close();
-        } catch (_) {}
+      final sock = ws;
+      if (sock != null) {
+        _closeSocketCleanly(sock);
+        if (sockets[url] == sock) {
+          sockets.remove(url);
+        }
       }
-      sockets.remove(url);
-      scheduleReconnect(url);
+      if (epoch == _connectionEpoch) {
+        scheduleReconnect(url, failedSocket: sock);
+      }
       return false;
     }
   }
@@ -246,8 +277,35 @@ class MaglisRelayFleet {
     }
   }
 
-  void scheduleReconnect(String url) {
-    sockets.remove(url);
+  /// Cleanly tears down all active and in-flight sockets before reconnecting
+  /// on a network interface transition (Wi-Fi <-> cellular) without letting
+  /// old socket onDone callbacks evict newly opened replacements.
+  void closeAllSocketsForReconnect() {
+    _connectionEpoch++;
+    final allSockets = <WebSocketChannel>{
+      ...sockets.values,
+      ..._inFlightSockets,
+    };
+    sockets.clear();
+    _inFlightSockets.clear();
+    _inFlightConnections.clear();
+    reconnectingRelays.clear();
+    isSocketSubscribed = false;
+    _reconnectionScheduler.resetAll();
+    for (final ws in allSockets) {
+      _closeSocketCleanly(ws);
+    }
+  }
+
+  void scheduleReconnect(String url, {WebSocketChannel? failedSocket}) {
+    if (failedSocket != null &&
+        sockets[url] != null &&
+        sockets[url] != failedSocket) {
+      return; // Stale socket closed after a newer connection replaced it
+    }
+    if (failedSocket == null || sockets[url] == failedSocket) {
+      sockets.remove(url);
+    }
     if (disposed) return;
 
     reconnectingRelays.add(url);
@@ -307,11 +365,22 @@ class MaglisRelayFleet {
     final tags = activeTags;
     final frame = await MaglisCrypto.signNostrEventAsync(
       privHex: privHex,
-      pubHex: pubHex,
+      pubHex: _pubHex,
       tag: tags.first,
       additionalTags: tags.length > 1 ? tags.sublist(1) : null,
       content: cipher,
     );
+    if (_pubHex == null) {
+      try {
+        final decoded = jsonDecode(frame);
+        if (decoded is List && decoded.length >= 2 && decoded[1] is Map) {
+          final derived = decoded[1]['pubkey'];
+          if (derived is String && derived.isNotEmpty) {
+            _pubHex = derived;
+          }
+        }
+      } catch (_) {}
+    }
     if (disposed) return;
 
     if (sockets.isEmpty) {
@@ -410,13 +479,20 @@ class MaglisRelayFleet {
     _reconnectionScheduler.cancelAll();
     relayHeartbeatTimer?.cancel();
     relayHeartbeatTimer = null;
-    for (final ws in List<WebSocketChannel>.from(sockets.values)) {
-      try {
-        ws.sink.close();
-      } catch (_) {}
-    }
+    final allSockets = <WebSocketChannel>{
+      ...sockets.values,
+      ..._inFlightSockets,
+    };
     sockets.clear();
+    _inFlightSockets.clear();
     _inFlightConnections.clear();
+    for (final ws in allSockets) {
+      _closeSocketCleanly(ws);
+    }
+    for (final sub in List<StreamSubscription<dynamic>>.from(_socketSubs.values)) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    _socketSubs.clear();
     _socketSubIds.clear();
     reconnectingRelays.clear();
     pendingOutboundSignals.clear();

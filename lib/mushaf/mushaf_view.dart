@@ -18,23 +18,20 @@ import 'mushaf_provider.dart';
 
 export 'mushaf_provider.dart';
 
-/// Single-view Mushaf architecture matching Native Android (MainActivity.kt).
+/// Vector Mushaf page pager built on [PageView] + [QvpPageView].
 ///
-/// Instead of mounting multi-page PageViews and competing gesture recognizers,
-/// this view hosts a single [QvpPageView] with native swipe fling detection
-/// and instant zero-latency page transitions.
+/// Keeps adjacent pages warm with scoped underlay/overlay listenables so only
+/// the active page repaints on live recitation and audio ticks.
 class MushafView extends StatefulWidget {
   final HighlightingController controller;
   final bool isRecording;
   final ValueListenable<bool>? isRecordingListenable;
-  final bool showBottomPageNumber;
 
   const MushafView({
     super.key,
     required this.controller,
     required this.isRecording,
     this.isRecordingListenable,
-    this.showBottomPageNumber = true,
   });
 
   @override
@@ -70,6 +67,7 @@ class _MushafViewState extends State<MushafView>
   late final AnimationController _spinnerController;
   final ValueNotifier<int> _underlayRepaintTrigger = ValueNotifier<int>(0);
   final ValueNotifier<int> _overlayRepaintTrigger = ValueNotifier<int>(0);
+  late final Listenable _staticPageRepaintListenable;
   late final Listenable _underlayRepaintListenable;
   late final Listenable _overlayRepaintListenable;
   final ValueNotifier<List<int>> _yellowWordsNotifier =
@@ -81,6 +79,7 @@ class _MushafViewState extends State<MushafView>
     int? ayah,
     int? lead,
     int rev,
+    int verdictRev,
     bool recording,
   })? _lastUnderlayState;
   ({bool buffering, bool playing, int? surah, int? ayah})?
@@ -145,13 +144,17 @@ class _MushafViewState extends State<MushafView>
     );
 
     final app = AppState.instance;
+    _staticPageRepaintListenable = Listenable.merge([
+      app.themeNotifier,
+      app.modeNotifier,
+      app.blurModeNotifier,
+    ]);
     _underlayRepaintListenable = Listenable.merge([
       _underlayRepaintTrigger,
       app.modeNotifier,
       app.blurModeNotifier,
     ]);
     _overlayRepaintListenable = Listenable.merge([
-      _underlayRepaintTrigger,
       _overlayRepaintTrigger,
       app.hasClickedTajweedNotifier,
       _yellowWordsNotifier,
@@ -190,9 +193,6 @@ class _MushafViewState extends State<MushafView>
           _currentPage,
           MushafProvider.instance.lastViewportSize,
         );
-        if (!AppState.instance.hasClickedMushafAudioAyah) {
-          AppState.instance.showMushafAudioBanner();
-        }
       }
     });
   }
@@ -444,6 +444,7 @@ class _MushafViewState extends State<MushafView>
         provider.isReady &&
         provider.isAyahOnPage(pageNumber: _currentPage, surah: s, ayah: a);
     final int resolvedRev = rev ?? ctrl.globalRevision.value;
+    final int resolvedVerdictRev = ctrl.verdictRevision;
     final int? resolvedLead = coordOnPage
         ? (lead ??
             ctrl.getLeadWordIndex(
@@ -459,15 +460,34 @@ class _MushafViewState extends State<MushafView>
       ayah: coordOnPage ? a : null,
       lead: resolvedLead,
       rev: resolvedRev,
+      verdictRev: resolvedVerdictRev,
       recording: _isRecording,
     );
-    final bool revChanged = resolvedRev != _lastUnderlayState?.rev;
-    final bool wasOnPage = _lastUnderlayState?.onPage ?? false;
-    if (_lastUnderlayState != nextState &&
-        (coordOnPage || wasOnPage || revChanged)) {
+    final prevState = _lastUnderlayState;
+    final bool verdictRevChanged =
+        resolvedVerdictRev != prevState?.verdictRev;
+    final bool wasOnPage = prevState?.onPage ?? false;
+    final bool ayahChanged =
+        nextState.surah != prevState?.surah ||
+        nextState.ayah != prevState?.ayah;
+
+    if (prevState != nextState &&
+        (coordOnPage || wasOnPage || verdictRevChanged)) {
       _lastUnderlayState = nextState;
-      _underlayRepaintTrigger.value++;
-    } else if (!coordOnPage && !wasOnPage && !revChanged) {
+      if (coordOnPage || wasOnPage) {
+        _underlayRepaintTrigger.value++;
+      }
+      final bool oldHasHighlights = prevState != null &&
+          prevState.surah > 0 &&
+          prevState.ayah != null &&
+          ctrl.hasAyahHighlights(prevState.surah, prevState.ayah!);
+      final bool newHasHighlights =
+          coordOnPage && ctrl.hasAyahHighlights(s, a);
+      if (verdictRevChanged ||
+          (ayahChanged && (oldHasHighlights || newHasHighlights))) {
+        _overlayRepaintTrigger.value++;
+      }
+    } else if (!coordOnPage && !wasOnPage && !verdictRevChanged) {
       _lastUnderlayState = nextState;
     }
   }
@@ -699,9 +719,9 @@ class _MushafViewState extends State<MushafView>
     }
 
     final int wordCount = page.words.length;
-    final List<int> yellowWords = [];
-    final List<int> hiddenWords = [];
-    final Set<int> seenAyahsWithYellow = {};
+    List<int>? yellowWords;
+    List<int>? hiddenWords;
+    Set<int>? seenAyahsWithYellow;
 
     for (int i = 0; i < wordCount; i++) {
       final w = page.words[i];
@@ -710,20 +730,20 @@ class _MushafViewState extends State<MushafView>
       if (needsTajweedTooltip &&
           verdict == WordEvaluationVerdict.tajweedWarning) {
         final ayahKey = QuranCoordinate.packAyahKey(w.surah, w.ayah);
-        if (seenAyahsWithYellow.add(ayahKey)) {
-          yellowWords.add(i);
+        if ((seenAyahsWithYellow ??= <int>{}).add(ayahKey)) {
+          (yellowWords ??= <int>[]).add(i);
         }
       } else if (isBlurEffective && verdict == null) {
-        hiddenWords.add(i);
+        (hiddenWords ??= <int>[]).add(i);
       }
     }
 
     // Hifz Concealing masks (Native vector invisible ink)
-    if (hiddenWords.isNotEmpty) {
+    if (hiddenWords != null) {
       if (!listEquals(_lastHiddenWords, hiddenWords) || !_hasMasks) {
         page.mask(T.words(hiddenWords), 'hide');
         _hasMasks = true;
-        _lastHiddenWords = List<int>.from(hiddenWords);
+        _lastHiddenWords = hiddenWords;
       }
     } else if (_hasMasks || _lastHiddenWords.isNotEmpty) {
       page.unmask();
@@ -732,8 +752,9 @@ class _MushafViewState extends State<MushafView>
     }
 
     // Notify Tajweed tooltips
-    if (!listEquals(_yellowWordsNotifier.value, yellowWords)) {
-      _yellowWordsNotifier.value = yellowWords;
+    final resolvedYellowWords = yellowWords ?? const <int>[];
+    if (!listEquals(_yellowWordsNotifier.value, resolvedYellowWords)) {
+      _yellowWordsNotifier.value = resolvedYellowWords;
     }
   }
 
@@ -791,7 +812,6 @@ class _MushafViewState extends State<MushafView>
 
   void _onDecorationTap(QvpDecorationInfo dec) {
     if (dec.surah > 0 && dec.ayah > 0) {
-      AppState.instance.markMushafAudioAyahClicked();
       final isAlreadyActive =
           widget.controller.isAyahAudioPlaying(dec.surah, dec.ayah) ||
               widget.controller.isAyahAudioBuffering(dec.surah, dec.ayah);
@@ -832,7 +852,6 @@ class _MushafViewState extends State<MushafView>
     final viewPadding = MediaQuery.viewPaddingOf(context);
     final safeTop = math.max(padding.top, viewPadding.top);
     final safeBottom = math.max(padding.bottom, viewPadding.bottom);
-    final safeLeft = math.max(padding.left, viewPadding.left);
 
     final double topPadding = safeTop > 0 ? safeTop + 4.0 : 8.0;
 
@@ -864,11 +883,6 @@ class _MushafViewState extends State<MushafView>
                 }
               });
             }
-
-            final double pageLabelLeft =
-                isWideScreen && constraints.maxWidth > pageContainerWidth
-                    ? ((constraints.maxWidth - pageContainerWidth) / 2 + 16.0)
-                    : (safeLeft + 16.0);
 
             return Listener(
               onPointerSignal: _onPointerSignal,
@@ -916,19 +930,6 @@ class _MushafViewState extends State<MushafView>
                       ),
                     ),
                   ),
-                  if (widget.showBottomPageNumber)
-                    // Recording: the badge drops below the active dock via
-                    // GPU transform (zero outer Stack/Text rebuilds).
-                    Positioned(
-                      left: pageLabelLeft,
-                      bottom: safeBottom + 60.0,
-                      child: _PageNumberBadge(
-                        isRecordingListenable: widget.isRecordingListenable,
-                        fallbackIsRecording: widget.isRecording,
-                        fallbackPage: _currentPage,
-                        textColor: c.textSecondary,
-                      ),
-                    ),
                 ],
               ),
             );
@@ -943,81 +944,17 @@ class _MushafViewState extends State<MushafView>
     return _MushafPageItem(
       key: ValueKey<int>(pageNum),
       pageNum: pageNum,
-      isCurrent: pageNum == _currentPage,
       controller: widget.controller,
       isRecording: widget.isRecording,
       isRecordingListenable: widget.isRecordingListenable,
       yellowWordsNotifier: _yellowWordsNotifier,
+      staticRepaintListenable: _staticPageRepaintListenable,
       underlayRepaintListenable: _underlayRepaintListenable,
       overlayRepaintListenable: _overlayRepaintListenable,
-      onWordTap: (ctx, page, wordIdx) => _onWordTap(ctx, page, wordIdx),
-      onDecorationTap: (dec) => _onDecorationTap(dec),
+      onWordTap: _onWordTap,
+      onDecorationTap: _onDecorationTap,
       spinnerMark: _spinnerMark,
       spinnerController: _spinnerController,
-    );
-  }
-}
-
-class _PageNumberBadge extends StatelessWidget {
-  final ValueListenable<bool>? isRecordingListenable;
-  final bool fallbackIsRecording;
-  final int fallbackPage;
-  final Color textColor;
-
-  const _PageNumberBadge({
-    required this.isRecordingListenable,
-    required this.fallbackIsRecording,
-    required this.fallbackPage,
-    required this.textColor,
-  });
-
-  Widget _buildLabel() {
-    return ValueListenableBuilder<int>(
-      valueListenable: AppState.instance.currentMushafPage,
-      builder: (context, currentPage, _) {
-        final int page = currentPage > 0 ? currentPage : fallbackPage;
-        return Text(
-          QuranTypography.toArabicDigits(page),
-          textDirection: TextDirection.rtl,
-          textScaler: TextScaler.noScaling,
-          style: TextStyle(
-            fontFamily: 'cairo',
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            color: textColor,
-            height: 1.0,
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildAnimated(BuildContext context, bool isRecording, Widget child) {
-    final bool reduceMotion =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(end: isRecording ? 33.0 : 0.0),
-      duration:
-          reduceMotion ? Duration.zero : const Duration(milliseconds: 320),
-      curve: Curves.easeInOutCubic,
-      builder: (context, dy, child) =>
-          Transform.translate(offset: Offset(0, dy), child: child),
-      child: child,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final Widget label = _buildLabel();
-    final listenable = isRecordingListenable;
-    if (listenable == null) {
-      return _buildAnimated(context, fallbackIsRecording, label);
-    }
-    return ValueListenableBuilder<bool>(
-      valueListenable: listenable,
-      child: label,
-      builder: (context, isRecording, child) =>
-          _buildAnimated(context, isRecording, child!),
     );
   }
 }
@@ -1029,11 +966,11 @@ class _PageNumberBadge extends StatelessWidget {
 /// eliminating race conditions, dropped rebuilds, and stuck blank white pages.
 class _MushafPageItem extends StatefulWidget {
   final int pageNum;
-  final bool isCurrent;
   final HighlightingController controller;
   final bool isRecording;
   final ValueListenable<bool>? isRecordingListenable;
   final ValueListenable<List<int>> yellowWordsNotifier;
+  final Listenable staticRepaintListenable;
   final Listenable underlayRepaintListenable;
   final Listenable overlayRepaintListenable;
   final void Function(BuildContext context, QvpPage page, int wordIndex) onWordTap;
@@ -1044,11 +981,11 @@ class _MushafPageItem extends StatefulWidget {
   const _MushafPageItem({
     super.key,
     required this.pageNum,
-    required this.isCurrent,
     required this.controller,
     required this.isRecording,
     this.isRecordingListenable,
     required this.yellowWordsNotifier,
+    required this.staticRepaintListenable,
     required this.underlayRepaintListenable,
     required this.overlayRepaintListenable,
     required this.onWordTap,
@@ -1066,6 +1003,8 @@ class _MushafPageItemState extends State<_MushafPageItem>
   QvpPage? _page;
   bool _isLoading = false;
   late final QvpViewController _pageViewCtrl = QvpViewController();
+  late bool _isCurrentPage =
+      widget.pageNum == AppState.instance.currentMushafPage.value;
   late Listenable _underlayListenable;
   late Listenable _overlayListenable;
 
@@ -1084,20 +1023,34 @@ class _MushafPageItemState extends State<_MushafPageItem>
   }
 
   void _rebuildMergedListenables() {
-    _underlayListenable = Listenable.merge([
-      widget.underlayRepaintListenable,
-      _pageViewCtrl,
-    ]);
-    _overlayListenable = Listenable.merge([
-      widget.overlayRepaintListenable,
-      _pageViewCtrl,
-      widget.yellowWordsNotifier,
-    ]);
+    if (_isCurrentPage) {
+      _underlayListenable = Listenable.merge([
+        widget.underlayRepaintListenable,
+        _pageViewCtrl,
+      ]);
+      _overlayListenable = Listenable.merge([
+        widget.overlayRepaintListenable,
+        _pageViewCtrl,
+      ]);
+    } else {
+      final staticMerged = Listenable.merge([
+        widget.staticRepaintListenable,
+        _pageViewCtrl,
+      ]);
+      _underlayListenable = staticMerged;
+      _overlayListenable = staticMerged;
+    }
   }
 
   void _onPageWindowChanged() {
-    if (mounted) {
-      updateKeepAlive();
+    if (!mounted) return;
+    updateKeepAlive();
+    final nowCurrent =
+        widget.pageNum == AppState.instance.currentMushafPage.value;
+    if (nowCurrent != _isCurrentPage) {
+      _isCurrentPage = nowCurrent;
+      _rebuildMergedListenables();
+      setState(() {});
     }
   }
 
@@ -1111,19 +1064,22 @@ class _MushafPageItemState extends State<_MushafPageItem>
   @override
   void didUpdateWidget(_MushafPageItem oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.underlayRepaintListenable !=
+    bool needsRebuildListenables =
+        oldWidget.staticRepaintListenable != widget.staticRepaintListenable ||
+        oldWidget.underlayRepaintListenable !=
             widget.underlayRepaintListenable ||
-        oldWidget.overlayRepaintListenable != widget.overlayRepaintListenable ||
-        oldWidget.yellowWordsNotifier != widget.yellowWordsNotifier) {
-      _rebuildMergedListenables();
-    }
+        oldWidget.overlayRepaintListenable != widget.overlayRepaintListenable;
     if (oldWidget.pageNum != widget.pageNum) {
+      _isCurrentPage =
+          widget.pageNum == AppState.instance.currentMushafPage.value;
+      needsRebuildListenables = true;
       _resolvePage();
+      updateKeepAlive();
     } else if (_page != null && _page!.isDisposed) {
       _resolvePage();
     }
-    if (oldWidget.isCurrent != widget.isCurrent) {
-      updateKeepAlive();
+    if (needsRebuildListenables) {
+      _rebuildMergedListenables();
     }
   }
 
@@ -1180,6 +1136,7 @@ class _MushafPageItemState extends State<_MushafPageItem>
                   page: page,
                   viewCtrl: _pageViewCtrl,
                   controller: widget.controller,
+                  isCurrent: _isCurrentPage,
                   isRecording: widget.isRecording,
                   isRecordingListenable: widget.isRecordingListenable,
                   repaint: _underlayListenable,
@@ -1210,6 +1167,7 @@ class _MushafPageItemState extends State<_MushafPageItem>
                   page: page,
                   viewCtrl: _pageViewCtrl,
                   controller: widget.controller,
+                  isCurrent: _isCurrentPage,
                   yellowWordsNotifier: widget.yellowWordsNotifier,
                   repaint: _overlayListenable,
                 ),
@@ -1217,7 +1175,7 @@ class _MushafPageItemState extends State<_MushafPageItem>
             ),
           ),
         ),
-        if (widget.isCurrent)
+        if (_isCurrentPage)
           ValueListenableBuilder<({Offset center, double radius})?>(
             valueListenable: widget.spinnerMark,
             builder: (context, spinnerMark, _) => spinnerMark == null
@@ -1246,11 +1204,28 @@ class _MushafPageItemState extends State<_MushafPageItem>
   }
 }
 
+(double scale, double ox, double oy) _resolveViewTransform(
+  QvpViewController ctrl,
+  QvpLayout? layout,
+) {
+  final hasOffset = ctrl.offsetX != 0 || ctrl.offsetY != 0;
+  final scale = ctrl.scale != 1.0 || hasOffset
+      ? ctrl.scale
+      : (layout?.fitScale ?? 1.0);
+  final ox = hasOffset ? ctrl.offsetX : (layout?.fitX.roundToDouble() ?? 0.0);
+  final oy = hasOffset ? ctrl.offsetY : (layout?.fitY.roundToDouble() ?? 0.0);
+  return (scale, ox, oy);
+}
+
 /// Isolated buffering-spinner layer: paints ONLY the rotating arc, at the
 /// cached mark geometry, in the same layout coordinate space the page's
 /// overlay painters use. Repaint is driven by the spinner controller alone,
 /// so its ticks cost one tiny arc draw instead of a full page re-record.
 class _BufferingSpinnerPainter extends CustomPainter {
+  static final Paint _arcPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+
   _BufferingSpinnerPainter({
     required AnimationController spinner,
     required this.page,
@@ -1276,20 +1251,10 @@ class _BufferingSpinnerPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (ringRadius <= 0 || page.isDisposed) return;
-    final layout = page.currentLayout;
-    final double scale = _viewCtrl.scale != 1.0 || (_viewCtrl.offsetX != 0 || _viewCtrl.offsetY != 0)
-        ? _viewCtrl.scale
-        : (layout?.fitScale ?? 1.0);
-    final double offsetX = (_viewCtrl.offsetX != 0 || _viewCtrl.offsetY != 0)
-        ? _viewCtrl.offsetX
-        : (layout?.fitX.roundToDouble() ?? 0.0);
-    final double offsetY = (_viewCtrl.offsetX != 0 || _viewCtrl.offsetY != 0)
-        ? _viewCtrl.offsetY
-        : (layout?.fitY.roundToDouble() ?? 0.0);
+    final (scale, offsetX, offsetY) =
+        _resolveViewTransform(_viewCtrl, page.currentLayout);
 
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
+    _arcPaint
       ..color = color
       ..strokeWidth = math.max(ringRadius * scale * 0.18, 1.4);
     canvas.drawArc(
@@ -1303,7 +1268,7 @@ class _BufferingSpinnerPainter extends CustomPainter {
       _spinner.value * 2 * math.pi,
       2.4,
       false,
-      paint,
+      _arcPaint,
     );
   }
 
@@ -1353,6 +1318,7 @@ class _MushafUnderlayPainter extends CustomPainter {
   final QvpPage page;
   final QvpViewController viewCtrl;
   final HighlightingController controller;
+  final bool isCurrent;
   final bool isRecording;
   final ValueListenable<bool>? isRecordingListenable;
 
@@ -1360,6 +1326,7 @@ class _MushafUnderlayPainter extends CustomPainter {
     required this.page,
     required this.viewCtrl,
     required this.controller,
+    required this.isCurrent,
     required this.isRecording,
     this.isRecordingListenable,
     required Listenable repaint,
@@ -1368,15 +1335,8 @@ class _MushafUnderlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (page.isDisposed) return;
-    final scale = viewCtrl.scale != 1.0 || (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.scale
-        : (page.currentLayout?.fitScale ?? 1.0);
-    final offsetX = (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.offsetX
-        : (page.currentLayout?.fitX.roundToDouble() ?? 0.0);
-    final offsetY = (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.offsetY
-        : (page.currentLayout?.fitY.roundToDouble() ?? 0.0);
+    final (scale, offsetX, offsetY) =
+        _resolveViewTransform(viewCtrl, page.currentLayout);
 
     canvas.save();
     canvas.translate(offsetX, offsetY);
@@ -1406,6 +1366,7 @@ class _MushafUnderlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(_MushafUnderlayPainter oldDelegate) =>
       oldDelegate.page != page ||
+      oldDelegate.isCurrent != isCurrent ||
       oldDelegate.isRecording != isRecording ||
       oldDelegate.isRecordingListenable != isRecordingListenable;
 }
@@ -1414,12 +1375,14 @@ class _MushafOverlayPainter extends CustomPainter {
   final QvpPage page;
   final QvpViewController viewCtrl;
   final HighlightingController controller;
+  final bool isCurrent;
   final ValueListenable<List<int>> yellowWordsNotifier;
 
   _MushafOverlayPainter({
     required this.page,
     required this.viewCtrl,
     required this.controller,
+    required this.isCurrent,
     required this.yellowWordsNotifier,
     required Listenable repaint,
   }) : super(repaint: repaint);
@@ -1427,15 +1390,8 @@ class _MushafOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (page.isDisposed) return;
-    final scale = viewCtrl.scale != 1.0 || (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.scale
-        : (page.currentLayout?.fitScale ?? 1.0);
-    final offsetX = (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.offsetX
-        : (page.currentLayout?.fitX.roundToDouble() ?? 0.0);
-    final offsetY = (viewCtrl.offsetX != 0 || viewCtrl.offsetY != 0)
-        ? viewCtrl.offsetY
-        : (page.currentLayout?.fitY.roundToDouble() ?? 0.0);
+    final (scale, offsetX, offsetY) =
+        _resolveViewTransform(viewCtrl, page.currentLayout);
 
     canvas.save();
     canvas.translate(offsetX, offsetY);
@@ -1458,7 +1414,6 @@ class _MushafOverlayPainter extends CustomPainter {
         page.currentLayout,
         app: app,
         surfaceColor: app.colors.surfaceHigh,
-        goldColor: c.gold,
         controller: controller,
       );
 
@@ -1482,5 +1437,5 @@ class _MushafOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MushafOverlayPainter oldDelegate) =>
-      oldDelegate.page != page;
+      oldDelegate.page != page || oldDelegate.isCurrent != isCurrent;
 }

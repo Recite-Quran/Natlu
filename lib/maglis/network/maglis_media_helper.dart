@@ -1,4 +1,3 @@
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -7,29 +6,10 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 /// Handles audio constraints, SDP Opus munging, candidate validation,
 /// and hardware device preflighting for Maglis P2P sessions.
 class MaglisMediaHelper {
-  static final Random _rng = Random();
-
-  // Jittered exponential backoff retry delays (LiveKit production standard)
-  static const List<int> defaultRetryDelaysInMs = [
-    0,
-    300,
-    1200,
-    2700,
-    4800,
-    7000,
-  ];
-
-  static int reconnectDelayInMs(int retryCount) {
-    final delay = defaultRetryDelaysInMs[
-        retryCount.clamp(0, defaultRetryDelaysInMs.length - 1)];
-    if (delay == 0) {
-      return (_rng.nextDouble() * 150).round();
-    }
-    return (delay * (0.5 + _rng.nextDouble())).round();
-  }
-
   static final RegExp _ipv6LoopbackTokenRegex =
       RegExp(r'(?:^|\s)::1(?:\s|$)');
+  static final RegExp _opusRtpmapRegex =
+      RegExp(r'a=rtpmap:(\d+)\s+opus/48000/2', caseSensitive: false);
 
   /// Filters out private/loopback/bogus ICE candidates to conserve bandwidth
   /// while preserving valid public IPv6 candidates ending in `::1` (e.g. `2001:4860:4860::1`).
@@ -47,35 +27,35 @@ class MaglisMediaHelper {
     return true;
   }
 
-  /// High-definition audio constraints with Auto Gain Control for loud output on all platforms.
-  static Map<String, dynamic> buildAudioConstraints({String? inputDeviceId}) {
+  /// Tajweed Hi-Fi audio constraints: AGC, NS, and HPF disabled so whispered
+  /// letters (Hams), Ghunnah, and Madd are never clipped or pumped.
+  /// Echo cancellation is disabled on wired/Bluetooth headsets and enabled on loudspeaker.
+  static Map<String, dynamic> buildAudioConstraints({
+    String? inputDeviceId,
+    bool useEchoCancellation = true,
+  }) {
     return {
       'audio': {
-        'echoCancellation': true,
-        'autoGainControl':
-            true, // Essential for full volume on Windows, desktop & mobile
-        'noiseSuppression':
-            false, // Strictly keep noise suppression OFF so Tajweed whispered letters (Hams), Madd, and Ghunnah are never clipped
-        'highpassFilter':
-            true, // 80Hz cutoff eliminates mechanical fan/AC sub-bass rumble without touching vocal formants (>150Hz)
+        'echoCancellation': useEchoCancellation,
+        'autoGainControl': false,
+        'noiseSuppression': false,
+        'highpassFilter': false,
         'sampleRate': 48000,
         'sampleSize': 16,
         'channelCount': 1,
-        if (inputDeviceId != null) 'deviceId': inputDeviceId,
-
-        // Standard WebRTC constraints parsed into native RTCMediaConstraints
+        'deviceId': ?inputDeviceId,
         'optional': [
-          {'echoCancellation': true},
-          {'googEchoCancellation': true},
-          {'googEchoCancellation2': true},
-          {'googDAEchoCancellation': true},
-          {'autoGainControl': true},
-          {'googAutoGainControl': true},
+          {'echoCancellation': useEchoCancellation},
+          {'googEchoCancellation': useEchoCancellation},
+          {'googEchoCancellation2': useEchoCancellation},
+          {'googDAEchoCancellation': useEchoCancellation},
+          {'autoGainControl': false},
+          {'googAutoGainControl': false},
           {'noiseSuppression': false},
           {'googNoiseSuppression': false},
           {'googNoiseSuppression2': false},
-          {'highpassFilter': true},
-          {'googHighpassFilter': true},
+          {'highpassFilter': false},
+          {'googHighpassFilter': false},
           {'googTypingNoiseDetection': false},
           if (inputDeviceId != null) {'sourceId': inputDeviceId},
         ],
@@ -87,19 +67,17 @@ class MaglisMediaHelper {
   /// Munges Opus SDP to inject production Tajweed audio profile and RFC 4566 bandwidth limits.
   static String mungeOpusSdp(
     String sdp, {
-    int maxAverageBitrate = 48000,
+    int maxAverageBitrate = 64000,
     bool enableDtx = false,
   }) {
-    final rtpmapRegex =
-        RegExp(r'a=rtpmap:(\d+)\s+opus/48000/2', caseSensitive: false);
-    final match = rtpmapRegex.firstMatch(sdp);
+    final match = _opusRtpmapRegex.firstMatch(sdp);
     if (match == null) return sdp;
     final pt = match.group(1)!;
 
     // Production Tajweed Voice Profile for High Packet-Loss & Slow Network Resilience:
     // - useinbandfec=1: In-Band Forward Error Correction seamless loss repair
     // - usedtx=0 (or 1): Continuous natural Tajweed audio preserving quiet Madd & breath pauses
-    // - maxaveragebitrate=48000: Studio-grade full-band audio matching LiveKit standard, cuts bandwidth by 50%
+    // - maxaveragebitrate=64000: Tajweed Hi-Fi full-band audio preserving fricatives (Hams) & Ghunnah
     // - maxplaybackrate=48000: Full-band 48 kHz
     // - sprop-maxcapturerate=48000: 48 kHz capture
     // - ptime=20: Optimal frame duration for audio fidelity

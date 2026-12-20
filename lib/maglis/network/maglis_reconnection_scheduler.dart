@@ -59,32 +59,24 @@ class MaglisReconnectionState {
     return Duration(milliseconds: jitteredMs);
   }
 
-  /// Determines whether reconnection should be scheduled based on attempt bounds and cooldown.
+  /// Determines whether reconnection should be scheduled based on attempt bounds.
   bool shouldReconnect({
     int maxAttempts = 8,
     Duration cooldownPeriod = const Duration(seconds: 4),
   }) {
-    if (attemptCount >= maxAttempts) {
-      return false;
-    }
+    return attemptCount < maxAttempts;
+  }
 
-    if (lastSuccessTime != null) {
-      final timeSinceSuccess = DateTime.now().difference(lastSuccessTime!);
-      if (timeSinceSuccess < cooldownPeriod) {
-        return false;
-      }
+  /// Remaining cooldown duration if the relay succeeded very recently.
+  Duration remainingCooldown({
+    Duration cooldownPeriod = const Duration(seconds: 4),
+  }) {
+    if (lastSuccessTime == null) return Duration.zero;
+    final elapsed = DateTime.now().difference(lastSuccessTime!);
+    if (elapsed < cooldownPeriod) {
+      return cooldownPeriod - elapsed;
     }
-
-    if (attemptCount > 0) {
-      final timeSinceLastAttempt = DateTime.now().difference(lastAttemptTime);
-      final backoffDelay = getBackoffDelay(withJitter: false);
-      // Account for ±20% jitter so early-firing timers don't falsely reject reconnection
-      if (timeSinceLastAttempt < (backoffDelay * 0.75)) {
-        return false;
-      }
-    }
-
-    return true;
+    return Duration.zero;
   }
 }
 
@@ -160,11 +152,14 @@ class MaglisReconnectionScheduler {
       return false;
     }
 
+    final cooldownRemaining = state.remainingCooldown();
     state.recordAttempt();
     final backoffDelay = state.getBackoffDelay();
+    final delay =
+        backoffDelay >= cooldownRemaining ? backoffDelay : cooldownRemaining;
 
     _timers[relay]?.cancel();
-    _timers[relay] = Timer(backoffDelay, () {
+    _timers[relay] = Timer(delay, () {
       _timers.remove(relay);
       state.isReconnecting = false;
 

@@ -254,6 +254,45 @@ class VerseSpanBuilder {
 }
 
 class TajweedTooltipPainter extends CustomPainter {
+  static final Paint _bgPaint = Paint()..style = PaintingStyle.fill;
+  static TextPainter? _cachedAr;
+  static TextPainter? _cachedEn;
+  static const TextStyle _tooltipStyle = TextStyle(
+    color: Colors.white,
+    fontSize:
+        7, // Too small causes pixel-bleed; 7 is the absolute minimum for legibility
+    fontWeight: FontWeight
+        .w600, // Bold is too thick at this size and causes letters to smudge
+    fontFamily: 'sans-serif',
+  );
+  static const Radius _rrectRadius = Radius.circular(4);
+
+  static TextPainter _getTooltipTextPainter(bool isArabic) {
+    if (isArabic) {
+      if (_cachedAr == null) {
+        _cachedAr = TextPainter(
+          text: const TextSpan(text: 'اضغط هنا', style: _tooltipStyle),
+          textAlign: TextAlign.center,
+          textDirection: TextDirection.rtl,
+        )..layout();
+        final w = (_cachedAr!.width + 8).roundToDouble();
+        _cachedAr!.layout(minWidth: w, maxWidth: w);
+      }
+      return _cachedAr!;
+    } else {
+      if (_cachedEn == null) {
+        _cachedEn = TextPainter(
+          text: const TextSpan(text: 'Tap here', style: _tooltipStyle),
+          textAlign: TextAlign.center,
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final w = (_cachedEn!.width + 8).roundToDouble();
+        _cachedEn!.layout(minWidth: w, maxWidth: w);
+      }
+      return _cachedEn!;
+    }
+  }
+
   final List<String> words;
   final int ayah;
   final int? surah;
@@ -261,6 +300,10 @@ class TajweedTooltipPainter extends CustomPainter {
   final AppState app;
   final List<InlineSpan> cachedSpans;
   final Rect? Function(int wordIndex, double width)? getWordRect;
+  final int revision;
+  final bool hasClickedTajweed;
+  final bool isArabic;
+  final Color goldColor;
 
   TajweedTooltipPainter({
     required this.words,
@@ -270,118 +313,96 @@ class TajweedTooltipPainter extends CustomPainter {
     required this.app,
     required this.cachedSpans,
     this.getWordRect,
-  });
+    this.revision = 0,
+  })  : hasClickedTajweed = app.hasClickedTajweedWord,
+        isArabic = app.isArabic,
+        goldColor = app.colors.gold;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (app.hasClickedTajweedWord) return;
+    if (hasClickedTajweed) return;
 
-    // Fast check: if this Ayah has no yellow words, exit immediately!
-    // Eliminates 100% of synchronous HarfBuzz layout passes across idle verses during scrolling.
-    bool hasYellowWord = false;
-    for (int i = 0; i < words.length; i++) {
-      if (controller.isWordYellow(ayah, i, surah: surah)) {
-        hasYellowWord = true;
-        break;
-      }
-    }
-    if (!hasYellowWord) return;
-
-    // Precomputed layout query: avoid redundant HarfBuzz layout if word rect is available
-    final TextPainter? fallbackPainter = getWordRect == null
-        ? (TextPainter(
-            text: TextSpan(children: cachedSpans),
-            textAlign: TextAlign.justify,
-            textDirection: TextDirection.rtl,
-          )..layout(minWidth: size.width, maxWidth: size.width))
-        : null;
-
-    final String text = app.isArabic ? 'اضغط هنا' : 'Tap here';
-    final textStyle = const TextStyle(
-      color: Colors.white,
-      fontSize:
-          7, // Too small causes pixel-bleed; 7 is the absolute minimum for legibility
-      fontWeight: FontWeight
-          .w600, // Bold is too thick at this size and causes letters to smudge
-      fontFamily: 'sans-serif',
-    );
-    final textPainter = TextPainter(
-      text: TextSpan(text: text, style: textStyle),
-      textAlign: TextAlign.center,
-      textDirection: app.isArabic ? TextDirection.rtl : TextDirection.ltr,
-    )..layout();
-
-    final bgPaint = Paint()
-      ..color = app.colors.gold
-      ..style = PaintingStyle.fill;
-
-    final rrectRadius = const Radius.circular(4);
-
+    // Fast check: locate first yellow word and its char offset in a single pass.
+    // Eliminates 100% of synchronous HarfBuzz layout passes across idle verses.
+    int firstYellowIdx = -1;
+    int firstYellowCharOffset = 0;
     int charOffset = 0;
     for (int i = 0; i < words.length; i++) {
-      final word = words[i];
       if (controller.isWordYellow(ayah, i, surah: surah)) {
-        Rect? targetRect = getWordRect?.call(i, size.width);
-        if (targetRect == null && fallbackPainter != null) {
-          final rects = fallbackPainter.getBoxesForSelection(
-            TextSelection(
-                baseOffset: charOffset, extentOffset: charOffset + word.length),
-          );
-          if (rects.isNotEmpty) {
-            double left = rects.first.left;
-            double right = rects.first.right;
-            double bottom = rects.first.bottom;
-            for (final r in rects) {
-              if (r.left < left) left = r.left;
-              if (r.right > right) right = r.right;
-              if (r.bottom > bottom) bottom = r.bottom;
-            }
-            targetRect = Rect.fromLTRB(left, 0, right, bottom);
-          }
-        }
-
-        if (targetRect != null) {
-          final centerX =
-              targetRect.left + (targetRect.right - targetRect.left) / 2;
-          final bottom = targetRect.bottom;
-
-          // Draw the tooltip perfectly centered at the bottom of the bounding box.
-          final tooltipWidth = (textPainter.width + 8).roundToDouble();
-          final tooltipHeight = (textPainter.height + 2).roundToDouble();
-
-          final tooltipX = (centerX - tooltipWidth / 2).roundToDouble();
-          final tooltipY = (bottom + 2).roundToDouble();
-
-          final bgRect = RRect.fromLTRBR(
-            tooltipX,
-            tooltipY,
-            tooltipX + tooltipWidth,
-            tooltipY + tooltipHeight,
-            rrectRadius,
-          );
-
-          canvas.drawRRect(bgRect, bgPaint);
-
-          textPainter.layout(minWidth: tooltipWidth, maxWidth: tooltipWidth);
-          textPainter.paint(
-            canvas,
-            Offset(tooltipX, tooltipY + 1),
-          );
-
-          // Only 1 label per ayah: stop after painting the first yellow word
-          break;
-        }
+        firstYellowIdx = i;
+        firstYellowCharOffset = charOffset;
+        break;
       }
-      charOffset += word.length + 1; // +1 for the space separator
+      charOffset += words[i].length + 1;
+    }
+    if (firstYellowIdx < 0) return;
+
+    Rect? targetRect = getWordRect?.call(firstYellowIdx, size.width);
+    if (targetRect == null) {
+      final fallbackPainter = TextPainter(
+        text: TextSpan(children: cachedSpans),
+        textAlign: TextAlign.justify,
+        textDirection: TextDirection.rtl,
+      );
+      try {
+        fallbackPainter.layout(minWidth: size.width, maxWidth: size.width);
+        final word = words[firstYellowIdx];
+        final rects = fallbackPainter.getBoxesForSelection(
+          TextSelection(
+            baseOffset: firstYellowCharOffset,
+            extentOffset: firstYellowCharOffset + word.length,
+          ),
+        );
+        if (rects.isNotEmpty) {
+          double left = rects.first.left;
+          double right = rects.first.right;
+          double bottom = rects.first.bottom;
+          for (final r in rects) {
+            if (r.left < left) left = r.left;
+            if (r.right > right) right = r.right;
+            if (r.bottom > bottom) bottom = r.bottom;
+          }
+          targetRect = Rect.fromLTRB(left, 0, right, bottom);
+        }
+      } finally {
+        fallbackPainter.dispose();
+      }
     }
 
-    fallbackPainter?.dispose();
-    textPainter.dispose();
+    if (targetRect == null) return;
+
+    final textPainter = _getTooltipTextPainter(isArabic);
+    _bgPaint.color = goldColor;
+
+    final centerX =
+        targetRect.left + (targetRect.right - targetRect.left) / 2;
+    final bottom = targetRect.bottom;
+
+    // Draw the tooltip perfectly centered at the bottom of the bounding box.
+    final tooltipWidth = textPainter.width;
+    final tooltipHeight = (textPainter.height + 2).roundToDouble();
+
+    final tooltipX = (centerX - tooltipWidth / 2).roundToDouble();
+    final tooltipY = (bottom + 2).roundToDouble();
+
+    final bgRect = RRect.fromLTRBR(
+      tooltipX,
+      tooltipY,
+      tooltipX + tooltipWidth,
+      tooltipY + tooltipHeight,
+      _rrectRadius,
+    );
+
+    canvas.drawRRect(bgRect, _bgPaint);
+    textPainter.paint(canvas, Offset(tooltipX, tooltipY + 1));
   }
 
   @override
   bool shouldRepaint(covariant TajweedTooltipPainter oldDelegate) {
-    return oldDelegate.app.hasClickedTajweedWord != app.hasClickedTajweedWord ||
+    return oldDelegate.revision != revision ||
+        oldDelegate.hasClickedTajweed != hasClickedTajweed ||
+        oldDelegate.isArabic != isArabic ||
+        oldDelegate.goldColor != goldColor ||
         oldDelegate.ayah != ayah ||
         oldDelegate.words.length != words.length;
   }

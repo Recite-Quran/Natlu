@@ -39,7 +39,7 @@ class MaglisNetworkEngine {
       MaglisRelayFleet.formatRelayUrl(baseUrl, room);
   static String mungeOpusSdp(
     String sdp, {
-    int maxAverageBitrate = 48000,
+    int maxAverageBitrate = 64000,
     bool enableDtx = false,
   }) =>
       MaglisMediaHelper.mungeOpusSdp(
@@ -72,6 +72,9 @@ class MaglisNetworkEngine {
 
   @visibleForTesting
   MaglisPeerSession get peerSession => _peerSession;
+
+  Map<String, RTCIceConnectionState> get peerStates =>
+      Map.unmodifiable(_peerSession.peerStates);
 
   String? get localAudioTrackId =>
       _peerSession.localStream?.getAudioTracks().firstOrNull?.id;
@@ -176,7 +179,9 @@ class MaglisNetworkEngine {
   }) {
     if (peerId.isEmpty ||
         peerId == localPeerId ||
-        _departedPeers.contains(peerId)) return;
+        _departedPeers.contains(peerId)) {
+      return;
+    }
     if (_disposed) return;
     if (iceState == RTCIceConnectionState.RTCIceConnectionStateClosed) {
       _removeParticipant(peerId);
@@ -249,25 +254,51 @@ class MaglisNetworkEngine {
   }
 
   Future<void> start({String? inputDeviceId}) async {
+    if (_disposed) return;
     unawaited(MaglisConfigManager.syncRemoteConfig());
     await MaglisPlatform.initAudio();
+    if (_disposed) return;
     unawaited(MaglisPlatform.startBackgroundCallService());
 
     final hasAudioInput =
         await MaglisMediaHelper.preflightDesktopMediaDevices();
+    if (_disposed) return;
     if (hasAudioInput) {
+      final hasExternal = await MaglisPlatform.hasExternalAudioDevice();
+      if (_disposed) return;
       try {
         _peerSession.localStream = await navigator.mediaDevices.getUserMedia(
-          MaglisMediaHelper.buildAudioConstraints(inputDeviceId: inputDeviceId),
+          MaglisMediaHelper.buildAudioConstraints(
+            inputDeviceId: inputDeviceId,
+            useEchoCancellation: !hasExternal,
+          ),
         );
       } catch (_) {
+        if (!_disposed) {
+          try {
+            _peerSession.localStream =
+                await navigator.mediaDevices.getUserMedia({
+              'audio': true,
+              'video': false,
+            });
+          } catch (_) {}
+        }
+      }
+    }
+    if (_disposed) {
+      final stream = _peerSession.localStream;
+      _peerSession.localStream = null;
+      if (stream != null) {
+        for (final t in stream.getTracks()) {
+          try {
+            await t.stop();
+          } catch (_) {}
+        }
         try {
-          _peerSession.localStream = await navigator.mediaDevices.getUserMedia({
-            'audio': true,
-            'video': false,
-          });
+          await stream.dispose();
         } catch (_) {}
       }
+      return;
     }
 
     // Unmute mic audio track so all room members hear each other continuously in conference call
@@ -282,7 +313,7 @@ class MaglisNetworkEngine {
       }
     });
     _peerSession.isMicMuted = false;
-    MaglisPlatform.setSpeaker(true);
+    unawaited(MaglisPlatform.setSpeaker(true));
 
     MaglisPlatform.onAudioInterrupted = (interrupted) {
       if (_disposed) return;
@@ -304,7 +335,8 @@ class MaglisNetworkEngine {
       } catch (_) {
         _lastConnectivity = const [];
       }
-      _connectivitySub?.cancel();
+      if (_disposed) return;
+      unawaited(_connectivitySub?.cancel());
       _connectivitySub =
           Connectivity().onConnectivityChanged.listen((results) {
         if (_disposed) return;
@@ -321,6 +353,7 @@ class MaglisNetworkEngine {
 
     // Connect to the multi-relay quorum and verify at least one relay is alive!
     final ok = await _relayFleet.connectRelayFleet();
+    if (_disposed) return;
     if (!ok || _relayFleet.sockets.isEmpty) {
       throw const SocketException(
           'Failed to connect to any Maglis signaling relay');
@@ -329,6 +362,7 @@ class MaglisNetworkEngine {
 
     // Broadcast initial room discovery beacon
     await _relayFleet.sendSignal('beacon', data: const {});
+    if (_disposed) return;
 
     // Re-announce beacon every 12s ONLY when waiting for initial peer; completely idle once connected
     _beaconTimer = Timer.periodic(const Duration(seconds: 12), (_) {
@@ -350,8 +384,10 @@ class MaglisNetworkEngine {
       } else {
         final now = DateTime.now();
         if (now.difference(_relayFleet.lastRelayFrameTime).inSeconds > 35) {
-          debugPrint(
-              '[MaglisNetwork] Relay silence for 35s, resubscribing fleet and checking connections...');
+          if (kDebugMode) {
+            debugPrint(
+                '[MaglisNetwork] Relay silence for 35s, resubscribing fleet and checking connections...');
+          }
           _relayFleet.lastRelayFrameTime = now;
           _relayFleet.resubscribeRelays();
           if (_relayFleet.sockets.length < MaglisRelayFleet.targetRelayCount) {
@@ -542,6 +578,21 @@ class MaglisNetworkEngine {
         _peerSession.handleIncomingPacket(pkt);
         break;
 
+      case 'floor_release':
+        final releaseSeq = (sig.data['seq'] as int?) ??
+            ((_peerSession.lastSeq[remoteId] ?? 0) + 1);
+        final pkt = MaglisPacket(
+          type: MaglisPacketType.floorRelease,
+          seq: releaseSeq,
+          senderId: remoteId,
+          page: sig.data['page'] as int? ?? 1,
+          surah: sig.data['surah'] as int? ?? 1,
+          ayah: sig.data['ayah'] as int? ?? 1,
+          ts: (sig.data['ts'] as int?) ?? DateTime.now().millisecondsSinceEpoch,
+        );
+        _peerSession.handleIncomingPacket(pkt);
+        break;
+
       case 'beacon':
         final existingPc = _peerSession.peers[remoteId];
         final existingState = _peerSession.peerStates[remoteId];
@@ -645,16 +696,11 @@ class MaglisNetworkEngine {
     _networkChangeDebounceTimer =
         Timer(const Duration(milliseconds: 650), () async {
       if (_disposed) return;
-      for (final ws in List.from(_relayFleet.sockets.values)) {
-        try {
-          ws.sink.close();
-        } catch (_) {}
-      }
-      _relayFleet.sockets.clear();
-      _relayFleet.reconnectingRelays.clear();
-      _relayFleet.resetReconnectionScheduler();
+      _relayFleet.closeAllSocketsForReconnect();
       await _relayFleet.connectRelayFleet();
+      if (_disposed) return;
       await _relayFleet.sendSignal('beacon', data: const {});
+      if (_disposed) return;
 
       for (final remoteId in List<String>.from(_peerSession.peers.keys)) {
         final isInitiator = localPeerId.compareTo(remoteId) < 0;
@@ -726,8 +772,8 @@ class MaglisNetworkEngine {
     }
   }
 
-  void sendPacket(MaglisPacket packet, {bool throttle = false}) {
-    _peerSession.sendPacket(packet, throttle: throttle);
+  void sendPacket(MaglisPacket packet) {
+    _peerSession.sendPacket(packet);
   }
 
   Future<void> sendSignalFast(
