@@ -159,6 +159,7 @@ class MaglisPeerSession {
   }
 
   void updateActiveFloor(String? activeReciterId) {
+    if (_activeReciterId == activeReciterId) return;
     _activeReciterId = activeReciterId;
     localStream?.getAudioTracks().forEach((t) {
       t.enabled = !isMicMuted;

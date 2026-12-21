@@ -30,7 +30,7 @@ class MaglisController extends ChangeNotifier {
     List<int> redWords = const [],
     Map<int, List<ReciterError>>? errors,
     Map<String, int>? cumulative,
-    bool isReciting = true,
+    bool? isReciting = true,
     bool updateCoordinate = true,
   }) {
     final cb = onRemoteRecitationProgress;
@@ -318,7 +318,8 @@ class MaglisController extends ChangeNotifier {
               surah: s.remoteSurah,
               ayah: s.remoteAyah,
               cumulative: priorOnly,
-              isReciting: true,
+              isReciting: null,
+              updateCoordinate: false,
             );
           }
         }
@@ -333,8 +334,8 @@ class MaglisController extends ChangeNotifier {
           // once per 300ms) so their device is forced to stop immediately!
           if ((now - s.lastPreemptionRemindTs) >= 300) {
             s.lastPreemptionRemindTs = now;
-            final remindTs = s.lastFloorClaimRemoteOriginTs > 0
-                ? s.lastFloorClaimRemoteOriginTs
+            final remindTs = s.localFloorClaimOriginTs > 0
+                ? s.localFloorClaimOriginTs
                 : now;
             s.net.sendPacket(
               MaglisPacket(
@@ -420,7 +421,8 @@ class MaglisController extends ChangeNotifier {
           surah: s.remoteSurah,
           ayah: s.remoteAyah,
           cumulative: pkt.cumulative,
-          isReciting: false,
+          isReciting: null,
+          updateCoordinate: false,
         );
       }
       return;
@@ -469,6 +471,9 @@ class MaglisController extends ChangeNotifier {
             if (isSimultaneousGlare) {
               final localWins = s.localPeerId.compareTo(pkt.senderId) < 0;
               if (localWins) {
+                final winTs = s.localFloorClaimOriginTs > 0
+                    ? s.localFloorClaimOriginTs
+                    : now;
                 s.net.sendPacket(
                   MaglisPacket(
                     type: MaglisPacketType.floorClaim,
@@ -478,11 +483,16 @@ class MaglisController extends ChangeNotifier {
                     surah: s.remoteSurah,
                     ayah: s.remoteAyah,
                     activeReciterId: s.localPeerId,
-                    ts: s.lastFloorClaimRemoteOriginTs > 0
-                        ? s.lastFloorClaimRemoteOriginTs
-                        : now,
+                    ts: winTs,
                   ),
                 );
+                unawaited(s.net.sendSignalFast('floor_claim', data: {
+                  'page': s.remotePage,
+                  'surah': s.remoteSurah,
+                  'ayah': s.remoteAyah,
+                  'seq': s.seq,
+                  'ts': winTs,
+                }));
                 return;
               }
             }
@@ -575,7 +585,9 @@ class MaglisController extends ChangeNotifier {
 
         final bool reciterChanged = s.activeReciterId != pkt.senderId;
         s.activeReciterId = pkt.senderId;
-        s.net.updateActiveFloor(pkt.senderId);
+        if (reciterChanged) {
+          s.net.updateActiveFloor(pkt.senderId);
+        }
         s.remotePage = pkt.page;
         s.remoteSurah = pkt.surah;
         s.remoteAyah = pkt.ayah;
@@ -667,7 +679,7 @@ class MaglisController extends ChangeNotifier {
     final now = DateTime.now().millisecondsSinceEpoch;
     s.localFloorClaimTs = now;
     s.lastFloorClaimTs = now;
-    s.lastFloorClaimRemoteOriginTs = now;
+    s.localFloorClaimOriginTs = now;
     s.lastPreemptionRemindTs = now;
     s.activeReciterId = s.localPeerId;
     s.net.updateActiveFloor(s.localPeerId);
@@ -716,7 +728,7 @@ class MaglisController extends ChangeNotifier {
     s.floorClaimHedgeTimer1 = Timer(const Duration(milliseconds: 250), () {
       if (_session == s &&
           s.isLocalReciting &&
-          s.lastFloorClaimRemoteOriginTs == now) {
+          s.localFloorClaimOriginTs == now) {
         s.net.sendPacket(
           MaglisPacket(
             type: MaglisPacketType.floorClaim,
@@ -735,7 +747,7 @@ class MaglisController extends ChangeNotifier {
     s.floorClaimHedgeTimer2 = Timer(const Duration(milliseconds: 650), () {
       if (_session == s &&
           s.isLocalReciting &&
-          s.lastFloorClaimRemoteOriginTs == now) {
+          s.localFloorClaimOriginTs == now) {
         s.net.sendPacket(
           MaglisPacket(
             type: MaglisPacketType.floorClaim,

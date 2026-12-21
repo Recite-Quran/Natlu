@@ -478,24 +478,22 @@ class HighlightingController extends ChangeNotifier {
       return;
     }
 
-    if (packet.source == HighlightSource.maglis && packet.isActive == false) {
-      if (_isRemoteReciting) {
-        _isRemoteReciting = false;
-        changed = true;
-      }
-      if (_activeSource == HighlightSource.maglis) {
-        _activeSource = HighlightSource.none;
-        _leadWordIndex = null;
-        changed = true;
-      }
-      if (changed) _commit();
-      return;
-    }
-
-    if (packet.source == HighlightSource.maglis && packet.isActive == true) {
-      if (!_isRemoteReciting) {
-        _isRemoteReciting = true;
-        changed = true;
+    if (packet.source == HighlightSource.maglis) {
+      if (packet.isActive == false) {
+        if (_isRemoteReciting) {
+          _isRemoteReciting = false;
+          changed = true;
+        }
+        if (_activeSource == HighlightSource.maglis) {
+          _activeSource = HighlightSource.none;
+          _leadWordIndex = null;
+          changed = true;
+        }
+      } else if (packet.isActive == true) {
+        if (!_isRemoteReciting) {
+          _isRemoteReciting = true;
+          changed = true;
+        }
       }
     }
 
@@ -521,7 +519,9 @@ class HighlightingController extends ChangeNotifier {
       }
     }
 
-    if (packet.updateCoordinate) {
+    final bool allowCoordinateUpdate = packet.updateCoordinate &&
+        !(packet.source == HighlightSource.maglis && packet.isActive == false);
+    if (allowCoordinateUpdate) {
       // Ignore ASR updates if audio playback or remote Maglis owns the live session.
       final bool blockedAsr = packet.source == HighlightSource.asr &&
           (isAudioActive || _isRemoteReciting);

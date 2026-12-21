@@ -394,8 +394,9 @@ window.fetchSherpaModel = async function(url) {
       return new Uint8Array(arrayBuffer);
     } catch (err) {
       console.error('[Sherpa] Model download failed:', err);
-      activeModelDownloadPromise = null;
       return null;
+    } finally {
+      activeModelDownloadPromise = null;
     }
   })();
 

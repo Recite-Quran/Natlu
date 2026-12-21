@@ -31,6 +31,8 @@ class LegacyRecitationEngine extends RecitationEngine {
   rq_legacy.QuranRepository? _repo;
   rq_legacy.VoiceSearchController? _search;
   Future<void>? _prepareFuture;
+  Future<void>? _sherpaInitFuture;
+  bool _sherpaInitInFlight = false;
 
   rq_legacy.TrackerConfig _trackerConfig;
   TajweedConfig _tajweedConfig;
@@ -136,7 +138,32 @@ class LegacyRecitationEngine extends RecitationEngine {
   Future<void> initialize({
     void Function(int done, int total)? onDownloadProgress,
   }) async {
-    await _sherpa.initialize();
+    if (_disposed) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+    }
+    if (_sherpa.isInitialized) return;
+
+    final Future<void> initFuture;
+    if (_sherpaInitFuture != null) {
+      initFuture = _sherpaInitFuture!;
+    } else {
+      _sherpaInitInFlight = true;
+      initFuture = _sherpa.initialize().whenComplete(() {
+        _sherpaInitInFlight = false;
+        _sherpaInitFuture = null;
+        if (_disposed) {
+          try {
+            _sherpa.destroy();
+          } catch (_) {}
+        }
+      });
+      _sherpaInitFuture = initFuture;
+    }
+
+    await initFuture;
+    if (_disposed) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+    }
     if (!_sherpa.isInitialized) {
       throw StateError('Offline recite_quran engine failed to initialize.');
     }
@@ -753,7 +780,9 @@ class LegacyRecitationEngine extends RecitationEngine {
     }
     _surahWords = const [];
     _repo = null;
-    _sherpa.destroy();
+    if (!_sherpaInitInFlight) {
+      _sherpa.destroy();
+    }
     await Future.wait([
       if (!_transcriptCtrl.isClosed) _transcriptCtrl.close(),
       if (!_wordCtrl.isClosed) _wordCtrl.close(),

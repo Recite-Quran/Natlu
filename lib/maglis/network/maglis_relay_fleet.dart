@@ -18,12 +18,14 @@ class MaglisRelayFleet {
   final String localPeerId;
   final bool Function() isHost;
   final Function(MaglisSignal signal) onSignalReceived;
+  final void Function(String url)? onRelayConnected;
 
   MaglisRelayFleet({
     required this.roomCode,
     required this.localPeerId,
     required this.isHost,
     required this.onSignalReceived,
+    this.onRelayConnected,
   });
 
   late final String privHex = MaglisCrypto.randomHex32();
@@ -206,6 +208,9 @@ class MaglisRelayFleet {
               } catch (_) {}
             }
           }
+          if (!disposed) {
+            onRelayConnected?.call(url);
+          }
           if (!completer.isCompleted) completer.complete(true);
         } catch (_) {
           handleFail();
@@ -313,6 +318,7 @@ class MaglisRelayFleet {
       relay: url,
       hasNetworkConnectivity: hasNetworkConnectivity,
       isRelayManaged: () => !disposed && roomRelays.contains(url),
+      maxAttempts: null,
       reconnect: () {
         reconnectingRelays.remove(url);
         if (!disposed && sockets.length < targetRelayCount) {
@@ -327,17 +333,23 @@ class MaglisRelayFleet {
 
   void startHeartbeat() {
     relayHeartbeatTimer?.cancel();
-    relayHeartbeatTimer = Timer.periodic(const Duration(seconds: 18), (_) {
+    relayHeartbeatTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (disposed) return;
       final pingTag = 'hb_${DateTime.now().millisecondsSinceEpoch}';
-      for (final ws in List<WebSocketChannel>.from(sockets.values)) {
+      for (final entry
+          in List<MapEntry<String, WebSocketChannel>>.from(sockets.entries)) {
         try {
-          ws.sink.add(jsonEncode([
-            'REQ',
-            pingTag,
-            {'limit': 0}
-          ]));
-          ws.sink.add(jsonEncode(['CLOSE', pingTag]));
+          if (entry.key.contains('workers.dev')) {
+            // Handled at Cloudflare edge by setWebSocketAutoResponse (0 DO requests)
+            entry.value.sink.add('ping');
+          } else {
+            entry.value.sink.add(jsonEncode([
+              'REQ',
+              pingTag,
+              {'limit': 0}
+            ]));
+            entry.value.sink.add(jsonEncode(['CLOSE', pingTag]));
+          }
         } catch (_) {}
       }
     });
@@ -423,6 +435,7 @@ class MaglisRelayFleet {
   Future<void> onRelayFrame(dynamic rawFrame) async {
     if (disposed || rawFrame is! String) return;
     lastRelayFrameTime = DateTime.now();
+    if (rawFrame == 'pong') return;
     try {
       final list = jsonDecode(rawFrame);
       if (list is! List || list.length < 3 || list[0] != 'EVENT') return;

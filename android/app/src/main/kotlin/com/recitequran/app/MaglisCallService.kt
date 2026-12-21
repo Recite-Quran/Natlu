@@ -1,15 +1,18 @@
 package com.recitequran.app
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 class MaglisCallService : Service() {
     companion object {
@@ -28,6 +31,19 @@ class MaglisCallService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                // Android 14+ (API 34+) throws SecurityException if RECORD_AUDIO
+                // is not granted when starting a microphone foreground service.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasMic) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                }
+
                 createNotificationChannel()
                 val openAppIntent = Intent(this, MainActivity::class.java).apply {
                     this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -72,14 +88,19 @@ class MaglisCallService : Service() {
                         startForeground(NOTIFICATION_ID, notification)
                     }
                 } catch (_: Exception) {
-                    // Fallback for pre-Q or unexpected platform restrictions
-                    try {
-                        startForeground(NOTIFICATION_ID, notification)
-                    } catch (_: Exception) {}
+                    // On API 34+, untyped startForeground() also throws.
+                    // Stop cleanly instead of crashing the app process.
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
+                return START_NOT_STICKY
+            }
+            else -> {
+                // Null intent (OS restart) or unknown action: never resurrect microphone FGS from background.
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
-        return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

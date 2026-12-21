@@ -86,7 +86,9 @@ class MaglisConfigManager {
 
   static Future<void>? _configSyncFuture;
   static int _lastSuccessfulSyncMs = 0;
-  static const int _syncTtlMs = 15 * 60 * 1000; // 15-minute TTL
+  static const int _syncTtlMs = 6 * 60 * 60 * 1000; // 6-hour TTL
+  static const int _turnExpiryBufferMs = 60 * 60 * 1000; // 1-hour refresh buffer
+  static int? _rtcExpiresAtMs;
 
   static List<String>? _testRelays;
 
@@ -117,10 +119,13 @@ class MaglisConfigManager {
 
   /// Fetches latest dynamic fleet configuration from GitHub raw / CDN in the background.
   /// Completely non-blocking with 2.5-second per-tier timeout, falling back seamlessly on network errors.
-  /// Automatically retries on subsequent calls if a prior attempt failed or the 15-minute TTL expired.
+  /// Automatically retries on subsequent calls if a prior attempt failed or the 6-hour TTL expired.
   static Future<void> syncRemoteConfig() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (_lastSuccessfulSyncMs > 0 &&
+    final bool turnExpiringSoon = _rtcExpiresAtMs != null &&
+        now >= (_rtcExpiresAtMs! - _turnExpiryBufferMs);
+    if (!turnExpiringSoon &&
+        _lastSuccessfulSyncMs > 0 &&
         (now - _lastSuccessfulSyncMs) < _syncTtlMs) {
       return Future.value();
     }
@@ -178,16 +183,24 @@ class MaglisConfigManager {
             }
             return false;
           });
+          final int? cachedExpiresAt =
+              prefs.getInt('maglis_cached_rtc_expires_at');
+          final bool isExpired = cachedExpiresAt != null &&
+              DateTime.now().millisecondsSinceEpoch >=
+                  (cachedExpiresAt - _turnExpiryBufferMs);
           final int rtcVer = (rtc['version'] as int?) ?? cachedVer;
-          if (rtcVer >= _currentVersion && !containsDeadTurn) {
+          if (rtcVer >= _currentVersion && !containsDeadTurn && !isExpired) {
             final mergedRtc = Map<String, dynamic>.from(defaultRtcConfig);
             mergedRtc.addAll(rtc);
             mergedRtc['iceServers'] = List.from(ice);
             _rtcConfig = mergedRtc;
+            _rtcExpiresAtMs = cachedExpiresAt;
           } else {
-            // Invalidate outdated cache (< currentVersion) or dead servers
+            // Invalidate outdated cache (< currentVersion), expired TURN, or dead servers
             await prefs.remove('maglis_cached_rtc');
+            await prefs.remove('maglis_cached_rtc_expires_at');
             _rtcConfig = Map.from(defaultRtcConfig);
+            _rtcExpiresAtMs = null;
           }
         }
       }
@@ -261,6 +274,15 @@ class MaglisConfigManager {
             updatedRtc['version'] = v;
             _rtcConfig = updatedRtc;
             await prefs.setString('maglis_cached_rtc', jsonEncode(updatedRtc));
+
+            final fetchedExpiresAt = data['iceExpiresAt'];
+            if (fetchedExpiresAt is int && fetchedExpiresAt > 0) {
+              _rtcExpiresAtMs = fetchedExpiresAt;
+              await prefs.setInt('maglis_cached_rtc_expires_at', fetchedExpiresAt);
+            } else {
+              _rtcExpiresAtMs = null;
+              await prefs.remove('maglis_cached_rtc_expires_at');
+            }
           }
           _lastSuccessfulSyncMs = DateTime.now().millisecondsSinceEpoch;
         }

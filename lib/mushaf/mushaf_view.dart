@@ -56,6 +56,7 @@ class _MushafViewState extends State<MushafView>
   late PageController _pageController;
   bool _isProgrammaticScroll = false;
   int _programmaticNavEpoch = 0;
+  late final void Function(int page, int surah, int ayah) _syncMushafCallback;
 
   void _onScrollEnd() {
     MushafProvider.instance.isPageScrolling.value = false;
@@ -172,12 +173,13 @@ class _MushafViewState extends State<MushafView>
     AppModalRouteObserver.instance.activeModalsNotifier
         .addListener(_onModalStateChanged);
 
-    MaglisController.instance.onSyncMushafUI = (page, surah, ayah) {
+    _syncMushafCallback = (page, surah, ayah) {
       if (!mounted) return;
       if (QuranMetadata.isValidPage(page) && page != _currentPage) {
         _goToPage(page);
       }
     };
+    MaglisController.instance.onSyncMushafUI = _syncMushafCallback;
 
     if (provider.isReady) {
       _isLoading = false;
@@ -294,7 +296,7 @@ class _MushafViewState extends State<MushafView>
     app.modeNotifier.removeListener(_onVisualSettingsChanged);
     MaglisController.instance.sessionListenable
         .removeListener(_onMaglisSessionChanged);
-    if (MaglisController.instance.onSyncMushafUI != null) {
+    if (identical(MaglisController.instance.onSyncMushafUI, _syncMushafCallback)) {
       MaglisController.instance.onSyncMushafUI = null;
     }
     _focusNode.dispose();

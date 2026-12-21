@@ -93,6 +93,8 @@ class MaglisNetworkEngine {
   List<ConnectivityResult> _lastConnectivity = const [];
   Timer? _networkChangeDebounceTimer;
   Timer? _beaconTimer;
+  Timer? _relayConnectBeaconTimer;
+  bool _initialBeaconSent = false;
   Timer? _watchdogTimer;
   Timer? _epochRefreshTimer;
   int _lastKnownHostHeartbeatMs = 0;
@@ -114,6 +116,18 @@ class MaglisNetworkEngine {
       localPeerId: localPeerId,
       isHost: () => _isHost,
       onSignalReceived: _onSignalReceived,
+      onRelayConnected: (_) {
+        if (_disposed || !_initialBeaconSent) return;
+        if (remoteParticipants.length >= maxRemotePeers) return;
+        _relayConnectBeaconTimer?.cancel();
+        _relayConnectBeaconTimer = Timer(
+          const Duration(milliseconds: 300),
+          () {
+            if (_disposed || remoteParticipants.length >= maxRemotePeers) return;
+            unawaited(_relayFleet.sendSignal('beacon', data: const {}));
+          },
+        );
+      },
     );
 
     _peerSession = MaglisPeerSession(
@@ -362,6 +376,7 @@ class MaglisNetworkEngine {
 
     // Broadcast initial room discovery beacon
     await _relayFleet.sendSignal('beacon', data: const {});
+    _initialBeaconSent = true;
     if (_disposed) return;
 
     // Re-announce beacon every 12s ONLY when waiting for initial peer; completely idle once connected
@@ -800,6 +815,8 @@ class MaglisNetworkEngine {
     unawaited(MaglisPlatform.stopBackgroundCallService());
 
     _beaconTimer?.cancel();
+    _relayConnectBeaconTimer?.cancel();
+    _relayConnectBeaconTimer = null;
     _watchdogTimer?.cancel();
     _epochRefreshTimer?.cancel();
     _networkChangeDebounceTimer?.cancel();

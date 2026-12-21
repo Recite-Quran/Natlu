@@ -41,6 +41,11 @@ class MaglisActiveSession {
   /// reciter has already advanced to the next ayah or released the floor before the slower copy arrives.
   int lastFloorClaimRemoteOriginTs = 0;
 
+  /// Origin packet timestamp (`pkt.ts`) of the local user's active floorClaim.
+  /// Kept separate from [lastFloorClaimRemoteOriginTs] so preemption reminders
+  /// and glare wins never reuse a previous remote reciter's timestamp.
+  int localFloorClaimOriginTs = 0;
+
   /// Per-sender timestamp of the most recent floorRelease (`pkt.ts`), preventing a late-arriving
   /// Nostr `floor_claim` from an already-finished recording turn from re-locking the floor.
   final Map<String, int> lastFloorReleaseOriginTsByPeer = {};
@@ -87,6 +92,7 @@ class MaglisActiveSession {
     localFloorClaimTs = 0;
     lastFloorClaimTs = 0;
     lastFloorClaimRemoteOriginTs = 0;
+    localFloorClaimOriginTs = 0;
     lastPreemptionRemindTs = 0;
     lastFloorReleaseOriginTsByPeer.clear();
     sentErrorWordKeys.clear();

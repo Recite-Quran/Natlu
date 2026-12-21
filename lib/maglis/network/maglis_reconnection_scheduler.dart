@@ -61,9 +61,10 @@ class MaglisReconnectionState {
 
   /// Determines whether reconnection should be scheduled based on attempt bounds.
   bool shouldReconnect({
-    int maxAttempts = 8,
+    int? maxAttempts = 8,
     Duration cooldownPeriod = const Duration(seconds: 4),
   }) {
+    if (maxAttempts == null) return true;
     return attemptCount < maxAttempts;
   }
 
@@ -132,7 +133,7 @@ class MaglisReconnectionScheduler {
     required bool hasNetworkConnectivity,
     required bool Function() isRelayManaged,
     required void Function() reconnect,
-    int maxAttempts = 8,
+    int? maxAttempts = 8,
   }) {
     if (!isRelayManaged()) {
       return false;

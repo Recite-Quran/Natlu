@@ -16,6 +16,9 @@ class AppAudioProcessor {
   static const int recordSampleRate = 16000;
   static const int numChannels = 1;
   static const int bytesPerSample = 2; // 16-bit PCM
+  static const int _silentSampleThreshold = recordSampleRate * 2; // 2.0s exact digital zeros
+  int _consecutiveZeroSamples = 0;
+  bool _silentCallbackFired = false;
 
   static const RecordConfig _soloRecordConfig = RecordConfig(
     encoder: AudioEncoder.pcm16bits,
@@ -66,6 +69,7 @@ class AppAudioProcessor {
   Future<void> start({
     required void Function(Int16List chunk, bool isFinal) onChunk,
     bool inMaglisSession = false,
+    void Function()? onSilentCaptureDetected,
   }) async {
     if (_disposed) return;
     while (_activeOp != null) {
@@ -81,6 +85,8 @@ class AppAudioProcessor {
       final recorder = AudioRecorder();
       _recorder = recorder;
       _carryByte = null;
+      _consecutiveZeroSamples = 0;
+      _silentCallbackFired = false;
 
       final Stream<Uint8List> recordStream;
       try {
@@ -101,6 +107,26 @@ class AppAudioProcessor {
         (Uint8List rawData) {
           final samples = _decodePcm16Le(rawData);
           if (samples != null) {
+            if (inMaglisSession &&
+                onSilentCaptureDetected != null &&
+                !_silentCallbackFired) {
+              bool allZero = true;
+              for (var i = 0; i < samples.length; i++) {
+                if (samples[i] != 0) {
+                  allZero = false;
+                  break;
+                }
+              }
+              if (allZero) {
+                _consecutiveZeroSamples += samples.length;
+                if (_consecutiveZeroSamples >= _silentSampleThreshold) {
+                  _silentCallbackFired = true;
+                  onSilentCaptureDetected();
+                }
+              } else {
+                _consecutiveZeroSamples = 0;
+              }
+            }
             onChunk(samples, false);
           }
         },
@@ -180,6 +206,8 @@ class AppAudioProcessor {
       } catch (_) {}
       _recorder = null;
       _carryByte = null;
+      _consecutiveZeroSamples = 0;
+      _silentCallbackFired = false;
     }
 
     if (notifyAfterStop && hadActive) {

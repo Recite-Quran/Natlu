@@ -156,10 +156,12 @@ class MaglisRoomDiscovery {
     WebSocketChannel? ws;
     StreamSubscription? sub;
     Timer? retransmitTimer;
+    Timer? optimisticSuccessTimer;
     final completer = Completer<MaglisJoinResult?>();
 
     unawaited(cancelSignal.then((_) {
       retransmitTimer?.cancel();
+      optimisticSuccessTimer?.cancel();
       if (!completer.isCompleted) {
         completer.complete(null);
       }
@@ -213,6 +215,7 @@ class MaglisRoomDiscovery {
             if (sig.type == 'join_reject' &&
                 (sig.targetId == null || sig.targetId == probePeerId)) {
               retransmitTimer?.cancel();
+              optimisticSuccessTimer?.cancel();
               if (!completer.isCompleted) {
                 completer.complete(MaglisJoinResult.full);
               }
@@ -220,28 +223,36 @@ class MaglisRoomDiscovery {
                 (sig.targetId == null || sig.targetId == probePeerId)) {
               final count = sig.data['count'] as int? ?? 1;
               retransmitTimer?.cancel();
+              optimisticSuccessTimer?.cancel();
               if (!completer.isCompleted) {
-                completer.complete(count >= 4
-                    ? MaglisJoinResult.full
-                    : MaglisJoinResult.success);
+                completer.complete(
+                  count >= 4 ? MaglisJoinResult.full : MaglisJoinResult.success,
+                );
               }
             } else if (sig.type == 'beacon' ||
                 sig.type == 'offer' ||
                 sig.type == 'presence_pong' ||
                 sig.type == 'floor_claim') {
-              retransmitTimer?.cancel();
-              if (!completer.isCompleted) {
-                completer.complete(MaglisJoinResult.success);
-              }
+              // Room is alive, but wait briefly so a full 4/4 host's join_reject /
+              // join_ack(4) beats ambient recitation or renegotiation traffic.
+              optimisticSuccessTimer ??=
+                  Timer(const Duration(milliseconds: 450), () {
+                retransmitTimer?.cancel();
+                if (!completer.isCompleted) {
+                  completer.complete(MaglisJoinResult.success);
+                }
+              });
             }
           } catch (_) {}
         },
         onError: (_) {
           retransmitTimer?.cancel();
+          optimisticSuccessTimer?.cancel();
           if (!completer.isCompleted) completer.complete(null);
         },
         onDone: () {
           retransmitTimer?.cancel();
+          optimisticSuccessTimer?.cancel();
           if (!completer.isCompleted) completer.complete(null);
         },
         cancelOnError: true,
@@ -292,12 +303,15 @@ class MaglisRoomDiscovery {
       final res = await completer.future
           .timeout(Duration(milliseconds: timeoutMs), onTimeout: () => null);
       retransmitTimer?.cancel();
+      optimisticSuccessTimer?.cancel();
       return res;
     } catch (_) {
       retransmitTimer?.cancel();
+      optimisticSuccessTimer?.cancel();
       return null;
     } finally {
       retransmitTimer?.cancel();
+      optimisticSuccessTimer?.cancel();
       try {
         await sub?.cancel();
         await ws?.sink.close();

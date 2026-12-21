@@ -12,9 +12,26 @@ export class MaglisRelay extends DurableObject {
     super(ctx, env);
     this.ctx = ctx;
     this.rateLimits = new WeakMap();
+    // Edge-level keepalive: answers "ping" with "pong" without waking the
+    // hibernating Durable Object (0 billed requests, 0 compute duration).
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair("ping", "pong")
+    );
   }
 
   async fetch(request) {
+    // Count only OPEN sockets so stale CLOSING sockets during Wi-Fi switches
+    // can never block a legitimate peer from rejoining.
+    let openCount = 0;
+    for (const peer of this.ctx.getWebSockets()) {
+      const isOpen = peer.readyState === 1 ||
+        (typeof WebSocket !== "undefined" && peer.readyState === WebSocket.OPEN);
+      if (isOpen) openCount++;
+    }
+    if (openCount >= 12) {
+      return new Response("Room relay busy", { status: 429 });
+    }
+
     const webSocketPair = new WebSocketPair();
     const [client, server] = Object.values(webSocketPair);
 
@@ -124,7 +141,23 @@ export class MaglisRelay extends DurableObject {
 
   async webSocketClose(ws, code, reason, wasClean) {
     this.rateLimits.delete(ws);
-    try { ws.close(); } catch (_) {}
+    try {
+      const isValidCloseCode =
+        typeof code === "number" &&
+        code >= 1000 &&
+        code < 5000 &&
+        code !== 1004 &&
+        code !== 1005 &&
+        code !== 1006 &&
+        code !== 1015;
+      if (isValidCloseCode) {
+        ws.close(code, typeof reason === "string" ? reason : "");
+      } else {
+        ws.close(1000, "");
+      }
+    } catch (_) {
+      try { ws.close(); } catch (_) {}
+    }
   }
 
   async webSocketError(ws, error) {

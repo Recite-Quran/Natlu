@@ -444,16 +444,24 @@ class VerseAudioPlayer {
       ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
-        final tmpFile = File('${file.path}.tmp');
-        await tmpFile.writeAsBytes(res.bodyBytes, flush: true);
-        if (await tmpFile.exists() && await tmpFile.length() > 1024) {
-          if (await file.exists()) {
-            try {
-              await file.delete();
-            } catch (_) {}
+        final tmpFile = File('${file.path}.play.tmp');
+        try {
+          await tmpFile.writeAsBytes(res.bodyBytes, flush: true);
+          if (await tmpFile.exists() && await tmpFile.length() > 1024) {
+            if (await file.exists()) {
+              try {
+                await file.delete();
+              } catch (_) {}
+            }
+            await tmpFile.rename(file.path);
+            _cachedAudioFileNames?.add(fileName);
+          } else if (await tmpFile.exists()) {
+            await tmpFile.delete();
           }
-          await tmpFile.rename(file.path);
-          _cachedAudioFileNames?.add(fileName);
+        } catch (_) {
+          try {
+            if (await tmpFile.exists()) await tmpFile.delete();
+          } catch (_) {}
         }
       }
     } catch (_) {
@@ -476,6 +484,8 @@ class VerseAudioPlayer {
   /// Explicitly configures and activates the native media audio session (STREAM_MUSIC)
   /// so recitation plays through high-fidelity media speakers at full volume.
   static Future<void> ensureMediaAudioSession() async {
+    // Never reconfigure AudioSession while WebRTC owns AVAudioSession / AudioManager in Maglis.
+    if (AppState.isMaglisSessionActive?.call() ?? false) return;
     if (!kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS)) {
@@ -485,6 +495,33 @@ class VerseAudioPlayer {
         await session.setActive(true);
       } catch (_) {}
     }
+  }
+
+  void _deactivateMediaAudioSessionIfSolo(int capturedSessionId) {
+    if (kIsWeb || (AppState.isMaglisSessionActive?.call() ?? false)) return;
+    if (defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      return;
+    }
+    unawaited(() async {
+      try {
+        final session = await AudioSession.instance;
+        // Guard against rapid stop() -> play() or entering Maglis mid-await
+        if (capturedSessionId != _sessionId ||
+            (AppState.isMaglisSessionActive?.call() ?? false) ||
+            _isPlaying ||
+            _isBuffering ||
+            _isPreparingNewTrack ||
+            _isPaused) {
+          return;
+        }
+        await session.setActive(
+          false,
+          avAudioSessionSetActiveOptions:
+              AVAudioSessionSetActiveOptions.notifyOthersOnDeactivation,
+        );
+      } catch (_) {}
+    }());
   }
 
   /// Exposes the underlying AudioPlayer.
@@ -499,7 +536,7 @@ class VerseAudioPlayer {
     if (_player == null) {
       final p = AudioPlayer(
         handleInterruptions: true,
-        handleAudioSessionActivation: true,
+        handleAudioSessionActivation: false,
       );
       _player = p;
       _ensureSubscriptions(p);
@@ -1074,6 +1111,7 @@ class VerseAudioPlayer {
     }
     _notifyProgress();
     QuranAudioHandler.instance.resetState();
+    _deactivateMediaAudioSessionIfSolo(_sessionId);
 
     if (triggerError) {
       AppState.instance

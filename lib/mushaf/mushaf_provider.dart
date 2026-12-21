@@ -53,6 +53,7 @@ class MushafProvider {
   bool _isLoading = false;
   Completer<void>? _loadingCompleter;
   String? _extractedPagesPath;
+  Future<void>? _extractFuture;
 
 
   final ValueNotifier<bool> isPageScrolling = ValueNotifier<bool>(false);
@@ -159,7 +160,20 @@ class MushafProvider {
   }
 
 
-  Future<void> _ensureExtracted({bool force = false}) async {
+  Future<void> _ensureExtracted({bool force = false}) {
+    if (kIsWeb || (_extractedPagesPath != null && !force)) {
+      return Future<void>.value();
+    }
+    final existing = _extractFuture;
+    if (existing != null) return existing;
+    final future = _doEnsureExtracted(force: force).whenComplete(() {
+      _extractFuture = null;
+    });
+    _extractFuture = future;
+    return future;
+  }
+
+  Future<void> _doEnsureExtracted({bool force = false}) async {
     if (kIsWeb || (_extractedPagesPath != null && !force)) return;
     try {
       final appDir = await getApplicationSupportDirectory();
@@ -181,6 +195,14 @@ class MushafProvider {
         return;
       }
 
+      // Remove any stale completion marker before re-extracting so a crash
+      // mid-extraction is guaranteed to re-extract on next launch.
+      if (await marker.exists()) {
+        try {
+          await marker.delete();
+        } catch (_) {}
+      }
+
       final ByteData archiveData;
       try {
         archiveData = await rootBundle.load('assets/pages.tar.xz');
@@ -194,12 +216,17 @@ class MushafProvider {
       );
       final targetPath = dir.path;
       await compute(_extractTarXzIsolate, (bytes, targetPath));
-      _extractedPagesPath = targetPath;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-        try {
-          await const MethodChannel('com.recitequran.app/storage')
-              .invokeMethod('excludeFromBackup', {'path': targetPath});
-        } catch (_) {}
+
+      if (await marker.exists() &&
+          await atlasFile.exists() &&
+          await atlasFile.length() > 0) {
+        _extractedPagesPath = targetPath;
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+          try {
+            await const MethodChannel('com.recitequran.app/storage')
+                .invokeMethod('excludeFromBackup', {'path': targetPath});
+          } catch (_) {}
+        }
       }
     } catch (e) {
       if (kDebugMode) debugPrint('Error extracting pages.tar.xz: $e');
@@ -207,23 +234,19 @@ class MushafProvider {
   }
 
   static void _extractTarXzIsolate((Uint8List bytes, String targetPath) args) {
-    try {
-      final tarBytes = XZDecoder().decodeBytes(args.$1);
-      final archive = TarDecoder().decodeBytes(tarBytes);
-      final outDir = Directory(args.$2);
-      if (!outDir.existsSync()) outDir.createSync(recursive: true);
-      for (final file in archive) {
-        if (file.isFile) {
-          final fileName = file.name.replaceAll(r'\', '/').split('/').last;
-          if (fileName.isEmpty) continue;
-          final out = File('${outDir.path}/$fileName');
-          out.writeAsBytesSync(file.content as List<int>);
-        }
+    final tarBytes = XZDecoder().decodeBytes(args.$1);
+    final archive = TarDecoder().decodeBytes(tarBytes);
+    final outDir = Directory(args.$2);
+    if (!outDir.existsSync()) outDir.createSync(recursive: true);
+    for (final file in archive) {
+      if (file.isFile) {
+        final fileName = file.name.replaceAll(r'\', '/').split('/').last;
+        if (fileName.isEmpty) continue;
+        final out = File('${outDir.path}/$fileName');
+        out.writeAsBytesSync(file.content as List<int>);
       }
-      File('${outDir.path}/.extracted').writeAsStringSync('ok');
-    } catch (e) {
-      if (kDebugMode) debugPrint('Error inside _extractTarXzIsolate: $e');
     }
+    File('${outDir.path}/.extracted').writeAsStringSync('ok');
   }
 
   /// Resolves the initial Mushaf page from explicit coordinates, saved page, or last position.

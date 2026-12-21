@@ -792,6 +792,7 @@ class MaglisPlatform {
   static StreamSubscription? _interruptionSub;
   static bool _webrtcInitialized = false;
   static bool _audioInitialized = false;
+  static bool? _lastIosExternalMode;
   static void Function(bool interrupted)? onAudioInterrupted;
 
   /// User's chosen speakerphone preference for the active meeting session.
@@ -868,6 +869,31 @@ class MaglisPlatform {
     return true;
   }
 
+  static Future<void> _applyIosAudioMode(
+    bool hasExternal, {
+    bool force = false,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    if (!force && _lastIosExternalMode == hasExternal) return;
+    _lastIosExternalMode = hasExternal;
+    try {
+      await Helper.setAppleAudioConfiguration(
+        AppleAudioConfiguration(
+          appleAudioCategory: AppleAudioCategory.playAndRecord,
+          appleAudioMode: hasExternal
+              ? AppleAudioMode.default_
+              : AppleAudioMode.videoChat,
+          appleAudioCategoryOptions: {
+            AppleAudioCategoryOption.defaultToSpeaker,
+            AppleAudioCategoryOption.allowBluetooth,
+            AppleAudioCategoryOption.allowBluetoothA2DP,
+            AppleAudioCategoryOption.allowAirPlay,
+          },
+        ),
+      );
+    } catch (_) {}
+  }
+
   static Future<void> initAudio() async {
     if (kIsWeb) return;
 
@@ -916,20 +942,7 @@ class MaglisPlatform {
         try {
           await Helper.ensureAudioSession();
         } catch (_) {}
-        await Helper.setAppleAudioConfiguration(
-          AppleAudioConfiguration(
-            appleAudioCategory: AppleAudioCategory.playAndRecord,
-            appleAudioMode: hasExternal
-                ? AppleAudioMode.default_
-                : AppleAudioMode.videoChat,
-            appleAudioCategoryOptions: {
-              AppleAudioCategoryOption.defaultToSpeaker,
-              AppleAudioCategoryOption.allowBluetooth,
-              AppleAudioCategoryOption.allowBluetoothA2DP,
-              AppleAudioCategoryOption.allowAirPlay,
-            },
-          ),
-        );
+        await _applyIosAudioMode(hasExternal, force: true);
       }
 
       // 3. Event listeners only (DO NOT call session.configure on Android or iOS;
@@ -943,15 +956,21 @@ class MaglisPlatform {
           _deviceChangeSub =
               session.devicesChangedEventStream.listen((_) async {
             if (!_audioInitialized) return;
-            if (await hasExternalAudioDevice()) {
+            final hasExternal = await hasExternalAudioDevice();
+            if (hasExternal) {
               if (defaultTargetPlatform == TargetPlatform.android) {
                 try {
                   await Helper.clearAndroidCommunicationDevice();
                   await Helper.setAndroidAudioConfiguration(
                       _androidMediaConfig);
                 } catch (_) {}
+              } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+                await _applyIosAudioMode(true);
               }
               return;
+            }
+            if (defaultTargetPlatform == TargetPlatform.iOS) {
+              await _applyIosAudioMode(false);
             }
             unawaited(applyPreferredSpeaker());
           });
@@ -1089,6 +1108,7 @@ class MaglisPlatform {
     try {
       await stopBackgroundCallService();
       _audioInitialized = false;
+      _lastIosExternalMode = null;
       onAudioInterrupted = null;
       unawaited(_deviceChangeSub?.cancel());
       _deviceChangeSub = null;

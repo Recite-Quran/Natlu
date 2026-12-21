@@ -118,6 +118,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   StreamSubscription? _transcriptionSub;
   bool _isBackgrounded = false;
   bool _maglisPausedAutoMuted = false;
+  Timer? _maglisPauseMuteTimer;
+  DateTime? _maglisPausedAt;
   Timer? _maglisIdleTimer;
   DateTime? _maglisSoloSince;
   bool _hasAttachedMaglisBroadcast = false;
@@ -285,6 +287,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       }
     };
     MaglisController.instance.onSessionEnded = () {
+      _maglisPauseMuteTimer?.cancel();
+      _maglisPauseMuteTimer = null;
+      _maglisPausedAt = null;
       _maglisPausedAutoMuted = false;
       AppState.instance.exitMaglisSession();
       if (mounted && _isRecording) {
@@ -364,6 +369,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       _maglisIdleTimer?.cancel();
       _maglisIdleTimer = null;
       _maglisSoloSince = null;
+      _maglisPauseMuteTimer?.cancel();
+      _maglisPauseMuteTimer = null;
+      _maglisPausedAt = null;
       _maglisPausedAutoMuted = false;
       if (MaglisController.instance.inSession) {
         unawaited(MaglisController.instance.leaveSession());
@@ -373,6 +381,12 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
 
     if (state == AppLifecycleState.resumed) {
       _isBackgrounded = false;
+      _maglisPauseMuteTimer?.cancel();
+      _maglisPauseMuteTimer = null;
+      final pauseDuration = _maglisPausedAt != null
+          ? DateTime.now().difference(_maglisPausedAt!)
+          : Duration.zero;
+      _maglisPausedAt = null;
       if (_engine.isUsingFallback && !_isRecording && !_isVoiceSearching) {
         unawaited(
           _engine.tryRecoverPrimaryInBackground(
@@ -399,10 +413,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       if (!leftSoloTimeout && MaglisController.instance.inSession) {
         if (defaultTargetPlatform == TargetPlatform.android) {
           // Restore communication audio, pre-background mic state, and peer links
-          // without killing the Maglis session while foreground service is disabled.
+          // only if the pause was long enough to auto-mute or freeze OS sockets
+          // (avoids glitching audio on quick overlays like the OS Share sheet).
           final shouldUnmute = _maglisPausedAutoMuted;
           _maglisPausedAutoMuted = false;
-          unawaited(_restoreMaglisOnResume(unmuteMic: shouldUnmute));
+          if (shouldUnmute || pauseDuration >= const Duration(seconds: 3)) {
+            unawaited(_restoreMaglisOnResume(unmuteMic: shouldUnmute));
+          }
         } else {
           MaglisPlatform.setSpeaker(true);
         }
@@ -419,13 +436,24 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     if (state == AppLifecycleState.paused) {
       if (!isDesktopOrWeb) {
         _isBackgrounded = true;
+        _maglisPausedAt = DateTime.now();
         if (MaglisController.instance.inSession) {
           if (defaultTargetPlatform == TargetPlatform.android &&
               !MaglisController.instance.isMicMuted) {
-            // Mute local mic in background without killing the Maglis session
-            // while FOREGROUND_SERVICE_MICROPHONE is temporarily disabled.
-            _maglisPausedAutoMuted = true;
-            unawaited(MaglisController.instance.setMicMuted(true));
+            // Debounce mute by 1.5s so quick system sheets (Share/permissions)
+            // do not mute/glitch audio while genuine backgrounding still mutes.
+            _maglisPauseMuteTimer?.cancel();
+            _maglisPauseMuteTimer = Timer(
+              const Duration(milliseconds: 1500),
+              () {
+                if (!_isBackgrounded || !mounted) return;
+                if (MaglisController.instance.inSession &&
+                    !MaglisController.instance.isMicMuted) {
+                  _maglisPausedAutoMuted = true;
+                  unawaited(MaglisController.instance.setMicMuted(true));
+                }
+              },
+            );
           }
           _onMaglisSessionChangedForIdleTimer();
         }
@@ -728,6 +756,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _maglisIdleTimer?.cancel();
     _maglisIdleTimer = null;
     _maglisSoloSince = null;
+    _maglisPauseMuteTimer?.cancel();
+    _maglisPauseMuteTimer = null;
+    _maglisPausedAt = null;
     if (MaglisController.instance.inSession) {
       unawaited(MaglisController.instance.leaveSession());
     }
@@ -1040,6 +1071,28 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     try {
       await _audio.start(
         inMaglisSession: MaglisController.instance.inSession,
+        onSilentCaptureDetected: () {
+          if (!mounted || !_isRecording || !MaglisController.instance.inSession) {
+            return;
+          }
+          final bool isEarpiece = PlatformCapabilities.isAndroid &&
+              !MaglisPlatform.isSpeakerOn &&
+              !MaglisPlatform.hasExternalOutput;
+          AppState.instance.showBanner(
+            AppBannerInfo(
+              id: 'maglis_silent_mic',
+              messageAr: isEarpiece
+                  ? 'الميكروفون صامت في وضع سماعة الأذن — بدّل لمكبر الصوت لتتبع التلاوة'
+                  : 'لا يصل صوت للميكروفون — تحقق من كتم السماعة أو بدّل لمكبر الصوت',
+              messageEn: isEarpiece
+                  ? 'Mic is silenced in earpiece mode — switch to loudspeaker for tracking'
+                  : 'No microphone audio detected — check headset mute or switch to loudspeaker',
+              icon: Icons.mic_off_rounded,
+              isWarning: true,
+              customDuration: const Duration(milliseconds: 5000),
+            ),
+          );
+        },
         onChunk: (chunk, isFinal) {
           // Software mute: drop mic frames while verse audio is playing or recording is inactive
           // so the AI model never hears the phone speaker or accepts input!
@@ -1498,6 +1551,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
 
       try {
         await _audio.start(
+          inMaglisSession: MaglisController.instance.inSession,
           onChunk: (chunk, isFinal) {
             if (!_isVoiceSearchPaused && !_voiceSearchCancelRequested) {
               _engine.transcribe(chunk, isFinal: isFinal);
