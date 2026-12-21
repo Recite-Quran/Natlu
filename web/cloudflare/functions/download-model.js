@@ -14,8 +14,36 @@ export async function onRequest(context) {
     });
   }
 
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Allow': 'GET, HEAD, OPTIONS',
+        'Content-Type': 'text/plain',
+      },
+    });
+  }
+
   const urlObj = new URL(request.url);
-  const modelParam = urlObj.searchParams.get('model') || 'zipformer_p_arabic_v3.int8.onnx';
+  const rawModelParam = urlObj.searchParams.get('model');
+  const modelParam = (rawModelParam || 'zipformer_p_arabic_v3.int8.onnx').trim();
+
+  // Strictly sanitize model filename: prevent path traversal and arbitrary GitHub file proxying
+  if (
+    !modelParam ||
+    modelParam.length > 128 ||
+    modelParam.includes('..') ||
+    !/^[a-zA-Z0-9._-]+\.onnx$/.test(modelParam)
+  ) {
+    return new Response('Invalid model parameter', {
+      status: 400,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': 'text/plain',
+      },
+    });
+  }
 
   // Direct source URL for the ONNX model (with fallback mirrors)
   const primaryUrl = `https://github.com/Recite-Quran/Natlu/releases/download/models-latest/${modelParam}`;

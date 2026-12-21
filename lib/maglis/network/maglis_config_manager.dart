@@ -149,10 +149,13 @@ class MaglisConfigManager {
       if (cachedRelaysJson != null) {
         final List<dynamic> list = jsonDecode(cachedRelaysJson);
         if (list.isNotEmpty) {
-          final List<String> loaded = list.map((e) => e.toString()).toList();
-          // Filter out known dead or obsolete relays from old device caches
+          final List<String> loaded =
+              list.map((e) => e.toString().trim()).toList();
+          // Filter out insecure ws://, known dead, or obsolete relays from old device caches
           final cleaned = loaded
-              .where((r) => !_deadDomains.any((d) => r.contains(d)))
+              .where((r) =>
+                  r.startsWith('wss://') &&
+                  !_deadDomains.any((d) => r.contains(d)))
               .toList();
           if (cleaned.isNotEmpty) {
             if (!cleaned.contains(defaultRelays.first)) {
@@ -253,7 +256,7 @@ class MaglisConfigManager {
             final List<String> fetchedRelays = (data['relays'] as List)
                 .map((e) => e.toString().trim())
                 .where((s) =>
-                    (s.startsWith('ws://') || s.startsWith('wss://')) &&
+                    s.startsWith('wss://') &&
                     !_deadDomains.any((d) => s.contains(d)))
                 .toList();
             if (fetchedRelays.length >= 2) {

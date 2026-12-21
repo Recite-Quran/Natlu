@@ -194,8 +194,9 @@ class MaglisRoomDiscovery {
             final createdAt = ev['created_at'] as int?;
             if (content == null) return;
 
-            // Ignore stale historical events older than 5 minutes
-            if (createdAt != null && createdAt < (probeStartSec - 300)) {
+            // Ignore stale historical events older than 15 minutes
+            // (matches MaglisCrypto.activeBlindedTags's ±15-minute clock-skew window)
+            if (createdAt != null && createdAt < (probeStartSec - 900)) {
               return;
             }
 

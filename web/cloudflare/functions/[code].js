@@ -555,14 +555,45 @@ export async function onRequest(context) {
       window.location.href = targetUrl;
     }
 
-    function copyCode() {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText("${code}");
-      }
+    let toastTimer = null;
+
+    function showCopiedToast() {
       const toast = document.getElementById('toast');
-      if (toast) {
-        toast.classList.add('show');
-        setTimeout(() => toast.classList.remove('show'), 2000);
+      if (!toast) return;
+      toast.classList.add('show');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 2000);
+    }
+
+    function fallbackCopyText(text) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      let copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (_) {
+        copied = false;
+      }
+      document.body.removeChild(textarea);
+      return copied;
+    }
+
+    function copyCode() {
+      const codeText = "${code}";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(codeText)
+          .then(showCopiedToast)
+          .catch(() => {
+            if (fallbackCopyText(codeText)) showCopiedToast();
+          });
+      } else if (fallbackCopyText(codeText)) {
+        showCopiedToast();
       }
     }
   </script>

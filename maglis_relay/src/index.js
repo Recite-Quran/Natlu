@@ -1,10 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
 
+const TEXT_ENCODER = new TextEncoder();
+const MAX_PAYLOAD_BYTES = 65536;
+const MAX_SUBS_PER_SOCKET = 4;
+const MAX_TAGS_PER_SUB = 6;
+const MAX_TAG_LENGTH = 48;
+const MAX_EVENT_TAGS = 10;
+
 /**
  * Natlu Maglis Production Edge Signaling Relay
- * - Isolated Durable Object per room code (O(1) peer lookup, sub-10ms edge distribution)
+ * - Isolated Durable Object per 5-digit room code (O(1) peer lookup, sub-10ms edge distribution)
  * - WebSocket Hibernation API (zero idle compute cost)
- * - Memory bounds (max 64 KB message size, max 10 subscriptions per peer)
+ * - Memory bounds (max 64 KB UTF-8 payload, max 4 subscriptions / 6 tags per peer)
  * - Rate limiting (max 60 msgs/sec per peer)
  */
 export class MaglisRelay extends DurableObject {
@@ -59,11 +66,15 @@ export class MaglisRelay extends DurableObject {
 
   async webSocketMessage(ws, message) {
     try {
-      // 1. Guard payload size against memory/DoS attacks (max 64 KB)
-      if (typeof message !== "string" || message.length > 65536) {
-        if (typeof message === "string") {
-          try { ws.close(1009, "Payload too large"); } catch (_) {}
-        }
+      // 1. Guard payload size against memory/DoS attacks (max 64 KB UTF-8 bytes)
+      if (typeof message !== "string") {
+        return;
+      }
+      if (
+        message.length > MAX_PAYLOAD_BYTES ||
+        TEXT_ENCODER.encode(message).byteLength > MAX_PAYLOAD_BYTES
+      ) {
+        try { ws.close(1009, "Payload too large"); } catch (_) {}
         return;
       }
 
@@ -80,19 +91,29 @@ export class MaglisRelay extends DurableObject {
 
       if (type === "REQ") {
         const subId = String(data[1]).substring(0, 48);
-        const filter = data[2] || {};
+        const filter =
+          data[2] && typeof data[2] === "object" && !Array.isArray(data[2])
+            ? data[2]
+            : {};
         const tags = filter["#t"];
 
         // Heartbeat probes (`{ limit: 0 }`) don't need to be persisted in subs.
-        // Cap active subscriptions per socket to 10 while allowing updates to an existing subId.
+        // Cap active subscriptions and #t tags so ws.serializeAttachment()
+        // stays strictly below Cloudflare's 2,048-byte hard limit.
         if (
           tags !== undefined &&
-          (subId in attachment.subs || Object.keys(attachment.subs).length < 10)
+          (subId in attachment.subs ||
+            Object.keys(attachment.subs).length < MAX_SUBS_PER_SOCKET)
         ) {
-          attachment.subs[subId] = Array.isArray(tags)
-            ? tags.map((t) => String(t).substring(0, 64))
-            : [String(tags).substring(0, 64)];
-          ws.serializeAttachment(attachment);
+          const rawTags = Array.isArray(tags) ? tags : [tags];
+          const cleanTags = rawTags
+            .slice(0, MAX_TAGS_PER_SUB)
+            .map((t) => String(t).substring(0, MAX_TAG_LENGTH))
+            .filter((t) => t.length > 0);
+          if (cleanTags.length > 0) {
+            attachment.subs[subId] = cleanTags;
+            ws.serializeAttachment(attachment);
+          }
         }
         // NIP-01 EOSE confirms relay liveness to client heartbeats
         try { ws.send(JSON.stringify(["EOSE", subId])); } catch (_) {}
@@ -104,12 +125,38 @@ export class MaglisRelay extends DurableObject {
         }
       } else if (type === "EVENT") {
         const event = data[1];
-        if (!event || !Array.isArray(event.tags)) return;
+        if (
+          !event ||
+          typeof event !== "object" ||
+          Array.isArray(event) ||
+          event.kind !== 20000 ||
+          typeof event.content !== "string" ||
+          typeof event.id !== "string" ||
+          event.id.length !== 64 ||
+          typeof event.pubkey !== "string" ||
+          event.pubkey.length !== 64 ||
+          typeof event.sig !== "string" ||
+          event.sig.length !== 128 ||
+          typeof event.created_at !== "number" ||
+          !Number.isFinite(event.created_at) ||
+          !Array.isArray(event.tags) ||
+          event.tags.length === 0 ||
+          event.tags.length > MAX_EVENT_TAGS
+        ) {
+          return;
+        }
 
         // Extract #t tags
         const eventTags = new Set(
           event.tags
-            .filter((t) => Array.isArray(t) && t[0] === "t")
+            .filter(
+              (t) =>
+                Array.isArray(t) &&
+                t[0] === "t" &&
+                typeof t[1] === "string" &&
+                t[1].length > 0 &&
+                t[1].length <= MAX_TAG_LENGTH
+            )
             .map((t) => t[1])
         );
         if (eventTags.size === 0) return;
@@ -228,7 +275,7 @@ export default {
       });
     }
 
-    if (request.headers.get("Upgrade") === "websocket") {
+    if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
       // Extract room identifier from query param ?room=12345 or path /room/12345
       let room = url.searchParams.get("room");
       if (!room) {
@@ -238,10 +285,12 @@ export default {
         }
       }
 
-      const cleanRoom = (room || "default")
-        .trim()
-        .toLowerCase()
-        .substring(0, 48);
+      const cleanRoom = (room || "").trim();
+      // Enforce strict 5-digit room codes so random/malicious URLs cannot
+      // spawn unbounded SQLite-backed Durable Objects.
+      if (!/^\d{5}$/.test(cleanRoom)) {
+        return new Response("Invalid room code", { status: 400 });
+      }
 
       // Route to an isolated Durable Object per room code
       const id = env.RELAY.idFromName(`maglis_room_${cleanRoom}`);

@@ -446,9 +446,10 @@ class MaglisRelayFleet {
       if (id == null || content == null) return;
 
       final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      // Discard stale events from prior sessions or older than 300s (5 min)
+      // Discard stale events from prior sessions or older than 900s (15 min),
+      // matching MaglisCrypto.activeBlindedTags's ±15-minute clock-skew window.
       if (createdAt != null &&
-          (createdAt < (engineStartTime - 300) || createdAt < (nowSec - 300))) {
+          (createdAt < (engineStartTime - 900) || createdAt < (nowSec - 900))) {
         return;
       }
 

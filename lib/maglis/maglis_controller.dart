@@ -65,8 +65,10 @@ class MaglisController extends ChangeNotifier {
   MaglisActiveSession? _pendingSession;
   String _fallbackPeerId = MaglisCrypto.randomHex32().substring(0, 10);
   bool _isStarting = false;
+  bool _startCancelled = false;
   bool _isLeaving = false;
 
+  bool get isStarting => _isStarting;
   bool get isLeaving => _isLeaving;
 
   final ChangeNotifier _sessionNotifier = ChangeNotifier();
@@ -180,12 +182,18 @@ class MaglisController extends ChangeNotifier {
   }) async {
     if (_isStarting || _isLeaving) return false;
     _isStarting = true;
+    _startCancelled = false;
     MaglisActiveSession? pendingSession;
     try {
       final granted = await MaglisPlatform.requestPermissions();
-      if (!granted) return false;
+      if (!granted || _startCancelled) return false;
 
-      await leaveSession(resetHardwareAudio: false, restoreMode: false);
+      await leaveSession(
+        resetHardwareAudio: false,
+        restoreMode: false,
+        cancelPending: false,
+      );
+      if (_startCancelled) return false;
 
       final sessionPeerId = MaglisCrypto.randomHex32().substring(0, 10);
       _fallbackPeerId = sessionPeerId;
@@ -238,6 +246,18 @@ class MaglisController extends ChangeNotifier {
       // Connect and establish room presence across relays (throws if offline or unreachable)
       await net.start();
 
+      // If leaveSession() cancelled startup while net.start() was in flight,
+      // abort cleanly instead of publishing a disposed session.
+      if (_startCancelled || !identical(_pendingSession, session)) {
+        if (identical(_pendingSession, session)) {
+          _pendingSession = null;
+        }
+        try {
+          await session.dispose();
+        } catch (_) {}
+        return false;
+      }
+
       // Publish session atomically only after relay quorum is confirmed connected!
       _pendingSession = null;
       _session = session;
@@ -260,8 +280,11 @@ class MaglisController extends ChangeNotifier {
       } catch (_) {}
       return false;
     } finally {
-      _pendingSession = null;
+      if (identical(_pendingSession, pendingSession)) {
+        _pendingSession = null;
+      }
       _isStarting = false;
+      _startCancelled = false;
     }
   }
 
@@ -682,9 +705,6 @@ class MaglisController extends ChangeNotifier {
     s.localFloorClaimOriginTs = now;
     s.lastPreemptionRemindTs = now;
     s.activeReciterId = s.localPeerId;
-    s.net.updateActiveFloor(s.localPeerId);
-    await s.net.setMicMuted(false);
-    if (_session != s) return;
     s.remotePage = page;
     s.remoteSurah = surah;
     s.remoteAyah = ayah;
@@ -693,9 +713,11 @@ class MaglisController extends ChangeNotifier {
     s.remoteYellowWords = const [];
     s.remoteRedWords = const [];
 
-    // Clear broadcast state from [surah, ayah] onwards so stale highlights
-    // from a previous reciter are never re-broadcast by recitationSyncTimer.
+    // Clear broadcast state BEFORE any await so synchronous callers like
+    // _broadcastMaglisProgress() never transmit a recitationUpdate ahead of
+    // floorClaim or get their freshly populated highlights wiped.
     resetBroadcastCursor(notify: false);
+    s.net.updateActiveFloor(s.localPeerId);
 
     final claimSeq = ++s.seq;
     s.net.sendPacket(
@@ -800,6 +822,13 @@ class MaglisController extends ChangeNotifier {
 
     _notifySessionChanged();
     notifyListeners();
+
+    final bool wasMuted = s.net.isMicMuted;
+    await s.net.setMicMuted(false);
+    if (_session == s && wasMuted && !s.net.isMicMuted) {
+      _notifySessionChanged();
+      notifyListeners();
+    }
   }
 
   /// Called when the local user stops recording
@@ -948,6 +977,7 @@ class MaglisController extends ChangeNotifier {
   Future<void> leaveSession({
     bool resetHardwareAudio = true,
     bool restoreMode = true,
+    bool cancelPending = true,
   }) async {
     if (restoreMode) {
       try {
@@ -955,25 +985,41 @@ class MaglisController extends ChangeNotifier {
       } catch (_) {}
     }
 
+    MaglisActiveSession? pending;
+    if (cancelPending) {
+      if (_isStarting) {
+        _startCancelled = true;
+      }
+      pending = _pendingSession;
+      _pendingSession = null;
+    }
+
     final oldSession = _session;
-    if (oldSession == null) return;
+    if (oldSession == null && pending == null) return;
 
     _isLeaving = true;
-    try {
-      await onBeforeSessionDisposed?.call();
-    } catch (_) {}
+    if (oldSession != null) {
+      try {
+        await onBeforeSessionDisposed?.call();
+      } catch (_) {}
 
-    _session = null;
-    onSessionEnded?.call();
-    _emitHighlightPacket(
-      surah: 1,
-      ayah: 1,
-      isReciting: false,
-      updateCoordinate: false,
-    );
+      _session = null;
+      onSessionEnded?.call();
+      _emitHighlightPacket(
+        surah: 1,
+        ayah: 1,
+        isReciting: false,
+        updateCoordinate: false,
+      );
+    }
 
     try {
-      await oldSession.dispose();
+      if (oldSession != null) {
+        await oldSession.dispose();
+      }
+      if (pending != null && !identical(pending, oldSession)) {
+        await pending.dispose();
+      }
     } catch (_) {
     } finally {
       if (resetHardwareAudio) {

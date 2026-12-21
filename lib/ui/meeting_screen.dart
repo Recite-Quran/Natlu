@@ -81,7 +81,11 @@ class _MeetingScreenState extends State<MeetingScreen> {
           if (!mounted) return;
           final maglis = MaglisController.instance;
           if (!maglis.inSession) {
-            _join();
+            if (!PlatformCapabilities.isWeb) {
+              // On Web, browsers block WebRTC mic capture & remote audio autoplay
+              // until a real user gesture; pre-fill the code and let the user tap Join.
+              _join();
+            }
           } else if (maglis.roomCode != extracted) {
             _showToast(
               _isAr
@@ -1014,9 +1018,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                       Expanded(
                         child: _CallDockButton(
                           icon: Icons.call_end_rounded,
-                          label: maglis.isHost
-                              ? (isAr ? 'إنهاء' : 'End')
-                              : (isAr ? 'مغادرة' : 'Leave'),
+                          label: isAr ? 'مغادرة' : 'Leave',
                           bg: c.error,
                           fg: _contrastInk(c.error),
                           labelColor: c.error,

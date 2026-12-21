@@ -149,7 +149,6 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (state == AppLifecycleState.resumed) {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       } else if (state == AppLifecycleState.paused ||
-          state == AppLifecycleState.inactive ||
           state == AppLifecycleState.hidden) {
         if (widget.isRecording || QuranAudioService.instance.isSingleWordMode) {
           QuranAudioService.instance.stop();

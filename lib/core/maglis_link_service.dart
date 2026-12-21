@@ -36,21 +36,47 @@ class MaglisLinkService {
     if (isArabic) {
       return '> إن الذين يتلون كتاب الله وأقاموا الصلاة وأنفقوا مما رزقناهم سرا وعلانية يرجون تجارة لن تبور\n\n'
           'منتظرك في اجتماع التلاوة في تطبيق "اتلو القران" ❤️\n\n'
-          '🔗 رابط الدخول:\n'
+          '\u{1F517} رابط الدخول:\n'
           '$link\n\n'
           'رمز الاجتماع: $code';
     } else {
       return '> Indeed, those who recite the Book of Allah and establish prayer and spend out of what We have provided them, secretly and publicly, expect a trade that will never perish.\n\n'
           'Waiting for you in our recitation circle on "Recite Quran" ❤️\n\n'
-          '🔗 Direct Link:\n'
+          '\u{1F517} Direct Link:\n'
           '$link\n\n'
           'Meeting Code: $code';
     }
   }
 
-  static final RegExp _nonDigitRegex = RegExp(r'\D');
+  static final RegExp _exactFiveDigitsRegex = RegExp(r'^\d{5}$');
   static final RegExp _fragmentRoomCodeRegex =
-      RegExp(r'(?:^|/)(?:m/)?(\d{5})(?:$|/)');
+      RegExp(r'(?:^|/)(?:m/)?(\d{5})(?:$|/|\?)');
+
+  static String _normalizeDigits(String input) {
+    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+    const extendedArabicIndic = '۰۱۲۳۴۵۶۷۸۹';
+    final buf = StringBuffer();
+    for (final rune in input.runes) {
+      final ch = String.fromCharCode(rune);
+      final arIdx = arabicIndic.indexOf(ch);
+      if (arIdx != -1) {
+        buf.write(arIdx);
+        continue;
+      }
+      final faIdx = extendedArabicIndic.indexOf(ch);
+      if (faIdx != -1) {
+        buf.write(faIdx);
+        continue;
+      }
+      buf.write(ch);
+    }
+    return buf.toString();
+  }
+
+  static String? _parseExactFiveDigits(String raw) {
+    final normalized = _normalizeDigits(raw.trim());
+    return _exactFiveDigitsRegex.hasMatch(normalized) ? normalized : null;
+  }
 
   /// Extracts 5-digit room code from incoming URI
   static String? extractRoomCode(Uri uri) {
@@ -58,28 +84,30 @@ class MaglisLinkService {
 
     // 1. Direct root format: /48291
     if (segments.length == 1) {
-      final code = segments.first.replaceAll(_nonDigitRegex, '');
-      if (code.length == 5) return code;
+      final code = _parseExactFiveDigits(segments.first);
+      if (code != null) return code;
     }
 
     // 2. Prefixed path format: /m/48291
     final mIndex = segments.indexOf('m');
     if (mIndex != -1 && mIndex + 1 < segments.length) {
-      final code = segments[mIndex + 1].replaceAll(_nonDigitRegex, '');
-      if (code.length == 5) return code;
+      final code = _parseExactFiveDigits(segments[mIndex + 1]);
+      if (code != null) return code;
     }
 
     // 3. Custom scheme: natlu://maglis/48291
     if (uri.scheme == 'natlu' && uri.host == 'maglis') {
       if (segments.isNotEmpty) {
-        final code = segments.first.replaceAll(_nonDigitRegex, '');
-        if (code.length == 5) return code;
+        final code = _parseExactFiveDigits(segments.first);
+        if (code != null) return code;
       }
     }
 
     // 4. Web Hash route format: #/48291 or #/m/48291
     if (uri.fragment.isNotEmpty) {
-      final fragmentMatch = _fragmentRoomCodeRegex.firstMatch(uri.fragment);
+      final normalizedFragment = _normalizeDigits(uri.fragment);
+      final fragmentMatch =
+          _fragmentRoomCodeRegex.firstMatch(normalizedFragment);
       if (fragmentMatch != null) {
         return fragmentMatch.group(1);
       }
@@ -90,8 +118,8 @@ class MaglisLinkService {
         uri.queryParameters['code'] ??
         uri.queryParameters['maglis'];
     if (queryParam != null) {
-      final code = queryParam.replaceAll(_nonDigitRegex, '');
-      if (code.length == 5) return code;
+      final code = _parseExactFiveDigits(queryParam);
+      if (code != null) return code;
     }
 
     return null;

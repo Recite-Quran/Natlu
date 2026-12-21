@@ -97,6 +97,7 @@ class MaglisNetworkEngine {
   bool _initialBeaconSent = false;
   Timer? _watchdogTimer;
   Timer? _epochRefreshTimer;
+  final Map<String, Timer> _pendingJoinAckTimers = {};
   int _lastKnownHostHeartbeatMs = 0;
   String? _knownHostPeerId;
   bool _disposed = false;
@@ -157,7 +158,11 @@ class MaglisNetworkEngine {
         }
         _packetCtrl.add(packet);
       },
-      onPeerClosed: (peerId) {
+      onPeerClosed: (peerId, {required explicitLeave}) {
+        if (explicitLeave) {
+          _departedPeers.add(peerId);
+          _pendingJoinAckTimers.remove(peerId)?.cancel();
+        }
         _removeParticipant(peerId);
       },
       onPeerListDiscovered: (discoveredPeers) {
@@ -468,6 +473,7 @@ class MaglisNetworkEngine {
     if (sig.type == 'leave') {
       _departedPeers.add(remoteId);
       _peerSession.departedPeers.add(remoteId);
+      _pendingJoinAckTimers.remove(remoteId)?.cancel();
       _peerSession.peerStates.remove(remoteId);
       _removeParticipant(remoteId);
       await _peerSession.cleanupPeer(remoteId);
@@ -517,11 +523,13 @@ class MaglisNetworkEngine {
       case 'join_probe':
         _pruneStalePeers();
         _checkHostMigration();
+        final bool isAlreadyMember = _admittedPeers.contains(remoteId) ||
+            remoteParticipants.containsIdentity(remoteId);
         if (_isHost) {
+          _pendingJoinAckTimers.remove(remoteId)?.cancel();
           if ((remoteParticipants.length >= maxRemotePeers ||
                   _activeRemoteParticipantCount >= maxRemotePeers) &&
-              !_admittedPeers.contains(remoteId) &&
-              !remoteParticipants.containsIdentity(remoteId)) {
+              !isAlreadyMember) {
             await _relayFleet.sendSignal('join_reject',
                 targetId: remoteId, data: {'reason': 'full'});
           } else {
@@ -530,17 +538,41 @@ class MaglisNetworkEngine {
                 data: {'count': _activeRemoteParticipantCount + 1});
           }
         } else {
-          // Any active participant in the room can acknowledge a join_probe so
-          // a room remains joinable even while host migration is in progress.
-          final activeCount = _activeRemoteParticipantCount + 1;
-          if (activeCount >= 4 &&
-              !_admittedPeers.contains(remoteId) &&
-              !remoteParticipants.containsIdentity(remoteId)) {
+          // Any active participant can acknowledge a join_probe so a room stays
+          // joinable if the Host crashed. Send join_reject immediately when full,
+          // but delay non-host join_ack by 250ms so an authoritative Host's
+          // join_reject/join_ack always wins first in 4/4 rooms.
+          final int activeCount = _activeRemoteParticipantCount + 1;
+          if ((remoteParticipants.length >= maxRemotePeers ||
+                  activeCount >= 4) &&
+              !isAlreadyMember) {
+            _pendingJoinAckTimers.remove(remoteId)?.cancel();
             await _relayFleet.sendSignal('join_reject',
                 targetId: remoteId, data: {'reason': 'full'});
           } else {
-            await _relayFleet.sendSignal('join_ack',
-                targetId: remoteId, data: {'count': activeCount});
+            _pendingJoinAckTimers.remove(remoteId)?.cancel();
+            if (_pendingJoinAckTimers.length >= 16) {
+              final oldestKey = _pendingJoinAckTimers.keys.first;
+              _pendingJoinAckTimers.remove(oldestKey)?.cancel();
+            }
+            _pendingJoinAckTimers[remoteId] =
+                Timer(const Duration(milliseconds: 250), () {
+              _pendingJoinAckTimers.remove(remoteId);
+              if (_disposed || _departedPeers.contains(remoteId)) return;
+              _pruneStalePeers();
+              final int latestCount = _activeRemoteParticipantCount + 1;
+              final bool stillMember = _admittedPeers.contains(remoteId) ||
+                  remoteParticipants.containsIdentity(remoteId);
+              if ((remoteParticipants.length >= maxRemotePeers ||
+                      latestCount >= 4) &&
+                  !stillMember) {
+                unawaited(_relayFleet.sendSignal('join_reject',
+                    targetId: remoteId, data: {'reason': 'full'}));
+              } else {
+                unawaited(_relayFleet.sendSignal('join_ack',
+                    targetId: remoteId, data: {'count': latestCount}));
+              }
+            });
           }
         }
         break;
@@ -820,6 +852,10 @@ class MaglisNetworkEngine {
     _watchdogTimer?.cancel();
     _epochRefreshTimer?.cancel();
     _networkChangeDebounceTimer?.cancel();
+    for (final timer in List<Timer>.from(_pendingJoinAckTimers.values)) {
+      timer.cancel();
+    }
+    _pendingJoinAckTimers.clear();
     await _connectivitySub?.cancel();
 
     MaglisPlatform.onAudioInterrupted = null;

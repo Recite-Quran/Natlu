@@ -143,11 +143,14 @@ class HighlightStore {
       _verdicts[key] = verdict;
     }
 
-    if (verdict == WordEvaluationVerdict.tajweedWarning &&
-        errors != null &&
-        errors.isNotEmpty) {
-      _errors[key] = errors;
-      changed = true;
+    if (verdict == WordEvaluationVerdict.tajweedWarning) {
+      if (errors != null && errors.isNotEmpty) {
+        _errors[key] = errors;
+        changed = true;
+      }
+      // Keep previously stored Tajweed error details when verdict remains
+      // tajweedWarning and errors is null/empty (e.g. Maglis re-broadcasts
+      // and cumulative snapshots where error details are transmitted once).
     } else if (_errors.remove(key) != null) {
       changed = true;
     }
@@ -198,9 +201,71 @@ class HighlightStore {
       (_ayahHighlightCounts[QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) > 0;
 
   /// Builds radix-16 snapshot map for network synchronization.
-  Map<String, int> buildSnapshotMap() {
+  /// Bounded to [maxEntries] (~5 KB JSON / ~3.5 KB binary) so long multi-Juz
+  /// sessions never exceed WebRTC SCTP message limits (16-64 KiB).
+  Map<String, int> buildSnapshotMap({
+    int? focusSurah,
+    int? focusAyah,
+    int maxEntries = 400,
+  }) {
+    if (maxEntries <= 0 || _verdicts.isEmpty) return {};
+
+    // Fast path: most sessions stay under 400 words (~3 Mushaf pages).
+    if (_verdicts.length <= maxEntries) {
+      final map = <String, int>{};
+      for (final e in _verdicts.entries) {
+        map[e.key.toRadixString(16)] = _codeOfVerdict(e.value);
+      }
+      return map;
+    }
+
+    final selected = <MapEntry<int, WordEvaluationVerdict>>[];
+    final otherEntries = <MapEntry<int, WordEvaluationVerdict>>[];
+
+    if (focusSurah != null && focusSurah > 0) {
+      final focusEntries = <MapEntry<int, WordEvaluationVerdict>>[];
+      for (final e in _verdicts.entries) {
+        final (s, _, _) = QuranCoordinate.unpackWordKey(e.key);
+        if (s == focusSurah) {
+          focusEntries.add(e);
+        } else {
+          otherEntries.add(e);
+        }
+      }
+
+      if (focusEntries.length <= maxEntries) {
+        selected.addAll(focusEntries);
+      } else {
+        final int anchorAyah = (focusAyah != null && focusAyah > 0)
+            ? focusAyah
+            : QuranCoordinate.unpackWordKey(focusEntries.last.key).$2;
+        focusEntries.sort((a, b) {
+          final (_, aAyah, aWord) = QuranCoordinate.unpackWordKey(a.key);
+          final (_, bAyah, bWord) = QuranCoordinate.unpackWordKey(b.key);
+          final distA = (aAyah - anchorAyah).abs();
+          final distB = (bAyah - anchorAyah).abs();
+          if (distA != distB) return distA.compareTo(distB);
+          if (aAyah != bAyah) return aAyah.compareTo(bAyah);
+          return aWord.compareTo(bWord);
+        });
+        selected.addAll(focusEntries.take(maxEntries));
+      }
+    } else {
+      otherEntries.addAll(_verdicts.entries);
+    }
+
+    // Fill remaining budget (e.g. multi-surah Juz Amma pages) with the most
+    // recently evaluated words from other surahs.
+    final remaining = maxEntries - selected.length;
+    if (remaining > 0 && otherEntries.isNotEmpty) {
+      final start = otherEntries.length > remaining
+          ? otherEntries.length - remaining
+          : 0;
+      selected.addAll(otherEntries.sublist(start));
+    }
+
     final map = <String, int>{};
-    for (final e in _verdicts.entries) {
+    for (final e in selected) {
       map[e.key.toRadixString(16)] = _codeOfVerdict(e.value);
     }
     return map;
@@ -740,7 +805,12 @@ class HighlightingController extends ChangeNotifier {
 
   // ── Queries ──
 
-  Map<String, int> buildSnapshotMap() => _store.buildSnapshotMap();
+  Map<String, int> buildSnapshotMap({int maxEntries = 400}) =>
+      _store.buildSnapshotMap(
+        focusSurah: _targetSurah != 0 ? _targetSurah : null,
+        focusAyah: activeAyah.value,
+        maxEntries: maxEntries,
+      );
   int get targetSurah => _targetSurah != 0 ? _targetSurah : 1;
   int? get leadWord => _leadWordIndex;
 

@@ -660,7 +660,7 @@ class BottomActionBar extends StatelessWidget {
                 ),
                 SizedBox(width: gap),
                 Tooltip(
-                  message: isAr ? 'إنهاء الاجتماع' : 'End meeting',
+                  message: isAr ? 'مغادرة الاجتماع' : 'Leave meeting',
                   waitDuration: const Duration(milliseconds: 350),
                   child: _TapScale(
                     onTap: () {
@@ -1088,9 +1088,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
   void didUpdateWidget(covariant _AnimatedMemberCountBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.count != _lastCount) {
-      final int prev = _lastCount;
-      final int next = widget.count;
-      _lastCount = next;
+      _lastCount = widget.count;
 
       HapticFeedback.lightImpact();
 
@@ -1098,23 +1096,6 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
       if (!reduceMotion) {
         _joinCtrl.forward(from: 0.0);
       }
-
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final bool joined = next > prev;
-        final String arCount = QuranTypography.toArabicDigits(next);
-        AppState.instance.showBanner(AppBannerInfo(
-          id: 'maglis_peer_${joined ? 'join' : 'leave'}_$next',
-          messageAr: joined
-              ? 'انضم مشارك للغرفة ($arCount/٤)'
-              : 'غادر مشارك الغرفة ($arCount/٤)',
-          messageEn: joined
-              ? 'Someone joined ($next/4)'
-              : 'Someone left ($next/4)',
-          icon: Icons.people_outline_rounded,
-          customDuration: const Duration(milliseconds: 2400),
-        ));
-      });
     }
   }
 

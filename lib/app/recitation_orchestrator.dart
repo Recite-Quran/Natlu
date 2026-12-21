@@ -373,7 +373,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       _maglisPauseMuteTimer = null;
       _maglisPausedAt = null;
       _maglisPausedAutoMuted = false;
-      if (MaglisController.instance.inSession) {
+      if (MaglisController.instance.inSession ||
+          MaglisController.instance.isStarting) {
         unawaited(MaglisController.instance.leaveSession());
       }
       return;
@@ -759,7 +760,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _maglisPauseMuteTimer?.cancel();
     _maglisPauseMuteTimer = null;
     _maglisPausedAt = null;
-    if (MaglisController.instance.inSession) {
+    if (MaglisController.instance.inSession ||
+        MaglisController.instance.isStarting) {
       unawaited(MaglisController.instance.leaveSession());
     }
     MaglisController.instance.onRemoteFloorClaimed = null;

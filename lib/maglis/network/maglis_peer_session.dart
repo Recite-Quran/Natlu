@@ -9,7 +9,7 @@ import 'maglis_participant.dart';
 
 /// MaglisPeerSession
 ///
-/// Encapsulates WebRTC RTCPeerConnection and dual SCTP DataChannel handling (noscall pattern).
+/// Encapsulates WebRTC RTCPeerConnection and ordered SCTP DataChannel handling (noscall pattern).
 /// Manages peer connections, media tracks, audio playout, ICE trickle queues,
 /// and fast binary recitation synchronization.
 class MaglisPeerSession {
@@ -22,7 +22,8 @@ class MaglisPeerSession {
   final void Function(Map<String, RTCIceConnectionState> states)
       onStatesChanged;
   final void Function(MaglisPacket packet) onPacketReceived;
-  final void Function(String peerId) onPeerClosed;
+  final void Function(String peerId, {required bool explicitLeave})
+      onPeerClosed;
   final void Function(List<String> discoveredPeers) onPeerListDiscovered;
   final void Function() checkSocketSleepState;
 
@@ -79,7 +80,6 @@ class MaglisPeerSession {
   final Set<String> peersNeedingCatchup = <String>{};
   final Set<String> renegotiatePending = <String>{};
   final PeerTaskQueue _taskQueue = PeerTaskQueue();
-  final List<String> pendingVitalPackets = [];
   final Map<String, List<String>> _peerVitalQueues = {};
 
   static const int maxDataChannelBufferedAmount = 128 * 1024;
@@ -224,7 +224,7 @@ class MaglisPeerSession {
 
       for (final peerId in stalePeers) {
         peerStates.remove(peerId);
-        onPeerClosed(peerId);
+        onPeerClosed(peerId, explicitLeave: false);
         unawaited(cleanupPeer(peerId));
       }
     });
@@ -463,7 +463,7 @@ class MaglisPeerSession {
                 onNatFailure(remoteId);
                 lastSeenPeerMs[remoteId] = 0;
                 peerStates.remove(remoteId);
-                onPeerClosed(remoteId);
+                onPeerClosed(remoteId, explicitLeave: false);
                 unawaited(cleanupPeer(remoteId));
                 checkSocketSleepState();
               }
@@ -507,7 +507,7 @@ class MaglisPeerSession {
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         lastSeenPeerMs[remoteId] = 0;
         peerStates.remove(remoteId);
-        onPeerClosed(remoteId);
+        onPeerClosed(remoteId, explicitLeave: false);
         unawaited(cleanupPeer(remoteId));
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
         checkSocketSleepState();
@@ -771,15 +771,6 @@ class MaglisPeerSession {
             } catch (_) {}
           }
         }
-        if (pendingVitalPackets.isNotEmpty) {
-          final toSend = List<String>.from(pendingVitalPackets);
-          pendingVitalPackets.clear();
-          for (final vital in toSend) {
-            try {
-              dc.send(RTCDataChannelMessage(vital));
-            } catch (_) {}
-          }
-        }
         if (peersNeedingCatchup.remove(remoteId)) {
           try {
             dc.send(RTCDataChannelMessage(onBuildSnapshot().pack()));
@@ -858,14 +849,6 @@ class MaglisPeerSession {
           } catch (_) {}
         }
       }
-      if (pendingVitalPackets.isNotEmpty) {
-        for (final vital in List<String>.from(pendingVitalPackets)) {
-          try {
-            dc.send(RTCDataChannelMessage(vital));
-          } catch (_) {}
-        }
-        pendingVitalPackets.clear();
-      }
     }
 
     // Attach dc.onMessage FIRST before inspecting dc.state or triggering onChannelOpen
@@ -923,10 +906,13 @@ class MaglisPeerSession {
         try {
           final m = jsonDecode(raw) as Map<String, dynamic>;
           final u = m['u'] as String?;
-          if (u != null && u.isNotEmpty && u != localPeerId) {
+          if (u != null &&
+              u.isNotEmpty &&
+              u != localPeerId &&
+              !departedPeers.contains(u)) {
             departedPeers.add(u);
             peerStates.remove(u);
-            onPeerClosed(u);
+            onPeerClosed(u, explicitLeave: true);
             unawaited(cleanupPeer(u));
           }
         } catch (_) {}
@@ -1047,10 +1033,15 @@ class MaglisPeerSession {
       final curPrev = lastSeq[pkt.senderId] ?? -1;
       final lastS = lastSeenSurah[pkt.senderId] ?? -1;
       final lastA = lastSeenAyah[pkt.senderId] ?? -1;
+      // Only bypass stale-seq filtering for strictly forward verse progression.
+      // Legitimate backward jumps (e.g. manual Surah picker) always carry a
+      // strictly higher pkt.seq > curPrev and pass the check below naturally.
       final bool isForwardVerseChange =
           pkt.type == MaglisPacketType.recitationUpdate &&
-              (pkt.surah != lastS || pkt.ayah != lastA) &&
-              pkt.seq != curPrev;
+          lastS > 0 &&
+          lastA > 0 &&
+          (pkt.surah > lastS || (pkt.surah == lastS && pkt.ayah > lastA)) &&
+          pkt.seq != curPrev;
 
       if (pkt.type == MaglisPacketType.recitationUpdate &&
           !isForwardVerseChange &&
@@ -1076,13 +1067,11 @@ class MaglisPeerSession {
 
   void dispatchReliable(String raw, {bool isVital = true}) {
     final msg = RTCDataChannelMessage(raw);
-    bool anyChannelOpen = false;
 
     for (final entry
         in List<MapEntry<String, RTCDataChannel>>.from(channels.entries)) {
       final dc = entry.value;
       if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-        anyChannelOpen = true;
         final buf = dc.bufferedAmount ?? 0;
         if (buf <= maxDataChannelBufferedAmount) {
           try {
@@ -1094,10 +1083,6 @@ class MaglisPeerSession {
       } else if (isVital) {
         _queuePeerVitalPacket(entry.key, raw);
       }
-    }
-
-    if (!anyChannelOpen && isVital) {
-      queueVitalPacket(raw);
     }
   }
 
@@ -1111,24 +1096,13 @@ class MaglisPeerSession {
     }
   }
 
-  void queueVitalPacket(String raw) {
-    if (!pendingVitalPackets.contains(raw)) {
-      pendingVitalPackets.add(raw);
-      if (pendingVitalPackets.length > 30) {
-        pendingVitalPackets.removeAt(0);
-      }
-    }
-  }
-
   void dispatchReliableBinary(Uint8List bytes, {String? vitalFallbackJson}) {
     final msg = RTCDataChannelMessage.fromBinary(bytes);
-    bool anyChannelOpen = false;
 
     for (final entry
         in List<MapEntry<String, RTCDataChannel>>.from(channels.entries)) {
       final dc = entry.value;
       if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-        anyChannelOpen = true;
         final buf = dc.bufferedAmount ?? 0;
         if (buf <= maxDataChannelBufferedAmount) {
           try {
@@ -1143,10 +1117,6 @@ class MaglisPeerSession {
       } else if (vitalFallbackJson != null) {
         _queuePeerVitalPacket(entry.key, vitalFallbackJson);
       }
-    }
-
-    if (!anyChannelOpen && vitalFallbackJson != null) {
-      queueVitalPacket(vitalFallbackJson);
     }
   }
 
@@ -1583,7 +1553,6 @@ class MaglisPeerSession {
     isRestartInProgress.clear();
     peerLatency.clear();
     pendingOutboundCandidates.clear();
-    pendingVitalPackets.clear();
     _peerVitalQueues.clear();
     renegotiatePending.clear();
     departedPeers.clear();
