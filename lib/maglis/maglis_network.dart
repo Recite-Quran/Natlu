@@ -597,36 +597,12 @@ class MaglisNetworkEngine {
         }
         break;
 
-      case 'floor_claim':
-        final claimSeq = (sig.data['seq'] as int?) ??
-            ((_peerSession.lastSeq[remoteId] ?? 0) + 1);
-        final pkt = MaglisPacket(
-          type: MaglisPacketType.floorClaim,
-          seq: claimSeq,
-          senderId: remoteId,
-          page: sig.data['page'] as int? ?? 1,
-          surah: sig.data['surah'] as int? ?? 1,
-          ayah: sig.data['ayah'] as int? ?? 1,
-          activeWord: (sig.data['activeWord'] as int?) ?? 0,
-          activeReciterId: remoteId,
-          ts: (sig.data['ts'] as int?) ?? DateTime.now().millisecondsSinceEpoch,
+      case 'floor':
+        final pkt = MaglisPacket.unpack(
+          base64Decode(sig.data['p'] as String),
+          from: remoteId,
         );
-        _peerSession.handleIncomingPacket(pkt);
-        break;
-
-      case 'floor_release':
-        final releaseSeq = (sig.data['seq'] as int?) ??
-            ((_peerSession.lastSeq[remoteId] ?? 0) + 1);
-        final pkt = MaglisPacket(
-          type: MaglisPacketType.floorRelease,
-          seq: releaseSeq,
-          senderId: remoteId,
-          page: sig.data['page'] as int? ?? 1,
-          surah: sig.data['surah'] as int? ?? 1,
-          ayah: sig.data['ayah'] as int? ?? 1,
-          ts: (sig.data['ts'] as int?) ?? DateTime.now().millisecondsSinceEpoch,
-        );
-        _peerSession.handleIncomingPacket(pkt);
+        if (pkt != null) _peerSession.handleIncomingPacket(pkt);
         break;
 
       case 'beacon':
@@ -812,12 +788,12 @@ class MaglisNetworkEngine {
     _peerSession.sendPacket(packet);
   }
 
-  Future<void> sendSignalFast(
-    String type, {
-    String? targetId,
-    required Map<String, dynamic> data,
-  }) async {
-    await _relayFleet.sendSignal(type, targetId: targetId, data: data);
+  /// Sends a floor claim or release over both the DataChannels and signaling,
+  /// so whoever is reciting stops at once even while a channel is down.
+  void sendFloor(MaglisPacket packet) {
+    sendPacket(packet);
+    unawaited(_relayFleet
+        .sendSignal('floor', data: {'p': base64Encode(packet.pack())}));
   }
 
   Future<void> setMicMuted(bool muted) async {
@@ -850,10 +826,10 @@ class MaglisNetworkEngine {
     MaglisPlatform.onAudioInterrupted = null;
 
     try {
-      _peerSession.dispatchRaw(
-        jsonEncode({'t': 99, 'u': localPeerId, 'type': 'leave'}),
-        isVital: false,
-      );
+      _peerSession.sendPacket(MaglisPacket(
+        type: MaglisPacketType.leave,
+        senderId: localPeerId,
+      ));
       await _relayFleet.sendSignal('leave', data: const {});
       // Brief flush delay so TCP buffer transmits leave frame before socket teardown
       await Future.delayed(const Duration(milliseconds: 80));

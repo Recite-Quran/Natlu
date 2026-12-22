@@ -18,6 +18,7 @@ import '../core/maglis_link_service.dart';
 import '../core/onboarding_coach.dart';
 import '../core/platform_utils.dart';
 import '../engine/recitation_engine.dart';
+import '../maglis/maglis_broadcaster.dart';
 import '../maglis/maglis_controller.dart';
 import '../maglis/maglis_core.dart';
 import '../mushaf/mushaf_view.dart';
@@ -91,6 +92,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   StreamSubscription<Object>? _engineErrorSub;
 
   HighlightingController? _ctrl;
+  MaglisBroadcaster? _maglisBroadcaster;
   int? _lastAdvancedSurah;
   bool _clearOnFirstPageAnchor = false;
 
@@ -117,19 +119,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   DateTime? _maglisPausedAt;
   Timer? _maglisIdleTimer;
   DateTime? _maglisSoloSince;
-  bool _hasAttachedMaglisBroadcast = false;
-
-  void _syncMaglisBroadcastListeners() {
-    final inSession = MaglisController.instance.inSession;
-    if (inSession && !_hasAttachedMaglisBroadcast && _ctrl != null) {
-      _hasAttachedMaglisBroadcast = true;
-      _ctrl!.addListener(_throttledBroadcastMaglisProgress);
-    } else if (!inSession && _hasAttachedMaglisBroadcast) {
-      _hasAttachedMaglisBroadcast = false;
-      _maglisBroadcastThrottle?.cancel();
-      _ctrl?.removeListener(_throttledBroadcastMaglisProgress);
-    }
-  }
 
   // Endpointing: VAD endpoint with silence threshold
 
@@ -219,13 +208,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     MaglisController.instance.sessionListenable.addListener(
       _onMaglisSessionChangedForIdleTimer,
     );
-    MaglisController.instance.sessionListenable.addListener(
-      _syncMaglisBroadcastListeners,
-    );
 
-    MaglisController.instance.onGetSnapshotCumulativeMap = () {
-      return _ctrl?.buildSnapshotMap() ?? {};
+    MaglisController.instance.onPrepareSession = () async {
+      await ensureQuranRepositoryLoaded(_repo);
+      QuranWordId.load(_repo);
     };
+    MaglisController.instance.onGetJudgedWords =
+        () => _ctrl?.judgedWords() ?? const [];
 
     MaglisController.instance.onRemoteRecitationProgress = (packet) {
       if (mounted) _ctrl?.applyPacket(packet);
@@ -233,6 +222,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
 
     MaglisController.instance.onRemoteFloorClaimed = (surah, ayah) {
       if (mounted && _ctrl != null) {
+        _isFinishingTake = false;
+        _maglisBroadcaster?.reset();
         _ctrl!.setCoordinate(
           surah,
           ayah,
@@ -254,7 +245,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         _isToggling = false;
         _isStartingRecording = false;
         _recordCancelRequested = true;
-        _maglisBroadcastThrottle?.cancel();
+        _maglisBroadcaster?.reset();
         _engine.cancelPageAnchor();
         _engine.finalize();
         await _audio.stop();
@@ -551,7 +542,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   }
 
   void _onWordVerdict(WordJudged e) {
-    _ctrl!.applyWordVerdict(e);
+    _maglisBroadcaster!.judge(e, isFinishing: _isFinishingTake);
 
     if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
         AppState.instance.currentMode == AppMode.tajweed &&
@@ -568,6 +559,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     if (e.surah <= 0 || e.ayah <= 0) return;
     final bool clearForward = _clearOnFirstPageAnchor;
     _clearOnFirstPageAnchor = false;
+    // We are the reciter from here on: stop following the previous one.
+    _ctrl!.setRemoteReciting(false);
     _ctrl!.applyPageAnchor(
       surah: e.surah,
       ayah: e.ayah,
@@ -581,18 +574,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         ) ??
         AppState.instance.currentMushafPage.value;
     if (MaglisController.instance.inSession) {
-      if (clearForward) {
-        MaglisController.instance.resetBroadcastCursor();
-      }
       unawaited(
         MaglisController.instance.claimFloor(
-          page: page,
           surah: e.surah,
           ayah: e.ayah,
           activeWord: e.wordInAyah,
         ),
       );
-      _broadcastMaglisProgress();
     }
     _log(
       'PAGE_ANCHOR',
@@ -624,23 +612,18 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _clearOnFirstPageAnchor = false;
     _engine.cancelPageAnchor();
     _ctrl!.startRecordingAt(surah, ayah);
-    final mappedPage = MushafProvider.instance.syncPositionAndPage(
+    MushafProvider.instance.syncPositionAndPage(
       surah,
       ayah,
       preferredPage: AppState.instance.isMushafMode ? page : null,
     );
-    MaglisController.instance.resetBroadcastCursor();
-    _lastProcessedAyah = null;
-    _lastProcessedSurah = null;
     _lastAdvancedSurah = null;
     _engine.setTarget(surah: surah, ayah: ayah);
     if (MaglisController.instance.inSession) {
       unawaited(
         MaglisController.instance.claimFloor(
-          page: mappedPage ?? page,
           surah: surah,
           ayah: ayah,
-          activeWord: 0,
         ),
       );
     }
@@ -715,9 +698,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     MaglisController.instance.sessionListenable.removeListener(
       _onMaglisSessionChangedForIdleTimer,
     );
-    MaglisController.instance.sessionListenable.removeListener(
-      _syncMaglisBroadcastListeners,
-    );
     _maglisIdleTimer?.cancel();
     _maglisIdleTimer = null;
     _maglisSoloSince = null;
@@ -730,14 +710,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
     MaglisController.instance.onRemoteFloorClaimed = null;
     MaglisController.instance.onRemoteRecitationProgress = null;
-    MaglisController.instance.onGetSnapshotCumulativeMap = null;
+    MaglisController.instance.onGetJudgedWords = null;
+    MaglisController.instance.onPrepareSession = null;
     MaglisController.instance.onBeforeSessionDisposed = null;
     MaglisController.instance.onSessionEnded = null;
-    if (_hasAttachedMaglisBroadcast) {
-      _hasAttachedMaglisBroadcast = false;
-      _maglisBroadcastThrottle?.cancel();
-      _ctrl?.removeListener(_throttledBroadcastMaglisProgress);
-    }
+    _maglisBroadcaster?.reset();
     WidgetsBinding.instance.removeObserver(this);
     QuranAudioService.instance.onAudioProgress = null;
     QuranAudioService.instance.onPlayingChanged = null;
@@ -785,7 +762,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
               unawaited(AppState.instance.saveLastPosition(surah, ayah));
             }
           };
-      _syncMaglisBroadcastListeners();
+      _maglisBroadcaster = MaglisBroadcaster(
+        _ctrl!,
+        _repo,
+        MaglisController.instance,
+      );
       unawaited(ensureQuranRepositoryLoaded(_repo));
       final syncFuture = _syncEngineWithController(surah: initialSurah);
       if (kDebugMode && _quranLabSample) {
@@ -932,7 +913,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _isStartingRecording = false;
     _recordCancelRequested = true;
     _clearOnFirstPageAnchor = false;
-    _maglisBroadcastThrottle?.cancel();
+    _maglisBroadcaster?.reset();
     _isVoiceSearchPaused = false;
     if (mounted) {
       setState(() {
@@ -949,16 +930,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     if (wasVoiceSearching) {
       _engine.clearSearch();
     }
-    if (wasRecording && MaglisController.instance.inSession) {
-      unawaited(
-        MaglisController.instance.releaseFloor(
-          page: AppState.instance.currentMushafPage.value,
-          surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
-          ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
-        ),
-      );
-      MaglisPlatform.setSpeaker(true);
-    }
+    if (wasRecording) _releaseMaglisFloorIfHeld();
   }
 
   Future<void> _startAudioRecordingStream() async {
@@ -1048,7 +1020,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     if (_isToggling) {
       if (_isStartingRecording || _isRecording) {
         _recordCancelRequested = true;
-        _maglisBroadcastThrottle?.cancel();
+        _maglisBroadcaster?.reset();
         _engine.cancelPageAnchor();
         _engine.finalize();
         if (_isRecording) {
@@ -1068,7 +1040,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       if (_isRecording) {
         _lastAdvancedSurah = null;
         _clearOnFirstPageAnchor = false;
-        _maglisBroadcastThrottle?.cancel();
         if (mounted) {
           setState(() {
             _isRecording = false;
@@ -1079,17 +1050,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         _isFinishingTake = true;
         unawaited(_engine.finishTake());
         await _audio.stop();
-        if (MaglisController.instance.inSession) {
-          _broadcastMaglisProgress();
-          unawaited(
-            MaglisController.instance.releaseFloor(
-              page: AppState.instance.currentMushafPage.value,
-              surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
-              ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
-            ),
-          );
-          unawaited(MaglisPlatform.setSpeaker(true));
-        }
+        _releaseMaglisFloorIfHeld();
         // Screen remains awake continuously
         _engine.refreshPrimary();
       } else {
@@ -1190,8 +1151,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
               } else if (pageScope != null && !pageScope.isEmpty) {
                 _clearOnFirstPageAnchor = true;
                 _ctrl!.setRemoteReciting(false);
-                _lastProcessedAyah = null;
-                _lastProcessedSurah = null;
                 _armPageAnchor(pageScope, fallbackSurah: latestSurah);
               } else {
                 _engine.cancelPageAnchor();
@@ -1220,9 +1179,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
             return;
           }
           if (mounted) setState(() => _isRecording = true);
-          if (!_engine.isPageAnchorArmed) {
-            _broadcastMaglisProgress();
-          }
           await _startAudioRecordingStream();
           if (_recordCancelRequested || !_isRecording || !mounted) {
             _engine.cancelPageAnchor();
@@ -1263,7 +1219,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _isToggling = false;
     _isStartingRecording = false;
     _recordCancelRequested = true;
-    _maglisBroadcastThrottle?.cancel();
+    _maglisBroadcaster?.reset();
     _engine.cancelPageAnchor();
     _engine.finalize();
     unawaited(_audio.stop().catchError((_) {}));
@@ -1286,115 +1242,12 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     );
   }
 
+  /// Hands the floor back after sending everything judged so far.
   void _releaseMaglisFloorIfHeld() {
     if (!MaglisController.instance.isLocalReciting) return;
-    unawaited(
-      MaglisController.instance.releaseFloor(
-        page: AppState.instance.currentMushafPage.value,
-        surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
-        ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
-      ),
-    );
+    _maglisBroadcaster?.flush();
+    MaglisController.instance.releaseFloor();
     unawaited(MaglisPlatform.setSpeaker(true));
-  }
-
-  Timer? _maglisBroadcastThrottle;
-  int? _lastProcessedAyah;
-  int? _lastProcessedSurah;
-
-  void _throttledBroadcastMaglisProgress() {
-    if (!MaglisController.instance.isLocalReciting || !_isRecording) return;
-    final int? currentAyah = _ctrl?.activeAyah.value;
-    // When ayah or surah transitions, broadcast immediately to flush completed words without throttle lag
-    if (currentAyah != null &&
-        (currentAyah != _lastProcessedAyah ||
-            _ctrl?.targetSurah != _lastProcessedSurah)) {
-      _maglisBroadcastThrottle?.cancel();
-      _broadcastMaglisProgress();
-      return;
-    }
-    if (_maglisBroadcastThrottle?.isActive ?? false) return;
-    _maglisBroadcastThrottle = Timer(const Duration(milliseconds: 35), () {
-      _broadcastMaglisProgress();
-    });
-  }
-
-  void _broadcastMaglisProgress() {
-    final maglis = MaglisController.instance;
-    if (!maglis.isLocalReciting || !_isRecording || _ctrl == null) return;
-
-    final int targetSurah = _ctrl!.targetSurah;
-    final int? activeAyah = _ctrl!.activeAyah.value;
-    if (activeAyah == null) return;
-
-    final int currentPage = AppState.instance.currentMushafPage.value;
-    final int page =
-        MushafProvider.instance.getPageForAyah(targetSurah, activeAyah) ??
-        currentPage;
-
-    // If activeAyah just advanced, ensure the previous ayah's final word is flushed preserving exact errors
-    if (_lastProcessedAyah != null &&
-        (_lastProcessedAyah != activeAyah ||
-            _lastProcessedSurah != targetSurah) &&
-        _repo.isLoaded) {
-      final prevAyah = _lastProcessedAyah!;
-      final prevSurah = _lastProcessedSurah!;
-      final prevVerse = _repo.getVerse(prevSurah, prevAyah);
-      final prevWordCount = prevVerse.wordCount;
-      final prevClassification = _ctrl!.extractAyahWordClassification(
-        prevSurah,
-        prevAyah,
-        prevWordCount,
-      );
-
-      if (prevClassification.greenWords.isNotEmpty ||
-          prevClassification.yellowWords.isNotEmpty ||
-          prevClassification.redWords.isNotEmpty) {
-        final prevPage =
-            MushafProvider.instance.getPageForAyah(prevSurah, prevAyah) ?? page;
-        maglis.broadcastRecitation(
-          page: prevPage,
-          surah: prevSurah,
-          ayah: prevAyah,
-          activeWord: null,
-          greenWords: prevClassification.greenWords,
-          yellowWords: prevClassification.yellowWords,
-          redWords: prevClassification.redWords,
-          errors: prevClassification.wordErrors,
-        );
-      }
-    }
-    _lastProcessedAyah = activeAyah;
-    _lastProcessedSurah = targetSurah;
-
-    // Scan canonical verse words directly from loaded repository (never depends on GPU page cache)
-    final wordCount = _repo.isLoaded
-        ? _repo.getVerse(targetSurah, activeAyah).wordCount
-        : 0;
-
-    final classification = _ctrl!.extractAyahWordClassification(
-      targetSurah,
-      activeAyah,
-      wordCount,
-    );
-
-    final activeWord = _ctrl!.getLeadWordIndex(
-      surah: targetSurah,
-      ayah: activeAyah,
-      totalWords: wordCount,
-      isRecording: true,
-    );
-
-    maglis.broadcastRecitation(
-      page: page,
-      surah: targetSurah,
-      ayah: activeAyah,
-      activeWord: activeWord,
-      greenWords: classification.greenWords,
-      yellowWords: classification.yellowWords,
-      redWords: classification.redWords,
-      errors: classification.wordErrors,
-    );
   }
 
   /// Toggles global voice search across the Quran

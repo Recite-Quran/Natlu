@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../maglis_core.dart';
@@ -55,10 +54,10 @@ class MaglisPeerSession {
   final Map<String, List<RTCIceCandidate>> iceQueues = {};
   final Map<String, bool> remoteDescSet = {};
   final Map<String, int> lastSeq = {};
-  final Map<String, int> lastSeenSurah = {};
-  final Map<String, int> lastSeenAyah = {};
-  final Map<String, int> _lastRelayedSeq = {};
-  final Map<String, int> _lastRelayedClaimTs = {};
+  final Map<String, int> _lastRelayedFloorTs = {};
+
+  /// Peers each peer reports an open DataChannel with (from its pings).
+  final Map<String, Set<String>> _links = {};
   final Map<String, RTCIceConnectionState> peerStates = {};
   final Map<String, int> lastSeenPeerMs = {};
   final Map<String, int> peerLatency = {};
@@ -79,10 +78,12 @@ class MaglisPeerSession {
   final Set<String> peersNeedingCatchup = <String>{};
   final Set<String> renegotiatePending = <String>{};
   final PeerTaskQueue _taskQueue = PeerTaskQueue();
-  final Map<String, List<String>> _peerVitalQueues = {};
+  final Map<String, List<Uint8List>> _peerVitalQueues = {};
 
   static const int maxDataChannelBufferedAmount = 128 * 1024;
   static const int maxRemotePeers = 3;
+  static const int reciterBitrate = 64000;
+  static const int listenerBitrate = 24000;
 
   int getPeerLatency(String peerId) => peerLatency[peerId] ?? 0;
 
@@ -170,8 +171,26 @@ class MaglisPeerSession {
     // Keep remote audio tracks enabled on Android/iOS (with 0.15 soft-duck
     // while reciting on built-in loudspeaker) and honor mute on Web/Desktop.
     _syncRemoteAudioOutput();
+    peers.values.forEach(_syncVoiceBitrate);
 
     MaglisPlatform.setSpeaker(true);
+  }
+
+  /// Audio is nearly all of the traffic: while someone recites, only they need
+  /// full Tajweed quality and everyone else talks at clear speech quality.
+  Future<void> _syncVoiceBitrate(RTCPeerConnection pc) async {
+    final bitrate =
+        _activeReciterId == null || _activeReciterId == localPeerId
+            ? reciterBitrate
+            : listenerBitrate;
+    try {
+      for (final sender in await pc.getSenders()) {
+        if (sender.track?.kind != 'audio') continue;
+        final parameters = sender.parameters;
+        parameters.encodings?.forEach((e) => e.maxBitrate = bitrate);
+        await sender.setParameters(parameters);
+      }
+    } catch (_) {}
   }
 
   void _startHeartbeatTimer() {
@@ -180,27 +199,7 @@ class MaglisPeerSession {
       if (disposed) return;
       final now = DateTime.now().millisecondsSinceEpoch;
 
-      if (channels.isNotEmpty) {
-        final pingJson = jsonEncode({
-          't': 4,
-          'u': localPeerId,
-          'm': now,
-        });
-        dispatchReliable(pingJson, isVital: false);
-
-        // Periodic full-mesh peer gossip: ensures 3- and 4-peer rooms always
-        // converge to a complete mesh even if two peers joined at the exact same millisecond.
-        final activePeerIds = peers.keys
-            .where((p) => p != localPeerId && !departedPeers.contains(p))
-            .toList();
-        if (activePeerIds.length >= 2) {
-          final gossipJson = jsonEncode({
-            't': 98,
-            'peers': activePeerIds,
-          });
-          dispatchReliable(gossipJson, isVital: false);
-        }
-      }
+      _sendPing();
 
       // Ghost peer reaping (noscall pattern): reap dead peers after 25s without packets.
       // Preserve connected audio peers by recovering their DataChannel instead of dropping the call.
@@ -433,6 +432,7 @@ class MaglisPeerSession {
           iceRestartGraceTimers[remoteId]?.cancel();
           iceRestartGraceTimers.remove(remoteId);
           checkSocketSleepState();
+          _syncVoiceBitrate(pc);
           MaglisPlatform.setSpeaker(true);
         },
         onHangup: () {
@@ -757,48 +757,10 @@ class MaglisPeerSession {
     } catch (_) {}
     dc.onBufferedAmountLow = (_) {
       if (!disposed && channels[remoteId] == dc) {
-        final peerQueue = _peerVitalQueues.remove(remoteId);
-        if (peerQueue != null && peerQueue.isNotEmpty) {
-          for (final vital in peerQueue) {
-            try {
-              dc.send(RTCDataChannelMessage(vital));
-            } catch (_) {}
-          }
-        }
-        if (peersNeedingCatchup.remove(remoteId)) {
-          try {
-            dc.send(RTCDataChannelMessage(onBuildSnapshot().pack()));
-          } catch (_) {}
-        }
+        _flushVital(remoteId);
+        if (peersNeedingCatchup.remove(remoteId)) _sendSnapshot(remoteId);
       }
     };
-
-    void sendGossipList() {
-      final activeOthers = peers.keys
-          .where((p) =>
-              p != remoteId && p != localPeerId && !departedPeers.contains(p))
-          .toList();
-      if (activeOthers.isNotEmpty) {
-        try {
-          dc.send(RTCDataChannelMessage(jsonEncode({
-            't': 98,
-            'peers': activeOthers,
-          })));
-        } catch (_) {}
-      }
-      for (final existingPeerId in activeOthers) {
-        final existingDc = channels[existingPeerId];
-        if (existingDc != null &&
-            existingDc.state == RTCDataChannelState.RTCDataChannelOpen) {
-          try {
-            existingDc.send(RTCDataChannelMessage(jsonEncode({
-              't': 98,
-              'peers': [remoteId],
-            })));
-          } catch (_) {}
-        }
-      }
-    }
 
     void onChannelOpen() {
       if (disposed ||
@@ -814,35 +776,20 @@ class MaglisPeerSession {
       }
       checkSocketSleepState();
 
-      try {
-        dc.send(RTCDataChannelMessage(onBuildSnapshot().pack()));
-      } catch (_) {}
+      _sendSnapshot(remoteId);
+      _sendPing();
 
-      sendGossipList();
-
-      // Hedged 350ms follow-up snapshot + peer gossip guarantees state and mesh synchronization
-      // even if initial frame was sent before remote listener binding or concurrent peer negotiation completed.
+      // Hedged 350ms follow-up guarantees state and mesh synchronization even
+      // if the first frames were sent before the remote listener was bound.
       _catchupTimers[remoteId]?.cancel();
       _catchupTimers[remoteId] = Timer(const Duration(milliseconds: 350), () {
         _catchupTimers.remove(remoteId);
-        if (!disposed &&
-            channels[remoteId] == dc &&
-            dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-          try {
-            dc.send(RTCDataChannelMessage(onBuildSnapshot().pack()));
-          } catch (_) {}
-          sendGossipList();
+        if (!disposed && channels[remoteId] == dc) {
+          _sendSnapshot(remoteId);
+          _sendPing();
         }
       });
-
-      final peerQueue = _peerVitalQueues.remove(remoteId);
-      if (peerQueue != null && peerQueue.isNotEmpty) {
-        for (final vital in peerQueue) {
-          try {
-            dc.send(RTCDataChannelMessage(vital));
-          } catch (_) {}
-        }
-      }
+      _flushVital(remoteId);
     }
 
     // Attach dc.onMessage FIRST before inspecting dc.state or triggering onChannelOpen
@@ -857,15 +804,9 @@ class MaglisPeerSession {
           onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
         }
       }
-      if (msg.isBinary) {
-        final pkt = MaglisPacket.unpackBinary(msg.binary);
-        if (pkt != null) {
-          handleIncomingPacket(pkt);
-        }
-        return;
-      }
-      if (msg.text.isEmpty) return;
-      handleIncomingPacketString(msg.text);
+      if (!msg.isBinary) return;
+      final pkt = MaglisPacket.unpack(msg.binary, from: remoteId);
+      if (pkt != null) handleIncomingPacket(pkt);
     };
 
     dc.onDataChannelState = (RTCDataChannelState state) {
@@ -893,229 +834,139 @@ class MaglisPeerSession {
     }
   }
 
-  void handleIncomingPacketString(String raw) {
-    if (raw.isEmpty) return;
-    try {
-      if (raw.contains('"type":"leave"') || raw.contains('"t":99')) {
+  static bool _isFloorEvent(MaglisPacket pkt) =>
+      pkt.type == MaglisPacketType.floorClaim ||
+      pkt.type == MaglisPacketType.floorRelease;
+
+  /// Sends to one peer. A congested or closed channel queues [vital] packets
+  /// and catches up on the rest with a snapshot.
+  void _sendTo(String peerId, Uint8List bytes, {bool vital = false}) {
+    final dc = channels[peerId];
+    if (dc == null) return;
+    if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      if ((dc.bufferedAmount ?? 0) <= maxDataChannelBufferedAmount) {
         try {
-          final m = jsonDecode(raw) as Map<String, dynamic>;
-          final u = m['u'] as String?;
-          if (u != null &&
-              u.isNotEmpty &&
-              u != localPeerId &&
-              !departedPeers.contains(u)) {
-            departedPeers.add(u);
-            peerStates.remove(u);
-            onPeerClosed(u, explicitLeave: true);
-            unawaited(cleanupPeer(u));
-          }
+          dc.send(RTCDataChannelMessage.fromBinary(bytes));
         } catch (_) {}
         return;
       }
-
-      if (raw.contains('"t":98') || raw.contains('"type":"peer_list"')) {
-        try {
-          final m = jsonDecode(raw) as Map<String, dynamic>;
-          final peersList = m['peers'] as List<dynamic>?;
-          if (peersList != null) {
-            final list = peersList
-                .map((e) => e.toString())
-                .where((id) => !departedPeers.contains(id))
-                .toList();
-            if (list.isNotEmpty) {
-              onPeerListDiscovered(list);
-            }
-          }
-        } catch (_) {}
-        return;
-      }
-
-      final pkt = MaglisPacket.unpack(raw);
-      handleIncomingPacket(pkt);
-    } catch (_) {}
+      peersNeedingCatchup.add(peerId);
+    }
+    if (!vital) return;
+    final queue = _peerVitalQueues.putIfAbsent(peerId, () => []);
+    queue.add(bytes);
+    if (queue.length > 30) queue.removeAt(0);
   }
 
-  void _relayPacketToOtherPeers(MaglisPacket pkt) {
-    if (disposed || channels.length < 2) return;
-    if (pkt.senderId.isEmpty || pkt.senderId == localPeerId) return;
+  void _sendSnapshot(String peerId) =>
+      _sendTo(peerId, onBuildSnapshot().pack());
 
-    if (pkt.type == MaglisPacketType.floorClaim) {
-      if (pkt.ts > 0 && _lastRelayedClaimTs[pkt.senderId] == pkt.ts) return;
-      _lastRelayedClaimTs[pkt.senderId] = pkt.ts;
-    } else if (pkt.type == MaglisPacketType.floorRelease ||
-        pkt.type == MaglisPacketType.recitationUpdate) {
-      final prevRelayed = _lastRelayedSeq[pkt.senderId] ?? -1;
-      if (pkt.seq <= prevRelayed && (prevRelayed - pkt.seq) < 50000) return;
-      _lastRelayedSeq[pkt.senderId] = pkt.seq;
-    } else {
-      return;
+  void _flushVital(String peerId) => _peerVitalQueues
+      .remove(peerId)
+      ?.forEach((bytes) => _sendTo(peerId, bytes, vital: true));
+
+  /// Keep-alive that also tells every peer who we are connected to, so the mesh
+  /// completes itself and nobody relays what we already receive directly.
+  void _sendPing() {
+    final open = [
+      for (final e in channels.entries)
+        if (e.value.state == RTCDataChannelState.RTCDataChannelOpen) e.key,
+    ];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final peerId in open) {
+      _sendTo(
+        peerId,
+        MaglisPacket(
+          type: MaglisPacketType.ping,
+          senderId: localPeerId,
+          peers: [
+            for (final p in open)
+              if (p != peerId) p,
+          ],
+          ts: now,
+        ).pack(),
+      );
     }
+  }
 
-    final msg = RTCDataChannelMessage.fromBinary(pkt.packBinary());
-    for (final entry
-        in List<MapEntry<String, RTCDataChannel>>.from(channels.entries)) {
-      final targetId = entry.key;
+  /// 1-hop relay for peers whose direct link to the sender is not up (still
+  /// negotiating, or behind symmetric NAT).
+  void _relayPacketToOtherPeers(MaglisPacket pkt) {
+    if (_isFloorEvent(pkt)) {
+      final key = '${pkt.senderId}${pkt.type.index}';
+      if (pkt.ts <= (_lastRelayedFloorTs[key] ?? 0)) return;
+      _lastRelayedFloorTs[key] = pkt.ts;
+    }
+    Uint8List? bytes;
+    for (final targetId in channels.keys.toList()) {
       if (targetId == pkt.senderId ||
-          targetId == localPeerId ||
-          departedPeers.contains(targetId)) {
+          departedPeers.contains(targetId) ||
+          (_links[targetId]?.contains(pkt.senderId) ?? false)) {
         continue;
       }
-      final dc = entry.value;
-      if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-        final buf = dc.bufferedAmount ?? 0;
-        if (buf <= maxDataChannelBufferedAmount) {
-          try {
-            dc.send(msg);
-          } catch (_) {}
-        }
-      }
+      _sendTo(targetId, bytes ??= pkt.pack(relayed: true),
+          vital: _isFloorEvent(pkt));
     }
   }
 
   void handleIncomingPacket(MaglisPacket pkt) {
-    try {
-      if (pkt.senderId.isEmpty || departedPeers.contains(pkt.senderId)) return;
-      if (pkt.senderId != localPeerId) {
-        lastSeenPeerMs[pkt.senderId] = DateTime.now().millisecondsSinceEpoch;
-        if (peers.containsKey(pkt.senderId) &&
-            peerStates[pkt.senderId] !=
-                RTCIceConnectionState.RTCIceConnectionStateConnected) {
-          peerStates[pkt.senderId] =
-              RTCIceConnectionState.RTCIceConnectionStateConnected;
-          if (!disposed) {
-            onStatesChanged(Map<String, RTCIceConnectionState>.unmodifiable(peerStates));
-          }
-        }
-      }
-
-      if (pkt.type == MaglisPacketType.ping) {
-        final pongJson = jsonEncode({
-          't': 5,
-          'u': localPeerId,
-          'm': pkt.ts,
-        });
-        final targetDc = channels[pkt.senderId];
-        if (targetDc != null &&
-            targetDc.state == RTCDataChannelState.RTCDataChannelOpen) {
-          final buf = targetDc.bufferedAmount ?? 0;
-          if (buf <= maxDataChannelBufferedAmount) {
-            try {
-              targetDc.send(RTCDataChannelMessage(pongJson));
-            } catch (_) {}
-          }
-        } else {
-          dispatchReliable(pongJson, isVital: false);
-        }
-        onPacketReceived(pkt);
-        return;
-      }
-      if (pkt.type == MaglisPacketType.pong) {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final rtt = (now - pkt.ts).clamp(0, 10000);
-        peerLatency[pkt.senderId] = rtt;
-        onPacketReceived(pkt);
-        return;
-      }
-
-      final prev = lastSeq[pkt.senderId] ?? -1;
-      if ((pkt.type == MaglisPacketType.floorClaim ||
-              pkt.type == MaglisPacketType.snapshot) &&
-          (prev - pkt.seq) > 50000) {
-        lastSeq.remove(pkt.senderId);
-      }
-
-      final curPrev = lastSeq[pkt.senderId] ?? -1;
-      final lastS = lastSeenSurah[pkt.senderId] ?? -1;
-      final lastA = lastSeenAyah[pkt.senderId] ?? -1;
-      // Only bypass stale-seq filtering for strictly forward verse progression.
-      // Legitimate backward jumps (e.g. manual Surah picker) always carry a
-      // strictly higher pkt.seq > curPrev and pass the check below naturally.
-      final bool isForwardVerseChange =
-          pkt.type == MaglisPacketType.recitationUpdate &&
-          lastS > 0 &&
-          lastA > 0 &&
-          (pkt.surah > lastS || (pkt.surah == lastS && pkt.ayah > lastA)) &&
-          pkt.seq != curPrev;
-
-      if (pkt.type == MaglisPacketType.recitationUpdate &&
-          !isForwardVerseChange &&
-          pkt.seq <= curPrev &&
-          (curPrev - pkt.seq) < 50000) {
-        return;
-      }
-      if (pkt.seq > curPrev ||
-          pkt.type == MaglisPacketType.floorClaim ||
-          pkt.type == MaglisPacketType.snapshot) {
-        lastSeq[pkt.senderId] = pkt.seq;
-      }
-      lastSeenSurah[pkt.senderId] = pkt.surah;
-      lastSeenAyah[pkt.senderId] = pkt.ayah;
-
-      // 1-hop deduplicated mesh relay: ensures peers whose direct P2P link is still
-      // negotiating (or behind Symmetric NAT) still receive floor claims and highlights immediately.
-      _relayPacketToOtherPeers(pkt);
-
-      onPacketReceived(pkt);
-    } catch (_) {}
-  }
-
-  void dispatchReliable(String raw, {bool isVital = true}) {
-    final msg = RTCDataChannelMessage(raw);
-
-    for (final entry
-        in List<MapEntry<String, RTCDataChannel>>.from(channels.entries)) {
-      final dc = entry.value;
-      if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-        final buf = dc.bufferedAmount ?? 0;
-        if (buf <= maxDataChannelBufferedAmount) {
-          try {
-            dc.send(msg);
-          } catch (_) {}
-        } else if (isVital) {
-          _queuePeerVitalPacket(entry.key, raw);
-        }
-      } else if (isVital) {
-        _queuePeerVitalPacket(entry.key, raw);
-      }
+    final sender = pkt.senderId;
+    if (sender.isEmpty ||
+        sender == localPeerId ||
+        departedPeers.contains(sender)) {
+      return;
     }
-  }
-
-  void _queuePeerVitalPacket(String peerId, String raw) {
-    final list = _peerVitalQueues.putIfAbsent(peerId, () => <String>[]);
-    if (!list.contains(raw)) {
-      list.add(raw);
-      if (list.length > 30) {
-        list.removeAt(0);
-      }
+    if (pkt.type == MaglisPacketType.leave) {
+      departedPeers.add(sender);
+      peerStates.remove(sender);
+      onPeerClosed(sender, explicitLeave: true);
+      unawaited(cleanupPeer(sender));
+      return;
     }
-  }
 
-  void dispatchReliableBinary(Uint8List bytes, {String? vitalFallbackJson}) {
-    final msg = RTCDataChannelMessage.fromBinary(bytes);
+    lastSeenPeerMs[sender] = DateTime.now().millisecondsSinceEpoch;
+    if (peers.containsKey(sender) &&
+        peerStates[sender] !=
+            RTCIceConnectionState.RTCIceConnectionStateConnected) {
+      peerStates[sender] = RTCIceConnectionState.RTCIceConnectionStateConnected;
+      if (!disposed) onStatesChanged(Map.unmodifiable(peerStates));
+    }
 
-    for (final entry
-        in List<MapEntry<String, RTCDataChannel>>.from(channels.entries)) {
-      final dc = entry.value;
-      if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-        final buf = dc.bufferedAmount ?? 0;
-        if (buf <= maxDataChannelBufferedAmount) {
-          try {
-            dc.send(msg);
-          } catch (_) {}
-        } else {
-          peersNeedingCatchup.add(entry.key);
-          if (vitalFallbackJson != null) {
-            _queuePeerVitalPacket(entry.key, vitalFallbackJson);
-          }
+    switch (pkt.type) {
+      case MaglisPacketType.ping:
+        _sendTo(
+          sender,
+          MaglisPacket(
+            type: MaglisPacketType.pong,
+            senderId: localPeerId,
+            ts: pkt.ts,
+          ).pack(),
+        );
+        final now = pkt.peers.toSet();
+        final lost = _links[sender]?.difference(now) ?? const <String>{};
+        _links[sender] = now;
+        // They just lost a direct link we now relay for: fill the gap.
+        if (lost.any((id) => !departedPeers.contains(id))) {
+          _sendSnapshot(sender);
         }
-      } else if (vitalFallbackJson != null) {
-        _queuePeerVitalPacket(entry.key, vitalFallbackJson);
-      }
+        onPeerListDiscovered([
+          for (final id in pkt.peers)
+            if (!departedPeers.contains(id)) id,
+        ]);
+      case MaglisPacketType.pong:
+        peerLatency[sender] =
+            (lastSeenPeerMs[sender]! - pkt.ts).clamp(0, 10000);
+      case MaglisPacketType.recitationUpdate:
+        // The same update can arrive directly and through a relay.
+        if (pkt.seq <= (lastSeq[sender] ?? -1)) return;
+        lastSeq[sender] = pkt.seq;
+        _relayPacketToOtherPeers(pkt);
+      case MaglisPacketType.snapshot:
+        if (pkt.seq > (lastSeq[sender] ?? -1)) lastSeq[sender] = pkt.seq;
+      default:
+        _relayPacketToOtherPeers(pkt);
     }
-  }
-
-  void dispatchRaw(String raw, {bool? isVital}) {
-    dispatchReliable(raw, isVital: isVital ?? true);
+    onPacketReceived(pkt);
   }
 
   Future<void> handleOffer(
@@ -1316,13 +1167,10 @@ class MaglisPeerSession {
 
   void sendPacket(MaglisPacket packet) {
     if (disposed) return;
-    final bytes = packet.packBinary();
-    final bool isVitalFloorEvent = packet.type == MaglisPacketType.floorClaim ||
-        packet.type == MaglisPacketType.floorRelease;
-    dispatchReliableBinary(
-      bytes,
-      vitalFallbackJson: isVitalFloorEvent ? packet.pack() : null,
-    );
+    final bytes = packet.pack();
+    for (final peerId in channels.keys.toList()) {
+      _sendTo(peerId, bytes, vital: _isFloorEvent(packet));
+    }
   }
 
   Future<void> setMicMuted(bool muted) async {
@@ -1427,10 +1275,7 @@ class MaglisPeerSession {
     answerInFlight.remove(peerId);
     negotiatingPeers.remove(peerId);
     lastSeq.remove(peerId);
-    lastSeenSurah.remove(peerId);
-    lastSeenAyah.remove(peerId);
-    _lastRelayedSeq.remove(peerId);
-    _lastRelayedClaimTs.remove(peerId);
+    _links.remove(peerId);
 
     if (!isReconnecting) {
       peerStates.remove(peerId);
@@ -1550,8 +1395,8 @@ class MaglisPeerSession {
     _peerVitalQueues.clear();
     renegotiatePending.clear();
     departedPeers.clear();
-    _lastRelayedSeq.clear();
-    _lastRelayedClaimTs.clear();
+    _lastRelayedFloorTs.clear();
+    _links.clear();
     _taskQueue.clear();
 
     // 1. Immediately stop hardware mic track to terminate native audio recording and buffer

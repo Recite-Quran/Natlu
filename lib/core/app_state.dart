@@ -533,7 +533,7 @@ class AppState extends ChangeNotifier {
   }
 
   // ── Primary Engine Tracker Configuration ───────────────────────────────────
-  // Primary (`quran_tarteel`) uses `strict` matching; local lookback targets
+  // Primary (`quran_tarteel`) uses `general` matching; local lookback targets
   // skipped & tajweed warnings only (default), and global auto-reanchor stays
   // forward-only so green words are never rewound. The offline fallback engine
   // (`LegacyRecitationEngine`) owns its own isolated `recite_quran` config.
@@ -541,7 +541,7 @@ class AppState extends ChangeNotifier {
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
-    matchingStrictness: MatchingStrictness.strict,
+    matchingStrictness: MatchingStrictness.general,
     enableAutoReanchor: true,
     reanchor: const ReanchorPolicy(allowBackward: false),
     tajweed: _tajweedConfig,
@@ -1599,7 +1599,7 @@ abstract final class QuranTypography {
 
 /// Compact 32-bit integer packing for Quran word and ayah coordinates.
 ///
-/// Matches the wire key layout used by `Maglis` packets and `HighlightingController`.
+/// Key layout used by `HighlightingController`.
 abstract final class QuranCoordinate {
   static int packWordKey(int surah, int ayah, int word0) =>
       ((surah & 0xFF) << 20) | ((ayah & 0xFFF) << 8) | (word0 & 0xFF);

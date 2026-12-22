@@ -7,48 +7,6 @@ import 'app_state.dart' show QuranCoordinate;
 /// Producer driving active highlighting and cursor progress.
 enum HighlightSource { none, asr, audio, maglis }
 
-/// Word-level highlight verdict used by packet-based producers (Audio & Maglis).
-enum HighlightVerdict {
-  none(0),
-  green(1),
-  yellow(2),
-  red(3);
-
-  final int code;
-  const HighlightVerdict(this.code);
-
-  static HighlightVerdict fromCode(int code) {
-    return switch (code) {
-      1 => HighlightVerdict.green,
-      2 => HighlightVerdict.yellow,
-      3 => HighlightVerdict.red,
-      _ => HighlightVerdict.none,
-    };
-  }
-
-  WordEvaluationVerdict? toEvaluationVerdict() {
-    return switch (this) {
-      HighlightVerdict.green => WordEvaluationVerdict.correct,
-      HighlightVerdict.yellow => WordEvaluationVerdict.tajweedWarning,
-      HighlightVerdict.red => WordEvaluationVerdict.skipped,
-      HighlightVerdict.none => null,
-    };
-  }
-}
-
-/// Single word verdict update inside a [HighlightPacket].
-class HighlightWordUpdate {
-  final int wordIndex;
-  final HighlightVerdict verdict;
-  final List<ReciterError>? errors;
-
-  const HighlightWordUpdate({
-    required this.wordIndex,
-    required this.verdict,
-    this.errors,
-  });
-}
-
 /// Unified highlight packet ingested from Audio Playback and Maglis.
 class HighlightPacket {
   final HighlightSource source;
@@ -58,8 +16,13 @@ class HighlightPacket {
   final int? cursorAyah;
   final int? leadWord;
   final bool clearLeadWord;
-  final List<HighlightWordUpdate> words;
-  final Map<String, int>? cumulative;
+  final List<WordJudged> words;
+
+  /// Fill unmarked words only, never repaint one that already has a verdict.
+  final bool keepExisting;
+
+  /// Clears every highlight from this ayah forward before applying [words].
+  final (int surah, int ayah)? clearFrom;
   final bool markAyahCompleted;
   final bool? isActive;
   final bool? isAudioPlaying;
@@ -76,7 +39,8 @@ class HighlightPacket {
     this.leadWord,
     this.clearLeadWord = false,
     this.words = const [],
-    this.cumulative,
+    this.keepExisting = false,
+    this.clearFrom,
     this.markAyahCompleted = false,
     this.isActive,
     this.isAudioPlaying,
@@ -95,15 +59,6 @@ class HighlightStore {
   final Map<int, List<ReciterError>> _errors = {};
   final Map<int, Set<int>> _completedAyahs = {};
   final Map<int, int> _ayahHighlightCounts = {};
-
-  static int _codeOfVerdict(WordEvaluationVerdict? verdict) {
-    return switch (verdict) {
-      WordEvaluationVerdict.correct => 1,
-      WordEvaluationVerdict.tajweedWarning => 2,
-      WordEvaluationVerdict.skipped => 3,
-      null => 0,
-    };
-  }
 
   // ── Direct WordEvaluationVerdict Writes ──
 
@@ -146,28 +101,12 @@ class HighlightStore {
         changed = true;
       }
       // Keep previously stored Tajweed error details when verdict remains
-      // tajweedWarning and errors is null/empty (e.g. Maglis re-broadcasts
-      // and cumulative snapshots where error details are transmitted once).
+      // tajweedWarning and errors is null/empty.
     } else if (_errors.remove(key) != null) {
       changed = true;
     }
     return changed;
   }
-
-  bool applyVerdict(
-    int surah,
-    int ayah,
-    int wordIndex,
-    HighlightVerdict verdict, [
-    List<ReciterError>? errors,
-  ]) =>
-      setWordVerdict(
-        surah,
-        ayah,
-        wordIndex,
-        verdict.toEvaluationVerdict(),
-        errors,
-      );
 
   bool markAyahCompleted(int surah, int ayah) =>
       (_completedAyahs[surah] ??= {}).add(ayah);
@@ -197,76 +136,26 @@ class HighlightStore {
   bool hasAyahHighlights(int surah, int ayah) =>
       (_ayahHighlightCounts[QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) > 0;
 
-  /// Builds radix-16 snapshot map for network synchronization.
-  /// Bounded to [maxEntries] (~5 KB JSON / ~3.5 KB binary) so long multi-Juz
-  /// sessions never exceed WebRTC SCTP message limits (16-64 KiB).
-  Map<String, int> buildSnapshotMap({
-    int? focusSurah,
-    int? focusAyah,
-    int maxEntries = 400,
-  }) {
-    if (maxEntries <= 0 || _verdicts.isEmpty) return {};
-
-    // Fast path: most sessions stay under 400 words (~3 Mushaf pages).
-    if (_verdicts.length <= maxEntries) {
-      final map = <String, int>{};
-      for (final e in _verdicts.entries) {
-        map[e.key.toRadixString(16)] = _codeOfVerdict(e.value);
-      }
-      return map;
-    }
-
-    final selected = <MapEntry<int, WordEvaluationVerdict>>[];
-    final otherEntries = <MapEntry<int, WordEvaluationVerdict>>[];
-
-    if (focusSurah != null && focusSurah > 0) {
-      final focusEntries = <MapEntry<int, WordEvaluationVerdict>>[];
-      for (final e in _verdicts.entries) {
-        final (s, _, _) = QuranCoordinate.unpackWordKey(e.key);
-        if (s == focusSurah) {
-          focusEntries.add(e);
-        } else {
-          otherEntries.add(e);
-        }
-      }
-
-      if (focusEntries.length <= maxEntries) {
-        selected.addAll(focusEntries);
-      } else {
-        final int anchorAyah = (focusAyah != null && focusAyah > 0)
-            ? focusAyah
-            : QuranCoordinate.unpackWordKey(focusEntries.last.key).$2;
-        focusEntries.sort((a, b) {
-          final (_, aAyah, aWord) = QuranCoordinate.unpackWordKey(a.key);
-          final (_, bAyah, bWord) = QuranCoordinate.unpackWordKey(b.key);
-          final distA = (aAyah - anchorAyah).abs();
-          final distB = (bAyah - anchorAyah).abs();
-          if (distA != distB) return distA.compareTo(distB);
-          if (aAyah != bAyah) return aAyah.compareTo(bAyah);
-          return aWord.compareTo(bWord);
-        });
-        selected.addAll(focusEntries.take(maxEntries));
-      }
-    } else {
-      otherEntries.addAll(_verdicts.entries);
-    }
-
-    // Fill remaining budget (e.g. multi-surah Juz Amma pages) with the most
-    // recently evaluated words from other surahs.
-    final remaining = maxEntries - selected.length;
-    if (remaining > 0 && otherEntries.isNotEmpty) {
-      final start = otherEntries.length > remaining
-          ? otherEntries.length - remaining
-          : 0;
-      selected.addAll(otherEntries.sublist(start));
-    }
-
-    final map = <String, int>{};
-    for (final e in selected) {
-      map[e.key.toRadixString(16)] = _codeOfVerdict(e.value);
-    }
-    return map;
+  WordJudged? judgedWord(int key) {
+    final verdict = _verdicts[key];
+    if (verdict == null) return null;
+    final (surah, ayah, word) = QuranCoordinate.unpackWordKey(key);
+    return WordJudged(
+      surah: surah,
+      ayah: ayah,
+      wordInAyah: word,
+      verdict: verdict,
+      tajweedErrors: _errors[key],
+    );
   }
+
+  /// The most recently judged words, bounded so a snapshot always fits one
+  /// WebRTC message.
+  List<WordJudged> judgedWords({int max = 4000}) => [
+        for (final key in _verdicts.keys
+            .skip(_verdicts.length > max ? _verdicts.length - max : 0))
+          judgedWord(key)!,
+      ];
 
   // ── Clearing ──
 
@@ -610,16 +499,20 @@ class HighlightingController extends ChangeNotifier {
       }
     }
 
-    bool verdictsChanged = false;
-    if (_mergeVerdicts(
-      surah: packet.surah ?? _targetSurah,
-      ayah: packet.ayah ?? (activeAyah.value ?? 0),
-      words: packet.words,
-      cumulative: packet.cumulative,
-    )) {
-      verdictsChanged = true;
-      changed = true;
+    final clearFrom = packet.clearFrom;
+    bool verdictsChanged = clearFrom != null &&
+        _store.clearSurahFromAyah(clearFrom.$1, clearFrom.$2);
+    for (final w in packet.words) {
+      if (packet.keepExisting &&
+          _store.isRead(w.surah, w.ayah, w.wordInAyah)) {
+        continue;
+      }
+      if (_store.setWordVerdict(
+          w.surah, w.ayah, w.wordInAyah, w.verdict, w.tajweedErrors)) {
+        verdictsChanged = true;
+      }
     }
+    changed = changed || verdictsChanged;
 
     if (packet.markAyahCompleted &&
         packet.surah != null &&
@@ -652,47 +545,6 @@ class HighlightingController extends ChangeNotifier {
     }
 
     if (changed) _commit(verdictsChanged: verdictsChanged);
-  }
-
-  bool _mergeVerdicts({
-    required int surah,
-    required int ayah,
-    required List<HighlightWordUpdate> words,
-    Map<String, int>? cumulative,
-  }) {
-    bool changed = false;
-
-    if (cumulative != null && cumulative.isNotEmpty) {
-      cumulative.forEach((k, v) {
-        if (v < 1 || v > 3) return;
-        final verdict = HighlightVerdict.fromCode(v);
-        final parsed = int.tryParse(k, radix: 16);
-        if (parsed != null) {
-          final (s, a, w) = QuranCoordinate.unpackWordKey(parsed);
-          if (_store.applyVerdict(s, a, w, verdict)) changed = true;
-        } else if (k.contains('_')) {
-          final parts = k.split('_');
-          if (parts.length == 3) {
-            final s = int.tryParse(parts[0]);
-            final a = int.tryParse(parts[1]);
-            final w = int.tryParse(parts[2]);
-            if (s != null && a != null && w != null) {
-              if (_store.applyVerdict(s, a, w, verdict)) changed = true;
-            }
-          }
-        }
-      });
-    }
-
-    if (surah > 0 && ayah > 0) {
-      for (final u in words) {
-        if (_store.applyVerdict(surah, ayah, u.wordIndex, u.verdict, u.errors)) {
-          changed = true;
-        }
-      }
-    }
-
-    return changed;
   }
 
   bool _applyCoordinate({
@@ -853,12 +705,8 @@ class HighlightingController extends ChangeNotifier {
 
   // ── Queries ──
 
-  Map<String, int> buildSnapshotMap({int maxEntries = 400}) =>
-      _store.buildSnapshotMap(
-        focusSurah: _targetSurah != 0 ? _targetSurah : null,
-        focusAyah: activeAyah.value,
-        maxEntries: maxEntries,
-      );
+  WordJudged? judgedWord(int wordKey) => _store.judgedWord(wordKey);
+  List<WordJudged> judgedWords() => _store.judgedWords();
   int get targetSurah => _targetSurah != 0 ? _targetSurah : 1;
   int? get leadWord => _leadWordIndex;
 
@@ -925,39 +773,5 @@ class HighlightingController extends ChangeNotifier {
       }
     }
     return null;
-  }
-
-  /// Extracts word classification lists (green, yellow, red, wordErrors) for an ayah.
-  ({
-    List<int> greenWords,
-    List<int> yellowWords,
-    List<int> redWords,
-    Map<int, List<ReciterError>>? wordErrors,
-  }) extractAyahWordClassification(int surah, int ayah, int wordCount) {
-    final greenWords = <int>[];
-    final yellowWords = <int>[];
-    final redWords = <int>[];
-    Map<int, List<ReciterError>>? wordErrors;
-    for (int w0 = 0; w0 < wordCount; w0++) {
-      final verdict = _store.wordVerdict(surah, ayah, w0);
-      if (verdict == WordEvaluationVerdict.correct) {
-        greenWords.add(w0);
-      } else if (verdict == WordEvaluationVerdict.tajweedWarning) {
-        yellowWords.add(w0);
-        final errs = _store.errorsFor(surah, ayah, w0);
-        if (errs != null && errs.isNotEmpty) {
-          (wordErrors ??= {})[w0] = errs;
-        }
-      } else if (verdict == WordEvaluationVerdict.skipped) {
-        redWords.add(w0);
-      }
-    }
-
-    return (
-      greenWords: greenWords,
-      yellowWords: yellowWords,
-      redWords: redWords,
-      wordErrors: wordErrors,
-    );
   }
 }

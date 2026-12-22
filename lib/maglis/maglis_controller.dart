@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import 'package:quran_tarteel/quran_tarteel.dart' show ReciterError;
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../engine/recitation_engine.dart' show WordJudged;
+import '../mushaf/mushaf_provider.dart';
 import 'maglis_core.dart';
 import 'maglis_network.dart';
 
@@ -14,52 +15,24 @@ class MaglisController extends ChangeNotifier {
   }
   static final MaglisController instance = MaglisController._();
 
+  @visibleForTesting
+  MaglisController.forTesting(MaglisActiveSession session)
+      : _session = session {
+    session.pktSub = session.net.onPacket.listen(_handleIncomingPacket);
+  }
+
+  @visibleForTesting
+  MaglisPacket buildSnapshotForTesting() => _buildSnapshot();
+
   void Function(int page, int surah, int ayah)? onSyncMushafUI;
   void Function(int surah, int ayah)? onRemoteFloorClaimed;
   Future<void> Function()? onBeforeSessionDisposed;
   VoidCallback? onSessionEnded;
-  Map<String, int> Function()? onGetSnapshotCumulativeMap;
-  void Function(HighlightPacket packet)? onRemoteRecitationProgress;
+  List<WordJudged> Function()? onGetJudgedWords;
 
-  void _emitHighlightPacket({
-    required int surah,
-    required int ayah,
-    int? activeWord,
-    List<int> greenWords = const [],
-    List<int> yellowWords = const [],
-    List<int> redWords = const [],
-    Map<int, List<ReciterError>>? errors,
-    Map<String, int>? cumulative,
-    bool? isReciting = true,
-    bool updateCoordinate = true,
-  }) {
-    final cb = onRemoteRecitationProgress;
-    if (cb == null) return;
-    cb(
-      HighlightPacket(
-        source: HighlightSource.maglis,
-        surah: surah,
-        ayah: ayah,
-        leadWord: activeWord,
-        clearLeadWord: activeWord == null,
-        words: [
-          for (final w in greenWords)
-            HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.green),
-          for (final w in redWords)
-            HighlightWordUpdate(wordIndex: w, verdict: HighlightVerdict.red),
-          for (final w in yellowWords)
-            HighlightWordUpdate(
-              wordIndex: w,
-              verdict: HighlightVerdict.yellow,
-              errors: errors?[w],
-            ),
-        ],
-        cumulative: cumulative,
-        isActive: isReciting,
-        updateCoordinate: updateCoordinate,
-      ),
-    );
-  }
+  /// Loads the Quran word numbering that packets are written in.
+  Future<void> Function()? onPrepareSession;
+  void Function(HighlightPacket packet)? onRemoteRecitationProgress;
 
   MaglisActiveSession? _session;
   MaglisActiveSession? _pendingSession;
@@ -78,22 +51,6 @@ class MaglisController extends ChangeNotifier {
     _sessionNotifier.notifyListeners();
   }
 
-  // Compact 32-bit integer key: delegated to canonical QuranCoordinate
-  static int wordKey(int surah, int ayah, int word0) =>
-      QuranCoordinate.packWordKey(surah, ayah, word0);
-
-  /// Clears broadcast dedup state when floor ownership resets.
-  void resetBroadcastCursor({bool notify = true}) {
-    final s = _session;
-    if (s == null) return;
-    s.lastBroadcastPage = null;
-    s.lastBroadcastSurah = null;
-    s.lastBroadcastAyah = null;
-    s.lastBroadcastWord = null;
-    s.sentErrorWordKeys.clear();
-    if (notify) notifyListeners();
-  }
-
   void _onPeerJoined(String peerId) {
     AppState.instance.showMaglisPeerJoinedBanner();
     _notifySessionChanged();
@@ -102,17 +59,11 @@ class MaglisController extends ChangeNotifier {
   void _onPeerLeft(String peerId) {
     final s = _session;
     if (s == null) return;
-    bool reciterLeft = false;
-    if (s.activeReciterId == peerId) {
-      s.activeReciterId = null;
-      s.remoteWord = null;
-      s.net.updateActiveFloor(null);
-      reciterLeft = true;
-    }
     AppState.instance.showMaglisPeerLeftBanner();
-    _notifySessionChanged();
-    if (reciterLeft) {
-      notifyListeners();
+    if (s.activeReciterId == peerId) {
+      _clearRemoteFloor(s);
+    } else {
+      _notifySessionChanged();
     }
   }
 
@@ -145,10 +96,8 @@ class MaglisController extends ChangeNotifier {
     await _session?.net.retryConnections();
   }
 
-  int get remotePage => _session?.remotePage ?? 1;
-  int get remoteSurah => _session?.remoteSurah ?? 1;
-  int get remoteAyah => _session?.remoteAyah ?? 1;
-  int? get remoteWord => _session?.remoteWord;
+  int get remoteSurah => _session?.cursor.surah ?? 1;
+  int get remoteAyah => _session?.cursor.ayah ?? 1;
   Map<String, RTCIceConnectionState> get peers =>
       _session != null ? Map.unmodifiable(_session!.peers) : const {};
 
@@ -193,6 +142,7 @@ class MaglisController extends ChangeNotifier {
         restoreMode: false,
         cancelPending: false,
       );
+      await onPrepareSession?.call();
       if (_startCancelled) return false;
 
       final sessionPeerId = MaglisCrypto.randomHex32().substring(0, 10);
@@ -215,9 +165,8 @@ class MaglisController extends ChangeNotifier {
         localPeerId: sessionPeerId,
         isHost: isHost,
         net: net,
-        remotePage: page,
-        remoteSurah: surah,
-        remoteAyah: ayah,
+        page: page,
+        cursor: (surah: surah, ayah: ayah, word: null),
       );
       pendingSession = session;
       _pendingSession = session;
@@ -288,411 +237,272 @@ class MaglisController extends ChangeNotifier {
     }
   }
 
+  static int _idOf(WordJudged w) =>
+      QuranWordId.of(w.surah, w.ayah, w.wordInAyah);
+
   MaglisPacket _buildSnapshot() {
     final s = _session ?? _pendingSession;
     return MaglisPacket(
       type: MaglisPacketType.snapshot,
-      seq: s != null ? ++s.seq : 1,
+      seq: s?.seq ?? 0,
       senderId: s?.localPeerId ?? localPeerId,
-      page: s?.remotePage ?? 1,
-      surah: s?.remoteSurah ?? 1,
-      ayah: s?.remoteAyah ?? 1,
-      activeWord: s?.remoteWord,
-      greenWords: s?.remoteGreenWords ?? const [],
-      yellowWords: s?.remoteYellowWords ?? const [],
-      redWords: s?.remoteRedWords ?? const [],
+      cursor: s?.activeReciterId != null ? s!.cursor : null,
+      words: [
+        for (final w in onGetJudgedWords?.call() ?? const <WordJudged>[])
+          if (s == null || !s.ownWords.contains(_idOf(w))) w,
+      ],
       activeReciterId: s?.activeReciterId,
-      cumulative: onGetSnapshotCumulativeMap?.call(),
-      errors: null,
-      ts: DateTime.now().millisecondsSinceEpoch,
+      clears: s?.clears ?? const {},
     );
   }
 
   void _handleIncomingPacket(MaglisPacket pkt) {
     final s = _session;
-    if (s == null) return;
-
-    if (pkt.type == MaglisPacketType.ping ||
-        pkt.type == MaglisPacketType.pong) {
-      return;
-    }
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    // 1. Preemption & Local-Reciter Shield:
-    // Evaluate BEFORE merging words/errors so stale in-flight packets from a
-    // preempted reciter (or a passive listener's DataChannel snapshot) never
-    // overwrite the new reciter's cleared highlights or kill their active recording.
-    if (s.isLocalReciting && pkt.type != MaglisPacketType.floorClaim) {
-      // Background connection snapshots must NEVER preempt the local reciter.
-      if (pkt.type == MaglisPacketType.snapshot) {
-        if (pkt.cumulative != null && pkt.cumulative!.isNotEmpty) {
-          final currentKeyPrefix =
-              QuranCoordinate.packWordKey(s.remoteSurah, s.remoteAyah, 0);
-          final priorOnly = <String, int>{};
-          pkt.cumulative!.forEach((k, v) {
-            final parsed = int.tryParse(k, radix: 16);
-            if (parsed != null && parsed < currentKeyPrefix) {
-              priorOnly[k] = v;
-            }
-          });
-          if (priorOnly.isNotEmpty) {
-            _emitHighlightPacket(
-              surah: s.remoteSurah,
-              ayah: s.remoteAyah,
-              cumulative: priorOnly,
-              isReciting: null,
-              updateCoordinate: false,
-            );
-          }
-        }
-        return;
-      }
-
-      if (pkt.activeReciterId != null && pkt.activeReciterId != s.localPeerId) {
-        final localClaimAge = now - s.localFloorClaimTs;
-        if (localClaimAge >= 0 && localClaimAge < 1500) {
-          // Stale in-flight packet from the previous reciter sent before our
-          // floorClaim reached them. Re-assert our floorClaim (rate-limited to
-          // once per 300ms) so their device is forced to stop immediately!
-          if ((now - s.lastPreemptionRemindTs) >= 300) {
-            s.lastPreemptionRemindTs = now;
-            final remindTs = s.localFloorClaimOriginTs > 0
-                ? s.localFloorClaimOriginTs
-                : now;
-            s.net.sendPacket(
-              MaglisPacket(
-                type: MaglisPacketType.floorClaim,
-                seq: ++s.seq,
-                senderId: s.localPeerId,
-                page: s.remotePage,
-                surah: s.remoteSurah,
-                ayah: s.remoteAyah,
-                activeReciterId: s.localPeerId,
-                ts: remindTs,
-              ),
-            );
-            s.net.sendSignalFast('floor_claim', data: {
-              'page': s.remotePage,
-              'surah': s.remoteSurah,
-              'ayah': s.remoteAyah,
-              'seq': s.seq,
-              'ts': remindTs,
-            });
-          }
-          return;
-        }
-        // Fail-safe: Another peer is genuinely reciting after the grace window
-        // (e.g., their floorClaim packet was dropped on a lossy link). Yield floor!
-        s.recitationSyncTimer?.cancel();
-        s.recitationSyncTimer = null;
-        s.floorClaimHedgeTimer1?.cancel();
-        s.floorClaimHedgeTimer1 = null;
-        s.floorClaimHedgeTimer2?.cancel();
-        s.floorClaimHedgeTimer2 = null;
-        s.activeReciterId = pkt.activeReciterId;
-        s.lastFloorClaimTs = now;
-        s.net.updateActiveFloor(pkt.activeReciterId);
-        onRemoteFloorClaimed?.call(pkt.surah, pkt.ayah);
-      } else {
-        return;
-      }
-    }
-
-    // 2. Listener Preemption Fence:
-    // If Peer B just claimed the floor, drop any late in-flight recitationUpdate
-    // packets arriving from Peer A within the 1500ms transition window.
-    if (pkt.type == MaglisPacketType.recitationUpdate &&
-        s.activeReciterId != null &&
-        pkt.senderId != s.activeReciterId &&
-        (now - s.lastFloorClaimTs) >= 0 &&
-        (now - s.lastFloorClaimTs) < 1500) {
-      return;
-    }
-
-    // 3. Deduplicate dual-path (DataChannel + Nostr + hedged re-transmits + mesh relay) arrival for floorClaim
-    // BEFORE merging words or clearing highlights so a late copy never rolls back the verse position,
-    // wipes highlights after the reciter already advanced, or re-locks a floor that was already released.
-    if (pkt.type == MaglisPacketType.floorClaim) {
-      final bool isSameClaimByTimestamp =
-          pkt.ts > 0 && pkt.ts == s.lastFloorClaimRemoteOriginTs;
-      final lastReleaseTs = s.lastFloorReleaseOriginTsByPeer[pkt.senderId] ?? 0;
-      final bool isAlreadyReleasedClaim =
-          pkt.ts > 0 && lastReleaseTs > 0 && pkt.ts <= lastReleaseTs;
-      final bool isRecentDuplicateFromActiveReciter =
-          s.activeReciterId == pkt.senderId &&
-              s.remoteSurah == pkt.surah &&
-              s.remoteAyah == pkt.ayah &&
-              (now - s.lastFloorClaimTs).abs() < 2000;
-      if (isSameClaimByTimestamp ||
-          isAlreadyReleasedClaim ||
-          isRecentDuplicateFromActiveReciter) {
-        return;
-      }
-    }
-
-    // 4. Protect active recitation cursor from third-party background connection snapshots:
-    // If we are already tracking an active reciter, a snapshot from a different peer
-    // (e.g. a 3rd or 4th peer whose DataChannel just opened) must only merge cumulative history,
-    // never overwrite the live reciter's ID or verse cursor.
-    if (pkt.type == MaglisPacketType.snapshot &&
-        s.activeReciterId != null &&
-        pkt.senderId != s.activeReciterId &&
-        pkt.activeReciterId != s.activeReciterId) {
-      if (pkt.cumulative != null && pkt.cumulative!.isNotEmpty) {
-        _emitHighlightPacket(
-          surah: s.remoteSurah,
-          ayah: s.remoteAyah,
-          cumulative: pkt.cumulative,
-          isReciting: null,
-          updateCoordinate: false,
-        );
-      }
-      return;
-    }
-
-    final bool cumulativeChanged =
-        (pkt.cumulative != null && pkt.cumulative!.isNotEmpty);
-
-    Map<int, List<ReciterError>>? parsedWordErrors;
-    if (pkt.errors != null && pkt.errors!.isNotEmpty) {
-      parsedWordErrors = <int, List<ReciterError>>{};
-      pkt.errors!.forEach((k, list) {
-        int? w0;
-        final key = int.tryParse(k, radix: 16);
-        if (key != null) {
-          final (sNum, aNum, word0) = QuranCoordinate.unpackWordKey(key);
-          if (sNum == pkt.surah && aNum == pkt.ayah) {
-            w0 = word0;
-          }
-        } else {
-          w0 = int.tryParse(k);
-        }
-        if (w0 != null) {
-          final speed = AppState.instance.trackerConfig.recitationSpeed;
-          parsedWordErrors![w0] = list
-              .map((m) => MaglisPacket.decodeError(m as Map, speed: speed))
-              .toList();
-        }
-      });
-    }
-
+    if (s == null || pkt.senderId == s.localPeerId) return;
     switch (pkt.type) {
       case MaglisPacketType.floorClaim:
-        if (pkt.senderId != s.localPeerId) {
-          if (s.isLocalReciting) {
-            // TRUE GLARE DETECTION (Clock-Skew Immune):
-            // Measure how long the LOCAL user has been reciting using strictly local time.
-            // Only apply deterministic tiebreak if the local user ALSO pressed Record
-            // within the last 500ms (true simultaneous button press).
-            // For deliberate takeovers (local user has been recording >= 500ms),
-            // the new remote claim ALWAYS wins regardless of peer ID ordering.
-            final localRecitingAge = now - s.localFloorClaimTs;
-            final isSimultaneousGlare =
-                localRecitingAge >= 0 && localRecitingAge < 500;
-
-            if (isSimultaneousGlare) {
-              final localWins = s.localPeerId.compareTo(pkt.senderId) < 0;
-              if (localWins) {
-                final winTs = s.localFloorClaimOriginTs > 0
-                    ? s.localFloorClaimOriginTs
-                    : now;
-                s.net.sendPacket(
-                  MaglisPacket(
-                    type: MaglisPacketType.floorClaim,
-                    seq: ++s.seq,
-                    senderId: s.localPeerId,
-                    page: s.remotePage,
-                    surah: s.remoteSurah,
-                    ayah: s.remoteAyah,
-                    activeReciterId: s.localPeerId,
-                    ts: winTs,
-                  ),
-                );
-                unawaited(s.net.sendSignalFast('floor_claim', data: {
-                  'page': s.remotePage,
-                  'surah': s.remoteSurah,
-                  'ayah': s.remoteAyah,
-                  'seq': s.seq,
-                  'ts': winTs,
-                }));
-                return;
-              }
-            }
-            // DELIBERATE TAKEOVER or lost glare: yield floor to the remote peer
-            s.recitationSyncTimer?.cancel();
-            s.recitationSyncTimer = null;
-            s.floorClaimHedgeTimer1?.cancel();
-            s.floorClaimHedgeTimer1 = null;
-            s.floorClaimHedgeTimer2?.cancel();
-            s.floorClaimHedgeTimer2 = null;
-          }
-        }
-        s.activeReciterId = pkt.senderId;
-        s.lastFloorClaimTs = now;
-        s.lastFloorClaimRemoteOriginTs = pkt.ts;
-        s.net.updateActiveFloor(pkt.senderId);
-        s.remotePage = pkt.page;
-        s.remoteSurah = pkt.surah;
-        s.remoteAyah = pkt.ayah;
-        final int remoteWord = pkt.activeWord ?? 0;
-        s.remoteWord = remoteWord;
-        s.remoteGreenWords = List<int>.from(pkt.greenWords)..sort();
-        s.remoteYellowWords = List<int>.from(pkt.yellowWords)..sort();
-        s.remoteRedWords = List<int>.from(pkt.redWords)..sort();
-
-        if (pkt.senderId != s.localPeerId) {
-          onRemoteFloorClaimed?.call(pkt.surah, pkt.ayah);
-        }
-        resetBroadcastCursor(notify: false);
-
-        _notifySessionChanged();
-        notifyListeners();
-        onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
-        if (pkt.senderId != s.localPeerId) {
-          _emitHighlightPacket(
-            surah: pkt.surah,
-            ayah: pkt.ayah,
-            activeWord: remoteWord,
-            greenWords: pkt.greenWords,
-            yellowWords: pkt.yellowWords,
-            redWords: pkt.redWords,
-            errors: parsedWordErrors,
-            cumulative: pkt.cumulative,
-            isReciting: true,
-          );
-        }
-        break;
-
+        _onFloorClaim(s, pkt);
       case MaglisPacketType.floorRelease:
-        if (pkt.ts > 0) {
-          s.lastFloorReleaseOriginTsByPeer[pkt.senderId] = pkt.ts;
-        }
-        if (s.activeReciterId == pkt.senderId) {
-          s.activeReciterId = null;
-          s.remoteWord = null;
-          s.net.updateActiveFloor(null);
-          _notifySessionChanged();
-          notifyListeners();
-          _emitHighlightPacket(
-            surah: s.remoteSurah,
-            ayah: s.remoteAyah,
-            activeWord: null,
-            isReciting: false,
-          );
-        }
-        break;
-
+        _onFloorRelease(s, pkt);
       case MaglisPacketType.recitationUpdate:
-        final bool pageChanged = s.remotePage != pkt.page;
-        final bool ayahChanged =
-            pkt.surah != s.remoteSurah || pkt.ayah != s.remoteAyah;
-
-        final newGreenList = List<int>.from(pkt.greenWords)..sort();
-        final newYellowList = List<int>.from(pkt.yellowWords)..sort();
-        final newRedList = List<int>.from(pkt.redWords)..sort();
-
-        final bool wordsChanged =
-            !listEquals(s.remoteGreenWords, newGreenList) ||
-                !listEquals(s.remoteYellowWords, newYellowList) ||
-                !listEquals(s.remoteRedWords, newRedList);
-
-        final bool posChanged = pageChanged ||
-            ayahChanged ||
-            s.remoteWord != pkt.activeWord ||
-            s.activeReciterId != pkt.senderId;
-
-        if (!posChanged && !wordsChanged && !cumulativeChanged) {
-          return;
-        }
-
-        final bool reciterChanged = s.activeReciterId != pkt.senderId;
-        s.activeReciterId = pkt.senderId;
-        if (reciterChanged) {
-          s.net.updateActiveFloor(pkt.senderId);
-        }
-        s.remotePage = pkt.page;
-        s.remoteSurah = pkt.surah;
-        s.remoteAyah = pkt.ayah;
-        s.remoteWord = pkt.activeWord;
-        s.remoteGreenWords = newGreenList;
-        s.remoteYellowWords = newYellowList;
-        s.remoteRedWords = newRedList;
-
-        if (reciterChanged) {
-          _notifySessionChanged();
-        }
-        notifyListeners();
-        if (pageChanged) {
-          onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
-        }
-        if (pkt.senderId != s.localPeerId) {
-          _emitHighlightPacket(
-            surah: pkt.surah,
-            ayah: pkt.ayah,
-            activeWord: pkt.activeWord,
-            greenWords: pkt.greenWords,
-            yellowWords: pkt.yellowWords,
-            redWords: pkt.redWords,
-            errors: parsedWordErrors,
-            cumulative: pkt.cumulative,
-            isReciting: true,
-          );
-        }
-        break;
-
+        _onRecitationUpdate(s, pkt);
       case MaglisPacketType.snapshot:
-        if (pkt.activeReciterId != null) {
-          s.activeReciterId = pkt.activeReciterId;
-          s.net.updateActiveFloor(pkt.activeReciterId);
-          s.remotePage = pkt.page;
-          s.remoteSurah = pkt.surah;
-          s.remoteAyah = pkt.ayah;
-          s.remoteWord = pkt.activeWord;
-          s.remoteGreenWords = List<int>.from(pkt.greenWords)..sort();
-          s.remoteYellowWords = List<int>.from(pkt.yellowWords)..sort();
-          s.remoteRedWords = List<int>.from(pkt.redWords)..sort();
-          _notifySessionChanged();
-          notifyListeners();
-          onSyncMushafUI?.call(pkt.page, pkt.surah, pkt.ayah);
-          if (pkt.activeReciterId != s.localPeerId) {
-            _emitHighlightPacket(
-              surah: pkt.surah,
-              ayah: pkt.ayah,
-              activeWord: pkt.activeWord,
-              greenWords: pkt.greenWords,
-              yellowWords: pkt.yellowWords,
-              redWords: pkt.redWords,
-              errors: parsedWordErrors,
-              cumulative: pkt.cumulative,
-              isReciting: true,
-            );
-          }
-        } else {
-          if (s.isLocalReciting) break;
-          if (cumulativeChanged) {
-            notifyListeners();
-            if (pkt.cumulative != null && pkt.cumulative!.isNotEmpty) {
-              _emitHighlightPacket(
-                surah: s.remoteSurah,
-                ayah: s.remoteAyah,
-                cumulative: pkt.cumulative,
-                isReciting: false,
-              );
-            }
-          }
-        }
+        _onSnapshot(s, pkt);
+      case MaglisPacketType.ping ||
+            MaglisPacketType.pong ||
+            MaglisPacketType.leave:
         break;
-
-      case MaglisPacketType.ping:
-      case MaglisPacketType.pong:
-        return;
     }
+  }
+
+  void _onFloorClaim(MaglisActiveSession s, MaglisPacket pkt) {
+    final cursor = pkt.cursor;
+    // Claims arrive twice (DataChannel + signaling): apply each one once, and
+    // never re-lock a floor its owner has already released.
+    if (cursor == null ||
+        s.clears.containsKey(pkt.ts) ||
+        pkt.ts <= (s.releasedTs[pkt.senderId] ?? 0)) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (s.isLocalReciting) {
+      // Both pressed Record within 500ms: the lower peer ID wins. Any later
+      // claim is a deliberate takeover and always wins.
+      final age = now - s.localFloorClaimTs;
+      if (age >= 0 && age < 500 && s.localPeerId.compareTo(pkt.senderId) < 0) {
+        // A fresh claim, so peers that saw the loser's claim last switch back.
+        s.clears[pkt.ts] = QuranWordId.of(cursor.surah, cursor.ayah);
+        _sendClaim(s, max(_stamp(s), pkt.ts + 1), s.localClaim!.cursor!);
+        return;
+      }
+    }
+    s.clears[pkt.ts] = QuranWordId.of(cursor.surah, cursor.ayah);
+    s.claimTs = pkt.ts;
+    _yieldFloorTo(s, pkt.senderId, cursor);
+    _follow(s, pkt, cursor, forcePage: true);
+  }
+
+  void _onFloorRelease(MaglisActiveSession s, MaglisPacket pkt) {
+    s.releasedTs[pkt.senderId] = pkt.ts;
+    if (s.activeReciterId != pkt.senderId ||
+        (s.lastReciterId == pkt.senderId && pkt.ts < s.claimTs)) {
+      return;
+    }
+    _clearRemoteFloor(s);
+  }
+
+  void _onRecitationUpdate(MaglisActiveSession s, MaglisPacket pkt) {
+    final cursor = pkt.cursor;
+    final reciter = s.activeReciterId;
+    if (cursor == null) {
+      // Last words of a take, judged after Stop: colors only.
+      if (reciter == null || reciter == pkt.senderId) _mergeWords(s, pkt.words);
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (s.isLocalReciting) {
+      final age = now - s.localFloorClaimTs;
+      if (age >= 0 && age < 1500) {
+        // The previous reciter has not seen our claim yet: remind them.
+        if (now - s.lastPreemptionRemindTs >= 300) {
+          s.lastPreemptionRemindTs = now;
+          s.net.sendFloor(s.localClaim!);
+        }
+        return;
+      }
+      // Fail-safe: they really are reciting and we missed their claim.
+      _yieldFloorTo(s, pkt.senderId, cursor);
+    } else if (reciter != null && reciter != pkt.senderId) {
+      // Late packets from a reciter who was just replaced.
+      final age = now - s.lastFloorClaimTs;
+      if (age >= 0 && age < 1500) return;
+    }
+    _follow(s, pkt, cursor);
+  }
+
+  void _onSnapshot(MaglisActiveSession s, MaglisPacket pkt) {
+    // Words the sender still shows only because it missed one of our clears.
+    int limit = s.isLocalReciting
+        ? QuranWordId.of(s.cursor.surah, s.cursor.ayah)
+        : 1 << 30;
+    s.clears.forEach((ts, id) {
+      if (!pkt.clears.containsKey(ts)) limit = min(limit, id);
+    });
+    final words = {
+      for (final w in pkt.words)
+        if (_idOf(w) < limit) _idOf(w): w,
+    };
+    // Clears we missed. A newcomer keeps its own older highlights instead, but
+    // never sends the ones the room has already cleared.
+    final missed = [
+      for (final e in pkt.clears.entries)
+        if (!s.clears.containsKey(e.key)) e.value,
+    ];
+    (int, int)? clearFrom;
+    if (missed.isNotEmpty && !s.isLocalReciting) {
+      final first = missed.reduce(min);
+      if (s.clears.isEmpty) {
+        s.ownWords.addAll([
+          for (final w in onGetJudgedWords?.call() ?? const <WordJudged>[])
+            if (_idOf(w) >= first) _idOf(w),
+        ]);
+      } else {
+        final (surah, ayah, _) = QuranWordId.at(first);
+        clearFrom = (surah, ayah);
+      }
+    }
+    s.clears.addAll(pkt.clears);
+    _mergeWords(
+      s,
+      words.values.toList(),
+      clearFrom: clearFrom,
+      // The reciter's colors win; anyone else may only fill gaps.
+      keepExisting: s.isLocalReciting ||
+          (missed.isEmpty &&
+              pkt.senderId != s.lastReciterId &&
+              pkt.senderId != pkt.activeReciterId),
+    );
+    if (s.isLocalReciting) return;
+
+    final reciter = pkt.activeReciterId;
+    final cursor = pkt.cursor;
+    if (reciter == null || cursor == null) {
+      // The reciter stopped while we were disconnected.
+      if (s.activeReciterId == pkt.senderId) _clearRemoteFloor(s);
+      return;
+    }
+    // Never follow stale news about ourselves or a reciter who has stopped, and
+    // never displace a live one.
+    if (reciter == s.localPeerId ||
+        (reciter != pkt.senderId &&
+            (s.releasedTs[reciter] ?? -1) >= s.clears.keys.fold(0, max)) ||
+        (s.activeReciterId != null &&
+            s.activeReciterId != reciter &&
+            s.activeReciterId != pkt.senderId)) {
+      return;
+    }
+    _follow(s, pkt, cursor, reciter: reciter, forcePage: true, words: const []);
+  }
+
+  void _yieldFloorTo(
+      MaglisActiveSession s, String peerId, MaglisCursor cursor) {
+    s.lastFloorClaimTs = DateTime.now().millisecondsSinceEpoch;
+    s.lastReciterId = peerId;
+    s.activeReciterId = peerId;
+    s.net.updateActiveFloor(peerId);
+    onRemoteFloorClaimed?.call(cursor.surah, cursor.ayah);
+  }
+
+  void _clearRemoteFloor(MaglisActiveSession s) {
+    s.activeReciterId = null;
+    s.net.updateActiveFloor(null);
+    _notifySessionChanged();
+    notifyListeners();
+    onRemoteRecitationProgress?.call(
+      const HighlightPacket(source: HighlightSource.maglis, isActive: false),
+    );
+  }
+
+  void _mergeWords(
+    MaglisActiveSession s,
+    List<WordJudged> words, {
+    (int, int)? clearFrom,
+    bool keepExisting = false,
+  }) {
+    if (words.isEmpty && clearFrom == null) return;
+    s.ownWords.removeAll(words.map(_idOf));
+    onRemoteRecitationProgress?.call(
+      HighlightPacket(
+        source: HighlightSource.maglis,
+        words: words,
+        clearFrom: clearFrom,
+        keepExisting: keepExisting,
+        updateCoordinate: false,
+      ),
+    );
+  }
+
+  /// Moves to the reciter's cursor and page, and paints the words they sent.
+  void _follow(
+    MaglisActiveSession s,
+    MaglisPacket pkt,
+    MaglisCursor cursor, {
+    String? reciter,
+    bool forcePage = false,
+    List<WordJudged>? words,
+  }) {
+    final reciterId = reciter ?? pkt.senderId;
+    final reciterChanged = s.activeReciterId != reciterId;
+    s.cursor = cursor;
+    s.lastReciterId = reciterId;
+    s.ownWords.removeAll(pkt.words.map(_idOf));
+    if (reciterChanged) {
+      s.activeReciterId = reciterId;
+      s.net.updateActiveFloor(reciterId);
+    }
+    if (reciterChanged || forcePage) _notifySessionChanged();
+    notifyListeners();
+    final page =
+        MushafProvider.instance.getPageForAyah(cursor.surah, cursor.ayah);
+    if (page != null && (forcePage || page != s.page)) {
+      s.page = page;
+      onSyncMushafUI?.call(page, cursor.surah, cursor.ayah);
+    }
+    onRemoteRecitationProgress?.call(
+      HighlightPacket(
+        source: HighlightSource.maglis,
+        surah: cursor.surah,
+        ayah: cursor.ayah,
+        leadWord: cursor.word,
+        clearLeadWord: cursor.word == null,
+        words: words ?? pkt.words,
+        isActive: true,
+      ),
+    );
+  }
+
+  /// Identifies a claim or release. Device clocks can be too coarse to tell two
+  /// simultaneous presses apart, so the last three digits are random.
+  static int _stamp(MaglisActiveSession s) => max(
+        DateTime.now().millisecondsSinceEpoch * 1000 + Random().nextInt(1000),
+        s.claimTs + 1,
+      );
+
+  void _sendClaim(MaglisActiveSession s, int ts, MaglisCursor cursor) {
+    s.clears[ts] = QuranWordId.of(cursor.surah, cursor.ayah);
+    s.claimTs = ts;
+    s.net.sendFloor(
+      s.localClaim = MaglisPacket(
+        type: MaglisPacketType.floorClaim,
+        senderId: s.localPeerId,
+        cursor: cursor,
+        ts: ts,
+      ),
+    );
   }
 
   /// Called when the local user presses Record to start reciting
   Future<void> claimFloor({
-    required int page,
     required int surah,
     required int ayah,
     int activeWord = 0,
@@ -702,124 +512,11 @@ class MaglisController extends ChangeNotifier {
     final now = DateTime.now().millisecondsSinceEpoch;
     s.localFloorClaimTs = now;
     s.lastFloorClaimTs = now;
-    s.localFloorClaimOriginTs = now;
     s.lastPreemptionRemindTs = now;
-    s.activeReciterId = s.localPeerId;
-    s.remotePage = page;
-    s.remoteSurah = surah;
-    s.remoteAyah = ayah;
-    s.remoteWord = activeWord;
-    s.remoteGreenWords = const [];
-    s.remoteYellowWords = const [];
-    s.remoteRedWords = const [];
-
-    // Clear broadcast state BEFORE any await so synchronous callers like
-    // _broadcastMaglisProgress() never transmit a recitationUpdate ahead of
-    // floorClaim or get their freshly populated highlights wiped.
-    resetBroadcastCursor(notify: false);
+    s.activeReciterId = s.lastReciterId = s.localPeerId;
+    s.cursor = (surah: surah, ayah: ayah, word: activeWord);
     s.net.updateActiveFloor(s.localPeerId);
-
-    final claimSeq = ++s.seq;
-    s.net.sendPacket(
-      MaglisPacket(
-        type: MaglisPacketType.floorClaim,
-        seq: claimSeq,
-        senderId: s.localPeerId,
-        page: page,
-        surah: surah,
-        ayah: ayah,
-        activeWord: activeWord,
-        activeReciterId: s.localPeerId,
-        ts: now,
-      ),
-    );
-    unawaited(s.net.sendSignalFast('floor_claim', data: {
-      'page': page,
-      'surah': surah,
-      'ayah': ayah,
-      'activeWord': activeWord,
-      'seq': claimSeq,
-      'ts': now,
-    }));
-
-    // Hedged 250ms & 650ms floorClaim re-transmits over DataChannel defeat mobile packet loss
-    // and ensure a preempted reciter ALWAYS stops recording immediately.
-    // Peers that already received the first packet deduplicate these via `lastFloorClaimRemoteOriginTs == now`.
-    s.floorClaimHedgeTimer1?.cancel();
-    s.floorClaimHedgeTimer2?.cancel();
-    s.floorClaimHedgeTimer1 = Timer(const Duration(milliseconds: 250), () {
-      if (_session == s &&
-          s.isLocalReciting &&
-          s.localFloorClaimOriginTs == now) {
-        s.net.sendPacket(
-          MaglisPacket(
-            type: MaglisPacketType.floorClaim,
-            seq: claimSeq,
-            senderId: s.localPeerId,
-            page: s.remotePage,
-            surah: s.remoteSurah,
-            ayah: s.remoteAyah,
-            activeWord: s.remoteWord,
-            activeReciterId: s.localPeerId,
-            ts: now,
-          ),
-        );
-      }
-    });
-    s.floorClaimHedgeTimer2 = Timer(const Duration(milliseconds: 650), () {
-      if (_session == s &&
-          s.isLocalReciting &&
-          s.localFloorClaimOriginTs == now) {
-        s.net.sendPacket(
-          MaglisPacket(
-            type: MaglisPacketType.floorClaim,
-            seq: claimSeq,
-            senderId: s.localPeerId,
-            page: s.remotePage,
-            surah: s.remoteSurah,
-            ayah: s.remoteAyah,
-            activeWord: s.remoteWord,
-            activeReciterId: s.localPeerId,
-            ts: now,
-          ),
-        );
-      }
-    });
-
-    // Periodic 2.5s recitation state sync: heals any packet dropped over cellular/VPN
-    s.recitationSyncTimer?.cancel();
-    int syncTicks = 0;
-    s.recitationSyncTimer =
-        Timer.periodic(const Duration(milliseconds: 2500), (_) {
-      if (_session != s || !s.isLocalReciting) return;
-      syncTicks++;
-      final bool includeCumulative = (syncTicks % 3 == 0);
-
-      Map<String, int>? cumulativeMap;
-      if (includeCumulative) {
-        cumulativeMap = onGetSnapshotCumulativeMap?.call();
-      }
-
-      s.net.sendPacket(
-        MaglisPacket(
-          type: MaglisPacketType.recitationUpdate,
-          seq: ++s.seq,
-          senderId: s.localPeerId,
-          page: s.remotePage,
-          surah: s.remoteSurah,
-          ayah: s.remoteAyah,
-          activeWord: s.remoteWord,
-          greenWords: s.remoteGreenWords,
-          yellowWords: s.remoteYellowWords,
-          redWords: s.remoteRedWords,
-          activeReciterId: s.localPeerId,
-          cumulative: cumulativeMap,
-          errors: null,
-          ts: DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
-    });
-
+    _sendClaim(s, _stamp(s), s.cursor);
     _notifySessionChanged();
     notifyListeners();
 
@@ -832,144 +529,39 @@ class MaglisController extends ChangeNotifier {
   }
 
   /// Called when the local user stops recording
-  Future<void> releaseFloor({
-    required int page,
-    required int surah,
-    required int ayah,
-  }) async {
+  void releaseFloor() {
     final s = _session;
-    if (s == null) return;
-    s.recitationSyncTimer?.cancel();
-    s.recitationSyncTimer = null;
-    s.floorClaimHedgeTimer1?.cancel();
-    s.floorClaimHedgeTimer1 = null;
-    s.floorClaimHedgeTimer2?.cancel();
-    s.floorClaimHedgeTimer2 = null;
-    if (s.activeReciterId == s.localPeerId) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      s.activeReciterId = null;
-      s.localFloorClaimTs = 0;
-      s.lastFloorReleaseOriginTsByPeer[s.localPeerId] = now;
-      s.net.updateActiveFloor(null);
-
-      final releaseSeq = ++s.seq;
-      s.net.sendPacket(
-        MaglisPacket(
-          type: MaglisPacketType.floorRelease,
-          seq: releaseSeq,
-          senderId: s.localPeerId,
-          page: page,
-          surah: surah,
-          ayah: ayah,
-          ts: now,
-        ),
-      );
-      unawaited(s.net.sendSignalFast('floor_release', data: {
-        'page': page,
-        'surah': surah,
-        'ayah': ayah,
-        'seq': releaseSeq,
-        'ts': now,
-      }));
-      _notifySessionChanged();
-      notifyListeners();
-    }
+    if (s == null || !s.isLocalReciting) return;
+    s.activeReciterId = null;
+    s.localFloorClaimTs = 0;
+    s.net.updateActiveFloor(null);
+    s.net.sendFloor(
+      MaglisPacket(
+        type: MaglisPacketType.floorRelease,
+        senderId: s.localPeerId,
+        ts: _stamp(s),
+      ),
+    );
+    _notifySessionChanged();
+    notifyListeners();
   }
 
-  /// Broadcasts live recitation position and word highlights (green/yellow/red).
-  /// Strictly transmits only DELTAS (newly colored words) and transmits each Tajweed error ONCE
-  /// to achieve the absolute minimum packet size and network bandwidth.
-  void broadcastRecitation({
-    required int page,
-    required int surah,
-    required int ayah,
-    int? activeWord,
-    List<int> greenWords = const [],
-    List<int> yellowWords = const [],
-    List<int> redWords = const [],
-    Map<int, List<ReciterError>>? errors,
-  }) {
+  /// Sends the reciter's [cursor] and the [words] judged since the last call.
+  /// A null [cursor] sends late words after Stop, while nobody else recites.
+  void broadcastRecitation(MaglisCursor? cursor, List<WordJudged> words) {
     final s = _session;
-    if (s == null || s.activeReciterId != s.localPeerId) return;
-
-    final sortedGreen = List<int>.from(greenWords)..sort();
-    final sortedYellow = List<int>.from(yellowWords)..sort();
-    final sortedRed = List<int>.from(redWords)..sort();
-
-    // Deduplicate Tajweed errors so each word's error payload is sent strictly once
-    Map<int, List<ReciterError>>? unsentErrors;
-    if (errors != null && errors.isNotEmpty) {
-      for (final entry in errors.entries) {
-        if (entry.value.isEmpty) continue;
-        final wordKey = QuranCoordinate.packWordKey(surah, ayah, entry.key);
-        if (!s.sentErrorWordKeys.contains(wordKey)) {
-          (unsentErrors ??= {})[entry.key] = entry.value;
-        }
-      }
-    }
-
-    final serializedErrors = MaglisPacket.serializeErrors(
-      surah,
-      ayah,
-      unsentErrors,
-    );
-
-    s.remotePage = page;
-    s.remoteSurah = surah;
-    s.remoteAyah = ayah;
-    s.remoteWord = activeWord;
-
-    // Deduplication check:
-    final bool pageOrVerseChanged = page != s.lastBroadcastPage ||
-        surah != s.lastBroadcastSurah ||
-        ayah != s.lastBroadcastAyah;
-
-    final bool cursorMoved = activeWord != s.lastBroadcastWord;
-
-    final bool wordsChanged = !listEquals(sortedGreen, s.remoteGreenWords) ||
-        !listEquals(sortedYellow, s.remoteYellowWords) ||
-        !listEquals(sortedRed, s.remoteRedWords);
-
-    final bool errorsChanged =
-        serializedErrors != null && serializedErrors.isNotEmpty;
-
-    if (!pageOrVerseChanged &&
-        !cursorMoved &&
-        !wordsChanged &&
-        !errorsChanged) {
-      return; // Absolute zero packets sent if reciter pauses or stays on current word!
-    }
-
-    s.lastBroadcastPage = page;
-    s.lastBroadcastSurah = surah;
-    s.lastBroadcastAyah = ayah;
-    s.lastBroadcastWord = activeWord;
-
-    s.remoteGreenWords = sortedGreen;
-    s.remoteYellowWords = sortedYellow;
-    s.remoteRedWords = sortedRed;
-
-    if (unsentErrors != null) {
-      for (final w0 in unsentErrors.keys) {
-        s.sentErrorWordKeys.add(QuranCoordinate.packWordKey(surah, ayah, w0));
-      }
-    }
-
+    if (s == null) return;
+    if (cursor == null ? s.activeReciterId != null : !s.isLocalReciting) return;
+    if (words.isEmpty && (cursor == null || cursor == s.cursor)) return;
+    if (cursor != null) s.cursor = cursor;
+    s.ownWords.removeAll(words.map(_idOf));
     s.net.sendPacket(
       MaglisPacket(
         type: MaglisPacketType.recitationUpdate,
         seq: ++s.seq,
         senderId: s.localPeerId,
-        page: page,
-        surah: surah,
-        ayah: ayah,
-        activeWord: activeWord,
-        greenWords: sortedGreen,
-        yellowWords: sortedYellow,
-        redWords: sortedRed,
-        activeReciterId: s.localPeerId,
-        errors: serializedErrors,
-        ts: DateTime.now().millisecondsSinceEpoch,
+        cursor: cursor,
+        words: words,
       ),
     );
   }
@@ -1005,11 +597,8 @@ class MaglisController extends ChangeNotifier {
 
       _session = null;
       onSessionEnded?.call();
-      _emitHighlightPacket(
-        surah: 1,
-        ayah: 1,
-        isReciting: false,
-        updateCoordinate: false,
+      onRemoteRecitationProgress?.call(
+        const HighlightPacket(source: HighlightSource.maglis, isActive: false),
       );
     }
 
@@ -1049,9 +638,6 @@ class MaglisActiveSession {
   StreamSubscription<Map<String, RTCIceConnectionState>>? stateSub;
   StreamSubscription<String>? natSub;
   StreamSubscription<int>? participantSub;
-  Timer? recitationSyncTimer;
-  Timer? floorClaimHedgeTimer1;
-  Timer? floorClaimHedgeTimer2;
 
   int seq = 0;
   String? activeReciterId;
@@ -1067,46 +653,37 @@ class MaglisActiveSession {
   /// Used to fence out stale in-flight recitationUpdate packets from a preempted reciter.
   int lastFloorClaimTs = 0;
 
-  /// Origin packet timestamp (`pkt.ts`) of the most recently accepted floorClaim.
-  /// Deduplicates dual-path (DataChannel + Nostr + hedged re-transmits) arrival even if the
-  /// reciter has already advanced to the next ayah or released the floor before the slower copy arrives.
-  int lastFloorClaimRemoteOriginTs = 0;
-
-  /// Origin packet timestamp (`pkt.ts`) of the local user's active floorClaim.
-  /// Kept separate from [lastFloorClaimRemoteOriginTs] so preemption reminders
-  /// and glare wins never reuse a previous remote reciter's timestamp.
-  int localFloorClaimOriginTs = 0;
-
-  /// Per-sender timestamp of the most recent floorRelease (`pkt.ts`), preventing a late-arriving
-  /// Nostr `floor_claim` from an already-finished recording turn from re-locking the floor.
-  final Map<String, int> lastFloorReleaseOriginTsByPeer = {};
-
-  /// Local timestamp (ms) of the last preemptive floorClaim re-assertion sent to silence
-  /// a previous reciter whose in-flight recitationUpdate packets are still arriving.
+  /// Local timestamp (ms) of the last reminder sent to a preempted reciter.
   int lastPreemptionRemindTs = 0;
 
-  int remotePage;
-  int remoteSurah;
-  int remoteAyah;
-  int? remoteWord;
-  List<int> remoteGreenWords = const [];
-  List<int> remoteYellowWords = const [];
-  List<int> remoteRedWords = const [];
+  /// Our own latest claim, re-sent as is to a reciter who missed it.
+  MaglisPacket? localClaim;
 
-  int? lastBroadcastPage;
-  int? lastBroadcastSurah;
-  int? lastBroadcastAyah;
-  int? lastBroadcastWord;
-  final Set<int> sentErrorWordKeys = <int>{};
+  /// Origin time of the latest applied claim, on the claimant's clock.
+  int claimTs = 0;
+
+  /// Every claim made in this room -> the first word ID it cleared.
+  final Map<int, int> clears = {};
+
+  /// Word IDs highlighted here before joining that the room already cleared.
+  final Set<int> ownWords = {};
+
+  /// Origin time of each peer's latest release.
+  final Map<String, int> releasedTs = {};
+
+  /// Holder of the floor, or its last holder: the authority on word colors.
+  String? lastReciterId;
+
+  int page;
+  MaglisCursor cursor;
 
   MaglisActiveSession({
     required this.roomCode,
     required this.localPeerId,
     required this.isHost,
     required this.net,
-    this.remotePage = 1,
-    this.remoteSurah = 1,
-    this.remoteAyah = 1,
+    required this.page,
+    required this.cursor,
   });
 
   bool get isLocalReciting => activeReciterId == localPeerId;
@@ -1114,19 +691,6 @@ class MaglisActiveSession {
       activeReciterId != null && activeReciterId != localPeerId;
 
   Future<void> dispose() async {
-    recitationSyncTimer?.cancel();
-    recitationSyncTimer = null;
-    floorClaimHedgeTimer1?.cancel();
-    floorClaimHedgeTimer1 = null;
-    floorClaimHedgeTimer2?.cancel();
-    floorClaimHedgeTimer2 = null;
-    localFloorClaimTs = 0;
-    lastFloorClaimTs = 0;
-    lastFloorClaimRemoteOriginTs = 0;
-    localFloorClaimOriginTs = 0;
-    lastPreemptionRemindTs = 0;
-    lastFloorReleaseOriginTsByPeer.clear();
-    sentErrorWordKeys.clear();
     await pktSub?.cancel();
     await stateSub?.cancel();
     await natSub?.cancel();

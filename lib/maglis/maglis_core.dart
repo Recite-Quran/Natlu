@@ -12,6 +12,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 import '../core/app_state.dart';
+import '../engine/recitation_engine.dart' show WordJudged;
 
 enum MaglisPacketType {
   snapshot,
@@ -20,495 +21,298 @@ enum MaglisPacketType {
   floorRelease,
   ping,
   pong,
+  leave,
 }
 
+/// Quran-wide word numbers (0..77432): one integer names surah, ayah and word,
+/// so peers derive the page and coordinates locally instead of receiving them.
+abstract final class QuranWordId {
+  static List<int> _ayahKeys = const [];
+  static List<int> _starts = const [];
+  static Map<int, int> _startOf = const {};
+
+  static void load(rq.QuranRepository repo) {
+    if (_startOf.isNotEmpty) return;
+    final keys = <int>[], starts = <int>[];
+    int next = 0;
+    for (int s = 1; s <= repo.surahCount; s++) {
+      for (final verse in repo.getSurah(s)) {
+        keys.add(QuranCoordinate.packAyahKey(s, verse.ayah));
+        starts.add(next);
+        next += verse.wordCount;
+      }
+    }
+    _ayahKeys = keys;
+    _starts = starts;
+    _startOf = Map.fromIterables(keys, starts);
+  }
+
+  static int of(int surah, int ayah, [int word0 = 0]) =>
+      _startOf[QuranCoordinate.packAyahKey(surah, ayah)]! + word0;
+
+  static (int surah, int ayah, int word0) at(int id) {
+    int lo = 0, hi = _starts.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      _starts[mid] <= id ? lo = mid : hi = mid - 1;
+    }
+    final (surah, ayah) = QuranCoordinate.unpackAyahKey(_ayahKeys[lo]);
+    return (surah, ayah, id - _starts[lo]);
+  }
+}
+
+/// Where the reciter is. [word] is the awaited word, null when none is awaited.
+typedef MaglisCursor = ({int surah, int ayah, int? word});
+
+/// One binary DataChannel message. A recited word costs about 6 bytes.
 class MaglisPacket {
+  static const int _magic = 0xA0;
+  static const int _hasSender = 0x08;
+  static const int _hasCursor = 0x10;
+
   final MaglisPacketType type;
   final int seq;
   final String senderId;
-  final int page;
-  final int surah;
-  final int ayah;
-  final int? activeWord;
-  final List<int> greenWords;
-  final List<int> yellowWords;
-  final List<int> redWords;
+
+  /// Null in a [MaglisPacketType.recitationUpdate] that only carries [words].
+  final MaglisCursor? cursor;
+  final List<WordJudged> words;
+
+  /// Snapshot only: who holds the floor.
   final String? activeReciterId;
-  final Map<String, int>? cumulative;
-  final Map<String, List<Map<String, dynamic>>>? errors;
+
+  /// Snapshot only: every "record pressed" the sender applied, as claim time ->
+  /// first cleared word ID, so a peer that missed one can catch up.
+  final Map<int, int> clears;
+
+  /// Ping only: peers the sender has an open DataChannel with.
+  final List<String> peers;
+
+  /// Claim, release, ping and pong: the origin time, which identifies them.
   final int ts;
 
   const MaglisPacket({
     required this.type,
-    required this.seq,
     required this.senderId,
-    required this.page,
-    required this.surah,
-    required this.ayah,
-    this.activeWord,
-    this.greenWords = const [],
-    this.yellowWords = const [],
-    this.redWords = const [],
+    this.seq = 0,
+    this.cursor,
+    this.words = const [],
     this.activeReciterId,
-    this.cumulative,
-    this.errors,
-    required this.ts,
+    this.clears = const {},
+    this.peers = const [],
+    this.ts = 0,
   });
 
-  String pack() {
-    final map = <String, dynamic>{
-      't': type.index,
-      'q': seq,
-      'u': senderId,
-      'p': page,
-      's': surah,
-      'a': ayah,
-      'm': ts,
-    };
-    if (activeWord != null) map['w'] = activeWord;
-    if (greenWords.isNotEmpty) map['g'] = greenWords;
-    if (yellowWords.isNotEmpty) map['y'] = yellowWords;
-    if (redWords.isNotEmpty) map['r'] = redWords;
-    if (activeReciterId != null) map['c'] = activeReciterId;
-    if (cumulative != null && cumulative!.isNotEmpty) map['k'] = cumulative;
-    if (errors != null && errors!.isNotEmpty) map['e'] = errors;
-    return jsonEncode(map);
-  }
+  bool get _isState =>
+      type == MaglisPacketType.snapshot ||
+      type == MaglisPacketType.recitationUpdate;
 
-  factory MaglisPacket.unpack(String raw) {
-    final m = jsonDecode(raw) as Map<String, dynamic>;
-    final tIdx = (m['t'] as int?) ?? 0;
-
-    final clampedSurah = QuranMetadata.clampSurah((m['s'] as int?) ?? 1);
-    final maxAyah = QuranMetadata.getAyahCount(clampedSurah).clamp(1, 286);
-
-    return MaglisPacket(
-      type: MaglisPacketType
-          .values[tIdx.clamp(0, MaglisPacketType.values.length - 1)],
-      seq: (m['q'] as int?) ?? 0,
-      senderId: (m['u'] as String?) ?? '',
-      page: QuranMetadata.clampPage((m['p'] as int?) ?? 1),
-      surah: clampedSurah,
-      ayah: ((m['a'] as int?) ?? 1).clamp(1, maxAyah),
-      activeWord: m['w'] as int?,
-      greenWords:
-          (m['g'] as List<dynamic>?)?.map((e) => e as int).toList() ?? const [],
-      yellowWords:
-          (m['y'] as List<dynamic>?)?.map((e) => e as int).toList() ?? const [],
-      redWords:
-          (m['r'] as List<dynamic>?)?.map((e) => e as int).toList() ?? const [],
-      activeReciterId: m['c'] as String?,
-      cumulative: (m['k'] as Map<String, dynamic>?)?.map(
-        (k, v) => MapEntry(k, v as int),
-      ),
-      errors: (m['e'] as Map<String, dynamic>?)?.map(
-        (k, v) => MapEntry(
-          k,
-          (v as List<dynamic>)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList(),
-        ),
-      ),
-      ts: (m['m'] as int?) ?? DateTime.now().millisecondsSinceEpoch,
-    );
-  }
-
-  Uint8List packBinary() => MaglisBinaryPacker.pack(this);
-
-  static MaglisPacket? unpackBinary(Uint8List bytes) =>
-      MaglisBinaryPacker.unpack(bytes);
-
-  /// Ultra-compact structured error map for minimum bandwidth over WebRTC.
-  /// Preserves exact Tajweed rule identity, subtype, and measured durations
-  /// without client-side guessing.
-  static Map<String, dynamic> compactErrorMap(rq.ReciterError e) {
-    final map = <String, dynamic>{
-      'errorType': e.errorType.index,
-      'speechErrorType': e.speechErrorType.index,
-      'expectedPh': e.expectedPh,
-      'predictedPh': e.predictedPh,
-    };
-    if (e.durationStatus != null) {
-      map['durationStatus'] = e.durationStatus!.index;
+  /// Names the sender only when [relayed]: a direct channel already implies it.
+  Uint8List pack({bool relayed = false}) {
+    final w = _Writer();
+    final c = cursor;
+    w.bytes.addByte(_magic |
+        type.index |
+        (relayed ? _hasSender : 0) |
+        (c != null ? _hasCursor : 0));
+    if (relayed) w.text(senderId);
+    w.varint(_isState ? seq : ts);
+    int prev = 0;
+    if (c != null) {
+      prev = QuranWordId.of(c.surah, c.ayah, c.word ?? 0);
+      w.varint(prev * 2 + (c.word != null ? 1 : 0));
     }
-    final rule = e.expectedRule;
-    if (rule != null) {
-      map['ruleId'] = rule.ruleId;
-      map['goldenLen'] = rule.goldenLen;
-      if (rule is rq.MushaddadGhunnahRule) {
-        map['ghunnaExpected'] = rule.ghunnaExpected;
-      } else if (rule is rq.QalqalahRule) {
-        map['qalqalahLevel'] = rule.level;
+    if (type == MaglisPacketType.snapshot) {
+      w.text(activeReciterId ?? '');
+      w.varint(clears.length);
+      clears.forEach((ts, id) => w
+        ..varint(ts)
+        ..varint(id));
+    }
+    if (type == MaglisPacketType.ping) peers.forEach(w.text);
+    for (final word in words) {
+      // Neighbouring words differ by 1, so the zigzag gap fits one byte.
+      final id = QuranWordId.of(word.surah, word.ayah, word.wordInAyah);
+      final gap = id - prev;
+      prev = id;
+      w.varint((gap < 0 ? -2 * gap - 1 : 2 * gap) * 4 + word.verdict.index);
+      if (word.verdict == rq.WordEvaluationVerdict.tajweedWarning) {
+        final errors = word.tajweedErrors ?? const <rq.ReciterError>[];
+        w.varint(errors.length);
+        errors.forEach(w.error);
       }
     }
-    if (e.expectedDuration != null) {
-      map['expectedDuration'] = e.expectedDuration;
-    }
-    if (e.actualDuration != null) {
-      map['actualDuration'] = e.actualDuration;
-    }
-    return map;
+    return w.bytes.takeBytes();
   }
 
-  /// Deserializes a [rq.ReciterError] from the compact wire payload and
-  /// hydrates duration status for [speed] when timing bounds are present.
-  static rq.ReciterError decodeError(
-    Map<dynamic, dynamic> raw, {
-    rq.RecitationSpeed speed = rq.RecitationSpeed.normal,
-  }) {
-    final int tIdx = (raw['errorType'] ?? raw['t'] ?? 0) as int;
-    final int sIdx = (raw['speechErrorType'] ?? raw['s'] ?? 2) as int;
-    final int? dIdx = (raw['durationStatus'] ?? raw['d']) as int?;
-    final String expectedPh = (raw['expectedPh'] ?? raw['e'] ?? '') as String;
-    final String predictedPh =
-        (raw['predictedPh'] ?? raw['p'] ?? '') as String;
-    final int? ruleId = raw['ruleId'] as int?;
-    final int? ghunnaExpected = raw['ghunnaExpected'] as int?;
-    final int? qalqalahLevel = raw['qalqalahLevel'] as int?;
-    final double? expectedDuration =
-        (raw['expectedDuration'] as num?)?.toDouble();
-    final double? actualDuration = (raw['actualDuration'] as num?)?.toDouble();
-
-    final rq.TajweedRule? expectedRule = (ruleId != null && ruleId > 0)
-        ? rq.TajweedRuleFactory.instantiateFromId(
-            ruleId,
-            speed,
-            ghunnaExpected ?? 0,
-            qalqalahLevel ?? 0,
-          )
-        : null;
-
-    final rq.ErrorCategory category = rq.ErrorCategory
-        .values[tIdx.clamp(0, rq.ErrorCategory.values.length - 1)];
-    final rq.TajweedDurationStatus? durationStatus = dIdx != null
-        ? rq.TajweedDurationStatus
-            .values[dIdx.clamp(0, rq.TajweedDurationStatus.values.length - 1)]
-        : (category == rq.ErrorCategory.tajweed &&
-                expectedRule != null &&
-                actualDuration != null
-            ? expectedRule.checkDurationStatus(actualDuration, speed)
-            : null);
-
-    return rq.ReciterError(
-      errorType: category,
-      speechErrorType: rq.SpeechErrorType
-          .values[sIdx.clamp(0, rq.SpeechErrorType.values.length - 1)],
-      durationStatus: durationStatus,
-      expectedPh: expectedPh,
-      predictedPh: predictedPh,
-      expectedRule: expectedRule,
-      expectedDuration: expectedDuration,
-      actualDuration: actualDuration,
-    );
-  }
-
-  /// Serializes active errors per word into radix-16 keyed map.
-  static Map<String, List<Map<String, dynamic>>>? serializeErrors(
-    int surah,
-    int ayah,
-    Map<int, List<rq.ReciterError>>? errors,
-  ) {
-    if (errors == null || errors.isEmpty) return null;
-    final map = <String, List<Map<String, dynamic>>>{};
-    for (final entry in errors.entries) {
-      if (entry.value.isEmpty) continue;
-      final key = QuranCoordinate.packWordKey(surah, ayah, entry.key);
-      map[key.toRadixString(16)] =
-          entry.value.map((e) => compactErrorMap(e)).toList();
-    }
-    return map.isNotEmpty ? map : null;
-  }
-}
-
-/// High-efficiency binary serialization inspired by PeerRTC Packer.
-/// Achieves >60% payload reduction compared to JSON over WebRTC DataChannel.
-/// Uses platform-safe arithmetic division/multiplication for varints so 41-bit+
-/// epoch millisecond timestamps never suffer 32-bit bitwise truncation on Flutter Web.
-class MaglisBinaryPacker {
-  static const int magic = 0x51; // 'Q'
-  static const int version = 0x01;
-
-  static void writeVarint(BytesBuilder builder, int value) {
-    if (value <= 0) {
-      builder.addByte(0);
-      return;
-    }
-    int v = value;
-    while (v >= 0x80) {
-      builder.addByte((v % 128) | 0x80);
-      v ~/= 128;
-    }
-    builder.addByte(v % 128);
-  }
-
-  static (int, int) decodeVarint(Uint8List bytes, int offset) {
-    int result = 0;
-    int multiplier = 1;
-    int bytesRead = 0;
-
-    while (offset + bytesRead < bytes.length) {
-      final int byte = bytes[offset + bytesRead];
-      result += (byte & 0x7F) * multiplier;
-      bytesRead++;
-      if ((byte & 0x80) == 0 || bytesRead >= 9) break;
-      multiplier *= 128;
-    }
-    return (result, bytesRead);
-  }
-
-  static Uint8List pack(MaglisPacket packet) {
-    final builder = BytesBuilder(copy: false);
-    builder.addByte(magic);
-    builder.addByte(version);
-    builder.addByte(packet.type.index);
-    writeVarint(builder, packet.seq);
-
-    final senderBytes = utf8.encode(packet.senderId);
-    writeVarint(builder, senderBytes.length);
-    builder.add(senderBytes);
-
-    writeVarint(builder, packet.page);
-    writeVarint(builder, packet.surah);
-    writeVarint(builder, packet.ayah);
-
-    int flags = 0;
-    if (packet.activeWord != null) flags |= (1 << 0);
-    if (packet.activeReciterId != null) {
-      flags |= (1 << 1);
-      if (packet.activeReciterId == packet.senderId) {
-        flags |= (1 << 2);
-      }
-    }
-    if (packet.greenWords.isNotEmpty) flags |= (1 << 3);
-    if (packet.yellowWords.isNotEmpty) flags |= (1 << 4);
-    if (packet.redWords.isNotEmpty) flags |= (1 << 5);
-    if (packet.cumulative != null && packet.cumulative!.isNotEmpty) {
-      flags |= (1 << 6);
-    }
-    if (packet.errors != null && packet.errors!.isNotEmpty) {
-      flags |= (1 << 7);
-    }
-
-    builder.addByte(flags);
-
-    if (packet.activeWord != null) {
-      writeVarint(builder, packet.activeWord!);
-    }
-
-    if (packet.greenWords.isNotEmpty) {
-      writeVarint(builder, packet.greenWords.length);
-      for (final w in packet.greenWords) {
-        writeVarint(builder, w);
-      }
-    }
-
-    if (packet.yellowWords.isNotEmpty) {
-      writeVarint(builder, packet.yellowWords.length);
-      for (final w in packet.yellowWords) {
-        writeVarint(builder, w);
-      }
-    }
-
-    if (packet.redWords.isNotEmpty) {
-      writeVarint(builder, packet.redWords.length);
-      for (final w in packet.redWords) {
-        writeVarint(builder, w);
-      }
-    }
-
-    if (packet.activeReciterId != null &&
-        packet.activeReciterId != packet.senderId) {
-      final reciterBytes = utf8.encode(packet.activeReciterId!);
-      writeVarint(builder, reciterBytes.length);
-      builder.add(reciterBytes);
-    }
-
-    final cumulative = packet.cumulative;
-    if (cumulative != null && cumulative.isNotEmpty) {
-      writeVarint(builder, cumulative.length);
-      for (final entry in cumulative.entries) {
-        final kBytes = utf8.encode(entry.key);
-        writeVarint(builder, kBytes.length);
-        builder.add(kBytes);
-        writeVarint(builder, entry.value);
-      }
-    }
-
-    if (packet.errors != null && packet.errors!.isNotEmpty) {
-      final errBytes = utf8.encode(jsonEncode(packet.errors));
-      writeVarint(builder, errBytes.length);
-      builder.add(errBytes);
-    }
-
-    writeVarint(builder, packet.ts);
-
-    return builder.takeBytes();
-  }
-
-  static MaglisPacket? unpack(Uint8List bytes) {
-    if (bytes.length < 3) return null;
-    if (bytes[0] != magic || bytes[1] != version) return null;
-
+  /// Returns null for anything malformed or from an incompatible app version.
+  static MaglisPacket? unpack(Uint8List bytes, {required String from}) {
     try {
-      int offset = 2;
-      if (offset >= bytes.length) return null;
-      final typeIdx = bytes[offset++];
-      final type = MaglisPacketType
-          .values[typeIdx.clamp(0, MaglisPacketType.values.length - 1)];
-
-      var (seq, read) = decodeVarint(bytes, offset);
-      offset += read;
-
-      var (senderLen, readLen) = decodeVarint(bytes, offset);
-      offset += readLen;
-      if (senderLen < 0 || offset + senderLen > bytes.length) return null;
-      final senderId = utf8.decode(bytes.sublist(offset, offset + senderLen));
-      offset += senderLen;
-
-      var (page, readPage) = decodeVarint(bytes, offset);
-      offset += readPage;
-
-      var (surah, readSurah) = decodeVarint(bytes, offset);
-      offset += readSurah;
-
-      var (ayah, readAyah) = decodeVarint(bytes, offset);
-      offset += readAyah;
-
-      if (offset >= bytes.length) return null;
-      final flags = bytes[offset++];
-
-      int? activeWord;
-      if ((flags & (1 << 0)) != 0) {
-        if (offset >= bytes.length) return null;
-        var (w, r) = decodeVarint(bytes, offset);
-        offset += r;
-        activeWord = w;
+      final r = _Reader(bytes);
+      final head = r.byte();
+      if (head & 0xE0 != _magic) return null;
+      final type = MaglisPacketType.values[head & 0x07];
+      final sender = head & _hasSender != 0 ? r.text() : from;
+      final stamp = r.varint();
+      int prev = 0;
+      MaglisCursor? cursor;
+      if (head & _hasCursor != 0) {
+        final raw = r.varint();
+        prev = raw ~/ 2;
+        final (surah, ayah, word) = QuranWordId.at(prev);
+        cursor = (surah: surah, ayah: ayah, word: raw.isOdd ? word : null);
       }
-
-      List<int> greenWords = const [];
-      if ((flags & (1 << 3)) != 0) {
-        var (count, r) = decodeVarint(bytes, offset);
-        offset += r;
-        if (count < 0 || count > 1024) return null;
-        final list = <int>[];
-        for (int i = 0; i < count; i++) {
-          if (offset >= bytes.length) return null;
-          var (val, rVal) = decodeVarint(bytes, offset);
-          offset += rVal;
-          list.add(val);
-        }
-        greenWords = list;
-      }
-
-      List<int> yellowWords = const [];
-      if ((flags & (1 << 4)) != 0) {
-        var (count, r) = decodeVarint(bytes, offset);
-        offset += r;
-        if (count < 0 || count > 1024) return null;
-        final list = <int>[];
-        for (int i = 0; i < count; i++) {
-          if (offset >= bytes.length) return null;
-          var (val, rVal) = decodeVarint(bytes, offset);
-          offset += rVal;
-          list.add(val);
-        }
-        yellowWords = list;
-      }
-
-      List<int> redWords = const [];
-      if ((flags & (1 << 5)) != 0) {
-        var (count, r) = decodeVarint(bytes, offset);
-        offset += r;
-        if (count < 0 || count > 1024) return null;
-        final list = <int>[];
-        for (int i = 0; i < count; i++) {
-          if (offset >= bytes.length) return null;
-          var (val, rVal) = decodeVarint(bytes, offset);
-          offset += rVal;
-          list.add(val);
-        }
-        redWords = list;
-      }
-
-      String? activeReciterId;
-      if ((flags & (1 << 1)) != 0) {
-        if ((flags & (1 << 2)) != 0) {
-          activeReciterId = senderId;
-        } else {
-          var (rLen, rR) = decodeVarint(bytes, offset);
-          offset += rR;
-          if (rLen < 0 || offset + rLen > bytes.length) return null;
-          activeReciterId = utf8.decode(bytes.sublist(offset, offset + rLen));
-          offset += rLen;
+      String? reciter;
+      final clears = <int, int>{};
+      if (type == MaglisPacketType.snapshot) {
+        final id = r.text();
+        if (id.isNotEmpty) reciter = id;
+        for (int n = r.varint(); n > 0; n--) {
+          final ts = r.varint();
+          clears[ts] = r.varint();
         }
       }
-
-      Map<String, int>? cumulative;
-      if ((flags & (1 << 6)) != 0) {
-        var (count, r) = decodeVarint(bytes, offset);
-        offset += r;
-        if (count < 0 || count > 100000) return null;
-        final map = <String, int>{};
-        for (int i = 0; i < count; i++) {
-          if (offset >= bytes.length) return null;
-          var (kLen, rK) = decodeVarint(bytes, offset);
-          offset += rK;
-          if (kLen < 0 || offset + kLen > bytes.length) return null;
-          final k = utf8.decode(bytes.sublist(offset, offset + kLen));
-          offset += kLen;
-          if (offset >= bytes.length) return null;
-          var (v, rV) = decodeVarint(bytes, offset);
-          offset += rV;
-          map[k] = v;
+      final peers = <String>[];
+      final words = <WordJudged>[];
+      while (r.hasMore) {
+        if (type == MaglisPacketType.ping) {
+          peers.add(r.text());
+          continue;
         }
-        cumulative = map;
+        final raw = r.varint();
+        final zigzag = raw ~/ 4;
+        prev += zigzag.isOdd ? -(zigzag + 1) ~/ 2 : zigzag ~/ 2;
+        final verdict = rq.WordEvaluationVerdict.values[raw % 4];
+        final (surah, ayah, word) = QuranWordId.at(prev);
+        words.add(WordJudged(
+          surah: surah,
+          ayah: ayah,
+          wordInAyah: word,
+          verdict: verdict,
+          tajweedErrors: verdict == rq.WordEvaluationVerdict.tajweedWarning
+              ? [for (int n = r.varint(); n > 0; n--) r.error()]
+              : null,
+        ));
       }
-
-      Map<String, List<Map<String, dynamic>>>? errors;
-      if ((flags & (1 << 7)) != 0) {
-        var (eLen, rE) = decodeVarint(bytes, offset);
-        offset += rE;
-        if (eLen < 0 || offset + eLen > bytes.length) return null;
-        final rawErr = utf8.decode(bytes.sublist(offset, offset + eLen));
-        offset += eLen;
-        final decoded = jsonDecode(rawErr) as Map<String, dynamic>;
-        errors = decoded.map((k, v) => MapEntry(
-              k,
-              (v as List<dynamic>)
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList(),
-            ));
-      }
-
-      int ts = 0;
-      if (offset < bytes.length) {
-        var (tVal, rT) = decodeVarint(bytes, offset);
-        offset += rT;
-        ts = tVal;
-      }
-
-      final clampedSurah = QuranMetadata.clampSurah(surah);
-      final maxAyah = QuranMetadata.getAyahCount(clampedSurah).clamp(1, 286);
-
+      final isState = type == MaglisPacketType.snapshot ||
+          type == MaglisPacketType.recitationUpdate;
       return MaglisPacket(
         type: type,
-        seq: seq,
-        senderId: senderId,
-        page: QuranMetadata.clampPage(page),
-        surah: clampedSurah,
-        ayah: ayah.clamp(1, maxAyah),
-        activeWord: activeWord,
-        greenWords: greenWords,
-        yellowWords: yellowWords,
-        redWords: redWords,
-        activeReciterId: activeReciterId,
-        cumulative: cumulative,
-        errors: errors,
-        ts: ts == 0 ? DateTime.now().millisecondsSinceEpoch : ts,
+        senderId: sender,
+        seq: isState ? stamp : 0,
+        ts: isState ? 0 : stamp,
+        cursor: cursor,
+        words: words,
+        activeReciterId: reciter,
+        clears: clears,
+        peers: peers,
       );
     } catch (_) {
       return null;
     }
+  }
+}
+
+class _Writer {
+  final BytesBuilder bytes = BytesBuilder(copy: false);
+
+  /// Uses division, not shifts, so 41-bit timestamps survive on Flutter Web.
+  void varint(int value) {
+    int v = value;
+    while (v >= 0x80) {
+      bytes.addByte(v % 128 + 128);
+      v ~/= 128;
+    }
+    bytes.addByte(v);
+  }
+
+  void text(String value) {
+    final encoded = utf8.encode(value);
+    varint(encoded.length);
+    bytes.add(encoded);
+  }
+
+  /// Centiseconds, shifted by one so 0 means "not measured".
+  void seconds(double? value) =>
+      varint(value == null ? 0 : max(0, (value * 100).round()) + 1);
+
+  void error(rq.ReciterError e) {
+    final rule = e.expectedRule;
+    varint(e.errorType.index +
+        e.speechErrorType.index * 4 +
+        (e.durationStatus == null ? 0 : e.durationStatus!.index + 1) * 16);
+    varint(rule?.ruleId ?? 0);
+    if (rule != null) {
+      varint(switch (rule) {
+        rq.MaddRule(:final goldenLen) => goldenLen.toInt(),
+        rq.MushaddadGhunnahRule(:final ghunnaExpected) => ghunnaExpected,
+        rq.QalqalahRule(:final level) => level,
+        _ => 0,
+      });
+    }
+    text(e.expectedPh);
+    text(e.predictedPh);
+    seconds(e.expectedDuration);
+    seconds(e.actualDuration);
+  }
+}
+
+class _Reader {
+  final Uint8List _bytes;
+  int _offset = 0;
+  _Reader(this._bytes);
+
+  bool get hasMore => _offset < _bytes.length;
+  int byte() => _bytes[_offset++];
+
+  int varint() {
+    int result = 0, scale = 1, b;
+    do {
+      b = byte();
+      result += (b & 0x7F) * scale;
+      scale *= 128;
+    } while (b >= 0x80);
+    return result;
+  }
+
+  String text() {
+    final end = varint() + _offset;
+    final value = utf8.decode(_bytes.sublist(_offset, end));
+    _offset = end;
+    return value;
+  }
+
+  double? seconds() {
+    final v = varint();
+    return v == 0 ? null : (v - 1) / 100;
+  }
+
+  rq.ReciterError error() {
+    final kind = varint();
+    final ruleId = varint();
+    rq.TajweedRule? rule;
+    if (ruleId > 0) {
+      final detail = varint();
+      rule = rq.TajweedRuleFactory.instantiateFromId(
+          ruleId, rq.RecitationSpeed.normal, detail, detail);
+      // The reciter's own beat count, never the listener's speed setting.
+      if (rule is rq.MaddRule) {
+        rule = rq.MaddRule(
+            ruleType: rule.ruleType, ruleId: ruleId, goldenLen: detail);
+      }
+    }
+    final status = kind ~/ 16;
+    return rq.ReciterError(
+      errorType: rq.ErrorCategory.values[kind % 4],
+      speechErrorType: rq.SpeechErrorType.values[kind ~/ 4 % 4],
+      durationStatus:
+          status == 0 ? null : rq.TajweedDurationStatus.values[status - 1],
+      expectedPh: text(),
+      predictedPh: text(),
+      expectedRule: rule,
+      expectedDuration: seconds(),
+      actualDuration: seconds(),
+    );
   }
 }
 

@@ -233,7 +233,7 @@ class MaglisRoomDiscovery {
             } else if (sig.type == 'beacon' ||
                 sig.type == 'offer' ||
                 sig.type == 'presence_pong' ||
-                sig.type == 'floor_claim') {
+                sig.type == 'floor') {
               // Room is alive, but wait briefly so a full 4/4 host's join_reject /
               // join_ack(4) beats ambient recitation or renegotiation traffic.
               optimisticSuccessTimer ??=
