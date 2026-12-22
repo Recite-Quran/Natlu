@@ -15,7 +15,6 @@ abstract final class DialogTokens {
   static const double dialogRadius = UiRadius.sheet;
   static const double sheetRadius = UiRadius.sheet;
   static const double handleRadius = UiRadius.pill;
-  static const double cardRadius = UiRadius.lg;
   static const double buttonRadius = UiRadius.md;
   static const double pillRadius = UiRadius.pill;
 
@@ -26,9 +25,6 @@ abstract final class DialogTokens {
   // ── Insets & Sizing ──
   static const double defaultDialogMaxWidth = 404.0;
   static const double defaultSheetMaxHeightFactor = 0.88;
-
-  /// The one height every bottom sheet in the app occupies.
-  static const double sheetHeightFactor = 0.65;
 
   static const EdgeInsets dialogInsetPadding =
       EdgeInsets.symmetric(horizontal: 20, vertical: 24);
@@ -50,13 +46,6 @@ abstract final class DialogTokens {
         color: isDark
             ? Colors.white.withValues(alpha: 0.08)
             : c.border.withValues(alpha: 0.60),
-        width: 1.0,
-      );
-
-  static BorderSide sheetBorderSide(ThemeColors c, bool isDark) => BorderSide(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.08)
-            : c.border.withValues(alpha: 0.65),
         width: 1.0,
       );
 

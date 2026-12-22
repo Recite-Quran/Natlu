@@ -12,7 +12,6 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 import '../core/app_state.dart';
-import '../core/quran_coordinate.dart';
 
 enum MaglisPacketType {
   snapshot,
@@ -240,20 +239,6 @@ class MaglisBinaryPacker {
       v ~/= 128;
     }
     builder.addByte(v % 128);
-  }
-
-  static List<int> encodeVarint(int value) {
-    if (value <= 0) {
-      return const [0];
-    }
-    final bytes = <int>[];
-    int v = value;
-    while (v >= 0x80) {
-      bytes.add((v % 128) | 0x80);
-      v ~/= 128;
-    }
-    bytes.add(v % 128);
-    return bytes;
   }
 
   static (int, int) decodeVarint(Uint8List bytes, int offset) {

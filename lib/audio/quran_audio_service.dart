@@ -222,8 +222,6 @@ class VerseAudioPlayer {
 
   // Pause retention state
   bool _isPaused = false;
-  int? _pausedSurah;
-  int? _pausedAyah;
   int? _pausedWordIndex;
 
   AudioProgressCallback? onAudioProgress;
@@ -237,9 +235,6 @@ class VerseAudioPlayer {
 
   bool get isPaused => _isPaused;
   bool get isPreparingNewTrack => _isPreparingNewTrack;
-  int? get pausedSurah => _pausedSurah;
-  int? get pausedAyah => _pausedAyah;
-  int? get pausedWordIndex => _pausedWordIndex;
   bool get isPlaying => _isPlaying;
   bool get isBuffering => _isBuffering;
   bool get isSingleWordMode => _isSingleWordMode;
@@ -1032,8 +1027,6 @@ class VerseAudioPlayer {
   Future<void> pause() async {
     try {
       _isPaused = true;
-      _pausedSurah = _currentSurah;
-      _pausedAyah = _currentAyah;
       _pausedWordIndex = _activeWordIndex;
       await _player?.pause();
     } catch (e) {
@@ -1093,8 +1086,6 @@ class VerseAudioPlayer {
     _isSingleWordMode = false;
     _targetWordIndex = null;
     _targetWordEndMs = null;
-    _pausedSurah = null;
-    _pausedAyah = null;
     _pausedWordIndex = null;
     _currentSurah = null;
     _currentAyah = null;

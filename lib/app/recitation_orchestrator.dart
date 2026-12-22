@@ -80,14 +80,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   );
 
   final QuranRepository _repo = QuranRepository();
-  final EngineHealthStore _healthStore = EngineHealthStore();
   late final FallbackRecitationEngine _engine;
   final ValueNotifier<bool> _voiceSearchLoadingNotifier = ValueNotifier(false);
   final ValueNotifier<VoiceSearchResult?> _voiceSearchResultNotifier =
       ValueNotifier(null);
   StreamSubscription<bool>? _voiceSearchLoadingSub;
   StreamSubscription<VoiceSearchResult?>? _voiceSearchResultSub;
-  StreamSubscription<RecitationEvent>? _recitationEventSub;
+  StreamSubscription<EngineEvent>? _recitationEventSub;
   StreamSubscription<PageAnchorEvent>? _pageAnchorSub;
   StreamSubscription<Object>? _engineErrorSub;
 
@@ -97,19 +96,16 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
 
   bool _isInit = true;
   bool _isRecording = false;
+
+  /// The user pressed Stop and nothing else since: the last words of the take
+  /// may still be on their way.
+  bool _isFinishingTake = false;
   String _initStatus = 'Starting…';
   bool _isToggling = false; // Prevents double-tap hardware crashes
   bool _isStartingRecording = false;
   bool _recordCancelRequested = false;
   bool _isEngineLoading =
       false; // Tracks if ASR is compiling/extracting when user presses record
-  bool _isCancellingEngineDownload = false;
-
-  /// Startup warm-up in flight. Record presses join it instead of racing it
-  /// with a second client/storage probe; on web every duplicate probe can
-  /// re-fetch the hosted SDK loader.
-  Future<void>? _engineWarmUp;
-  bool _isEngineWarmUpRunning = false;
   bool _isVoiceSearching = false;
   bool _isVoiceSearchPaused = false;
   bool _voiceSearchCancelRequested = false;
@@ -161,26 +157,15 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       initialConfig: AppState.instance.trackerConfig,
       initialTajweed: AppState.instance.currentMode == AppMode.tajweed,
       ignoreSearchPrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم'],
-      healthStore: _healthStore,
       isOnlineCheck: _checkHasInternet,
-      isCaptureActive: () =>
-          _isRecording || _isVoiceSearching || _isToggling || _isEngineLoading,
-      isMicStreaming: () => _isRecording || _isVoiceSearching,
-      currentCoordinate: () => (
-        surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
-        ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
-      ),
-      onCaptureStoppedForFallback: (_) {
-        if (!mounted) return;
-        _resetActiveCaptureOnEngineError();
-      },
+      isCaptureActive: () => _isRecording || _isVoiceSearching || _isToggling,
       onEngineModeChanged: (usingFallback, reason) {
         AppState.instance.setUsingFallback(usingFallback);
         _log(
           'ASR',
           usingFallback
-              ? '↪️ Switched to offline recite_quran fallback ($reason)'
-              : '✅ Primary TajweedFormer engine restored',
+              ? '↪️ Using offline recite_quran fallback (${reason ?? 'Primary not ready'})'
+              : '✅ Using Primary TajweedFormer engine',
         );
         if (mounted) setState(() {});
       },
@@ -188,14 +173,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     AppState.instance.setUsingFallback(_engine.isUsingFallback);
     _engineErrorSub = _engine.onEngineError.listen((err) {
       if (!mounted) return;
-      if (EngineHealthStore.isBenignLifecycle(err)) {
-        return;
-      }
       _resetActiveCaptureOnEngineError();
       if (err is TajweedError) {
-        if (_isCorruptModelError(err)) {
-          unawaited(_engine.removeCachedModels());
-        }
         AppState.instance.showSdkErrorBanner(err);
       } else {
         AppState.instance.showEngineSetupErrorBanner();
@@ -386,15 +365,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           ? DateTime.now().difference(_maglisPausedAt!)
           : Duration.zero;
       _maglisPausedAt = null;
-      if (_engine.isUsingFallback && !_isRecording && !_isVoiceSearching) {
-        unawaited(
-          _engine.tryRecoverPrimaryInBackground(
-            fromConnectivityRestored:
-                _engine.healthStore.canProbeOnConnectivityRestored,
-            currentAppVersion: _appVersion,
-          ),
-        );
-      }
+      if (!_isRecording && !_isVoiceSearching) _engine.refreshPrimary();
       _maglisIdleTimer?.cancel();
       _maglisIdleTimer = null;
       bool leftSoloTimeout = false;
@@ -526,25 +497,20 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     );
   }
 
-  void _onRecitationEvent(RecitationEvent event) {
-    if (!mounted || _ctrl == null || !_isRecording) return;
+  void _onRecitationEvent(EngineEvent event) {
+    if (!mounted || _ctrl == null) return;
+    if (!_isRecording && !_isFinishingTake) return;
     switch (event) {
-      case WordPlacementEvent():
+      case WordPlaced():
         _onWordPlaced(event);
-      case WordVerdictEvent():
+      case WordJudged():
         _onWordVerdict(event);
-      case AutoReanchorEvent():
-        if (event.surah > 0 && event.ayah > 0) {
-          _ctrl!.applyAutoReanchored(event);
-        }
-      case AyahCompletedEvent():
-        break;
+      case CursorReanchored():
+        _ctrl!.applyAutoReanchored(event);
     }
   }
 
-  void _onWordPlaced(WordPlacementEvent e) {
-    if (e.surah <= 0 || e.ayah <= 0) return;
-
+  void _onWordPlaced(WordPlaced e) {
     final int wordCount = _repo.isLoaded
         ? _repo.getVerse(e.surah, e.ayah).wordCount
         : 0;
@@ -584,8 +550,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
   }
 
-  void _onWordVerdict(WordVerdictEvent e) {
-    if (e.surah <= 0 || e.ayah <= 0) return;
+  void _onWordVerdict(WordJudged e) {
     _ctrl!.applyWordVerdict(e);
 
     if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
@@ -740,9 +705,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _engine.setTarget(surah: nextSurah, ayah: 1);
   }
 
-  static bool _isCorruptModelError(TajweedError err) =>
-      EngineHealthStore.classify(err) == SdkFailureCategory.corruptLocalModel;
-
   @override
   void dispose() {
     AppState.instance.tajweedConfigNotifier.removeListener(
@@ -817,6 +779,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
             bool clearTargetSurah = true,
           }) {
             _clearOnFirstPageAnchor = false;
+            _isFinishingTake = false;
             _engine.setTarget(surah: surah, ayah: ayah);
             if (ayah != null) {
               unawaited(AppState.instance.saveLastPosition(surah, ayah));
@@ -824,16 +787,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           };
       _syncMaglisBroadcastListeners();
       unawaited(ensureQuranRepositoryLoaded(_repo));
-      await _healthStore.load(currentAppVersion: _appVersion);
-      if (_healthStore.lastErrorCode == 'StateError' &&
-          _healthStore.isInCooldown) {
-        await _healthStore.clearCooldownForProbe();
-      }
-      final Future<void> syncFuture = (_engine.isPrimaryConfigured &&
-              !_healthStore.isInCooldown &&
-              !_healthStore.isDownloadDeferred)
-          ? _syncEngineWithController(surah: initialSurah)
-          : Future<void>.value();
+      final syncFuture = _syncEngineWithController(surah: initialSurah);
       if (kDebugMode && _quranLabSample) {
         unawaited(
           syncFuture.whenComplete(() async {
@@ -842,9 +796,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           }),
         );
       } else {
-        final warmUp = _warmUpEngine();
-        _engineWarmUp = warmUp;
-        unawaited(warmUp);
+        unawaited(syncFuture.catchError((_) {}));
+        unawaited(_engine.warmUp());
       }
 
       if (mounted) setState(() => _isInit = false);
@@ -892,8 +845,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
   }
 
-  /// Ensures the active ASR engine (Primary or seamless offline Fallback) and
-  /// reference metadata are ready before capture.
   Future<bool> _confirmPrimaryModelDownload() async {
     if (mounted) setState(() => _isEngineLoading = false);
     if (!mounted) return false;
@@ -902,18 +853,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       setState(() => _isEngineLoading = true);
     }
     return accepted;
-  }
-
-  Future<void> _warmUpEngine() async {
-    if (!mounted || _engine.isInitialized) return;
-    _isEngineWarmUpRunning = true;
-    try {
-      await _engine.warmUpInBackground(currentAppVersion: _appVersion);
-    } catch (_) {
-      // Best effort: the record press retries preparation if this failed.
-    } finally {
-      _isEngineWarmUpRunning = false;
-    }
   }
 
   Future<void> _runDebugSampleClip() async {
@@ -932,84 +871,36 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
   }
 
-  Future<bool> _ensureEngineReady({bool syncTarget = true}) async {
-    final progressTracker = ModelDownloadProgressTracker();
-
-    if (!_engine.isInitialized) {
-      if (mounted) {
-        setState(() => _isEngineLoading = true);
-      }
-      try {
-        // Join the startup warm-up instead of racing it with another client
-        // creation + storage probe. On web every duplicate probe can re-fetch
-        // the hosted SDK loader and delay the mic.
-        final warmUp = _engineWarmUp;
-        if (warmUp != null) {
-          try {
-            await warmUp;
-          } catch (_) {}
-        }
-        final ready = await _engine.prepareForCapture(
-          currentAppVersion: _appVersion,
-          confirmModelDownload: _confirmPrimaryModelDownload,
-          onDownloadProgress: progressTracker.onProgress,
-        );
-        if (!ready) return false;
-      } on TajweedError catch (e, stack) {
-        if (e.code == TajweedErrorCode.cancelled) {
-          return false;
-        }
-        if (_isCorruptModelError(e)) {
-          unawaited(_engine.removeCachedModels());
-        }
-        _log(
-          'SDK',
-          '❌ Quran Lab SDK initialization failed (${e.code}): ${e.message} | fix: ${e.fix}\n$stack',
-        );
+  /// Readies the best engine available right now (see
+  /// [FallbackRecitationEngine.prepareForCapture]) and syncs its tracker.
+  Future<bool> _ensureEngineReady() async {
+    if (!_engine.isInitialized && mounted) {
+      setState(() => _isEngineLoading = true);
+    }
+    try {
+      final ready = await _engine.prepareForCapture(
+        confirmModelDownload: _confirmPrimaryModelDownload,
+        onDownloadProgress: ModelDownloadProgressTracker().onProgress,
+      );
+      if (!ready) return false;
+      await _syncEngineWithController(syncTarget: false);
+      return _engine.isInitialized;
+    } catch (e, stack) {
+      _log('SDK', '❌ No recitation engine could start: $e\n$stack');
+      if (e is TajweedError) {
         AppState.instance.showSdkErrorBanner(e);
-        return false;
-      } catch (e, stack) {
-        _log('SDK', '❌ Engine initialization failed: $e\n$stack');
+      } else {
         AppState.instance.showEngineSetupErrorBanner();
-        return false;
-      } finally {
-        AppState.instance.resetModelDownload();
-        if (mounted) {
-          setState(() => _isEngineLoading = false);
-        }
-        _isCancellingEngineDownload = false;
       }
-    } else if (!PlatformCapabilities.isWeb && _engine.isUsingFallback) {
+      return false;
+    } finally {
+      AppState.instance.resetModelDownload();
       if (mounted) {
-        setState(() => _isEngineLoading = true);
-      }
-      try {
-        await _engine.offerUncachedPrimaryUpgradeIfEligible(
-          currentAppVersion: _appVersion,
-          confirmModelDownload: _confirmPrimaryModelDownload,
-          onDownloadProgress: progressTracker.onProgress,
-        );
-      } catch (e, stack) {
-        _log('SDK', '⚠️ Primary upgrade check safely fell back: $e\n$stack');
-      } finally {
-        AppState.instance.resetModelDownload();
-        if (mounted) {
-          setState(() => _isEngineLoading = false);
-        }
-        _isCancellingEngineDownload = false;
+        setState(() => _isEngineLoading = false);
+      } else {
+        _isEngineLoading = false;
       }
     }
-
-    final int? targetSurah = syncTarget
-        ? ((_ctrl?.targetSurah ?? 0) > 0
-            ? _ctrl!.targetSurah
-            : AppState.instance.lastSurah)
-        : null;
-    await _syncEngineWithController(
-      surah: targetSurah,
-      syncTarget: syncTarget,
-    );
-    return _engine.isInitialized;
   }
 
   Future<bool> _ensureMicPermission(PermissionReason reason) async {
@@ -1096,11 +987,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
             ),
           );
         },
-        onChunk: (chunk, isFinal) {
+        onChunk: (chunk) {
           // Software mute: drop mic frames while verse audio is playing or recording is inactive
           // so the AI model never hears the phone speaker or accepts input!
           if (QuranAudioService.instance.isPlaying || !_isRecording) return;
-          _engine.transcribe(chunk, isFinal: isFinal);
+          _engine.transcribe(chunk);
         },
       );
       if (!_isRecording || _recordCancelRequested || !mounted) {
@@ -1145,20 +1036,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   /// Toggles recording on/off with hardware-safe locking.
   Future<void> _toggleRecord() async {
     if (_isEngineLoading) {
-      // A cached startup warm-up is not a cancellable download: let the press
-      // that woke it finish instead of switching engines underneath it.
-      if (_isEngineWarmUpRunning || _isCancellingEngineDownload) return;
-      _recordCancelRequested = true;
-      _isCancellingEngineDownload = true;
-      AppState.instance.resetModelDownload();
-      unawaited(
-        _engine.cancelDownloadAndUseFallback().whenComplete(() {
-          _isCancellingEngineDownload = false;
-          if (mounted) {
-            setState(() => _isEngineLoading = false);
-          }
-        }),
-      );
+      // Only a download is worth cancelling; anything else is about to start
+      // the take this press would ask for.
+      if (_engine.isDownloading) {
+        _recordCancelRequested = true;
+        AppState.instance.resetModelDownload();
+        unawaited(_engine.cancelPendingDownload());
+      }
       return;
     }
     if (_isToggling) {
@@ -1192,8 +1076,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         } else {
           _isRecording = false;
         }
-        _engine.cancelPageAnchor();
-        _engine.finalize();
+        _isFinishingTake = true;
+        unawaited(_engine.finishTake());
         await _audio.stop();
         if (MaglisController.instance.inSession) {
           _broadcastMaglisProgress();
@@ -1207,10 +1091,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           unawaited(MaglisPlatform.setSpeaker(true));
         }
         // Screen remains awake continuously
-        unawaited(
-          _engine.tryRecoverPrimaryAfterCapture(currentAppVersion: _appVersion),
-        );
+        _engine.refreshPrimary();
       } else {
+        _isFinishingTake = false;
         _isStartingRecording = true;
         _recordCancelRequested = false;
 
@@ -1220,7 +1103,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         if (_recordCancelRequested || !mounted) return;
 
         // Ensure engine is ready without forcing a pre-anchor target.
-        if (!await _ensureEngineReady(syncTarget: false)) {
+        if (!await _ensureEngineReady()) {
           return;
         }
         if (_recordCancelRequested || !mounted) {
@@ -1533,6 +1416,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     unawaited(QuranAudioService.instance.stop());
     if (_isVoiceSearching || _isToggling) return;
     _isToggling = true;
+    _isFinishingTake = false;
     _voiceSearchCancelRequested = false;
 
     try {
@@ -1540,7 +1424,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         return;
       }
 
-      if (!await _ensureEngineReady(syncTarget: false)) {
+      if (!await _ensureEngineReady()) {
         return;
       }
 
@@ -1570,9 +1454,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       try {
         await _audio.start(
           inMaglisSession: MaglisController.instance.inSession,
-          onChunk: (chunk, isFinal) {
+          onChunk: (chunk) {
             if (!_isVoiceSearchPaused && !_voiceSearchCancelRequested) {
-              _engine.transcribe(chunk, isFinal: isFinal);
+              _engine.transcribe(chunk);
             }
           },
         );
@@ -1645,9 +1529,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
 
         AppState.instance.showAyahNotFoundBanner();
       }
-      unawaited(
-        _engine.tryRecoverPrimaryAfterCapture(currentAppVersion: _appVersion),
-      );
+      _engine.refreshPrimary();
     } catch (e) {
       _log('VOICE_SEARCH', '❌ STOP ERROR: $e');
     } finally {

@@ -13,23 +13,6 @@ import 'web/mushaf_web_storage.dart'
     if (dart.library.js_interop) 'web/mushaf_web_storage_web.dart'
     as web_storage;
 
-/// Typed word reference within a Mushaf page for recitation tracking.
-class MushafWordRef {
-  final int surah;
-  final int ayah;
-  final int wordIndex1;
-  final int wordIndex0;
-  final String text;
-
-  const MushafWordRef({
-    required this.surah,
-    required this.ayah,
-    required this.wordIndex1,
-    required this.wordIndex0,
-    required this.text,
-  });
-}
-
 /// High-performance data provider for the Mushaf layout backed by pristine qvp_flutter.
 /// On Web, manages on-demand CDN streaming, IndexedDB persistence, and pre-rasterization.
 /// On Native, manages isolate archive extraction and local filesystem page access.
@@ -516,78 +499,5 @@ class MushafProvider {
       AppState.instance.saveMushafPage(mappedPage);
     }
     return mappedPage;
-  }
-
-  MushafWordRef? getLastWordOnPage(int pageNumber) {
-    final page = _pageCache[pageNumber];
-    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
-      final w = page.words.last;
-      return MushafWordRef(
-        surah: w.surah,
-        ayah: w.ayah,
-        wordIndex1: w.word,
-        wordIndex0: w.word - 1,
-        text: w.text,
-      );
-    }
-    final r = _atlas?.pageRange(pageNumber);
-    if (r != null) {
-      return MushafWordRef(
-        surah: r.last.$1,
-        ayah: r.last.$2,
-        wordIndex1: 1,
-        wordIndex0: 0,
-        text: '',
-      );
-    }
-    return null;
-  }
-
-  /// Returns all (surah, ayah) pairs present on [pageNumber] in sequential reading order.
-  List<(int surah, int ayah)> getAyahsOnPage(int pageNumber) {
-    if (!QuranMetadata.isValidPage(pageNumber)) return const [];
-
-    // 1. Prefer vector page word list if already loaded in memory
-    final page = _pageCache[pageNumber];
-    if (page != null && !page.isDisposed && page.words.isNotEmpty) {
-      final List<(int surah, int ayah)> result = [];
-      final Set<int> seen = {};
-      for (final w in page.words) {
-        if (w.surah <= 0 || w.ayah <= 0) continue;
-        final key = (w.surah << 16) | w.ayah;
-        if (seen.add(key)) {
-          result.add((w.surah, w.ayah));
-        }
-      }
-      if (result.isNotEmpty) return result;
-    }
-
-    // 2. Fall back to Atlas pageRange
-    if (!_isReady || _atlas == null) return const [];
-    final r = _atlas!.pageRange(pageNumber);
-    if (r == null) return const [];
-
-    final first = r.first;
-    final last = r.last;
-    final List<(int surah, int ayah)> result = [];
-
-    if (first.$1 == last.$1) {
-      for (int a = first.$2; a <= last.$2; a++) {
-        result.add((first.$1, a));
-      }
-    } else {
-      for (int a = first.$2; a <= QuranMetadata.getAyahCount(first.$1); a++) {
-        result.add((first.$1, a));
-      }
-      for (int s = first.$1 + 1; s < last.$1; s++) {
-        for (int a = 1; a <= QuranMetadata.getAyahCount(s); a++) {
-          result.add((s, a));
-        }
-      }
-      for (int a = 1; a <= last.$2; a++) {
-        result.add((last.$1, a));
-      }
-    }
-    return result;
   }
 }

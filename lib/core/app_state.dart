@@ -11,6 +11,7 @@ import 'dart:ui' as ui;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show
         MatchingStrictness,
+        ReanchorPolicy,
         RecitationSpeed,
         TajweedConfig,
         TajweedError,
@@ -382,14 +383,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void toggleMushafMode() async {
-    isMushafMode = !isMushafMode;
-    mushafModeNotifier.value = isMushafMode;
-    notifyListeners();
-    final prefs = await _getPrefs();
-    await prefs.setBool('mushafMode', isMushafMode);
-  }
-
   void setMushafMode(bool value) async {
     if (isMushafMode != value) {
       isMushafMode = value;
@@ -540,16 +533,17 @@ class AppState extends ChangeNotifier {
   }
 
   // ── Primary Engine Tracker Configuration ───────────────────────────────────
-  // Primary (`quran_tarteel`) uses the balanced `general` preset by default
-  // (with normal speed in Tajweed and fast speed in Dictation). The offline
-  // fallback engine (`LegacyRecitationEngine`) owns its own isolated
-  // `recite_quran` config.
+  // Primary (`quran_tarteel`) uses `strict` matching; local lookback targets
+  // skipped & tajweed warnings only (default), and global auto-reanchor stays
+  // forward-only so green words are never rewound. The offline fallback engine
+  // (`LegacyRecitationEngine`) owns its own isolated `recite_quran` config.
   TrackerConfig get trackerConfig => TrackerConfig(
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
     matchingStrictness: MatchingStrictness.strict,
     enableAutoReanchor: true,
+    reanchor: const ReanchorPolicy(allowBackward: false),
     tajweed: _tajweedConfig,
     enableDebugLogs: kDebugMode,
   );
@@ -657,13 +651,6 @@ class AppState extends ChangeNotifier {
         customDuration: const Duration(milliseconds: 3600),
       ),
     );
-  }
-
-  /// Immediately dismisses the audio error banner.
-  void dismissAudioError() {
-    if (currentBanner?.id == 'audio_error') {
-      dismissBanner();
-    }
   }
 
   /// Dispatches the modern Ayah Not Found banner (replacing old SnackBar).
@@ -1556,7 +1543,6 @@ abstract final class QuranMetadata {
 /// Dedicated high-performance typography formatter for Eastern Arabic numbers and Quran text.
 abstract final class QuranTypography {
   static const String quranWordsFont = 'HafsSmart';
-  static const String uiFontFamily = 'cairo';
   static const List<String> _easternDigits = [
     '٠',
     '١',
@@ -1609,4 +1595,26 @@ abstract final class QuranTypography {
     final normalized = toWesternDigits(input);
     return isArabic ? toArabicDigits(normalized) : normalized;
   }
+}
+
+/// Compact 32-bit integer packing for Quran word and ayah coordinates.
+///
+/// Matches the wire key layout used by `Maglis` packets and `HighlightingController`.
+abstract final class QuranCoordinate {
+  static int packWordKey(int surah, int ayah, int word0) =>
+      ((surah & 0xFF) << 20) | ((ayah & 0xFFF) << 8) | (word0 & 0xFF);
+
+  static (int surah, int ayah, int word0) unpackWordKey(int key) => (
+        (key >> 20) & 0xFF,
+        (key >> 8) & 0xFFF,
+        key & 0xFF,
+      );
+
+  static int packAyahKey(int surah, int ayah) =>
+      ((surah & 0xFFFF) << 16) | (ayah & 0xFFFF);
+
+  static (int surah, int ayah) unpackAyahKey(int key) => (
+        (key >> 16) & 0xFFFF,
+        key & 0xFFFF,
+      );
 }

@@ -104,20 +104,6 @@ class OnboardingCoach extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Dismisses the currently visible main-screen tip.
-  void dismissActiveMainTip({bool markAsSeen = true}) {
-    final current = _activeMainTip;
-    if (current == null) return;
-    _activeMainTip = null;
-    if (markAsSeen) {
-      _seen.add(current);
-      SharedPreferences.getInstance().then((prefs) {
-        prefs.setBool('$_kPrefix${current.name}', true);
-      });
-    }
-    notifyListeners();
-  }
-
   /// Resets all tutorial flags (useful for settings reset or testing).
   Future<void> resetAll() async {
     _seen.clear();

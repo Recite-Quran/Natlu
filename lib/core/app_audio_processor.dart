@@ -15,7 +15,6 @@ class AppAudioProcessor {
 
   static const int recordSampleRate = 16000;
   static const int numChannels = 1;
-  static const int bytesPerSample = 2; // 16-bit PCM
   static const int _silentSampleThreshold = recordSampleRate * 2; // 2.0s exact digital zeros
   int _consecutiveZeroSamples = 0;
   bool _silentCallbackFired = false;
@@ -67,7 +66,7 @@ class AppAudioProcessor {
   }
 
   Future<void> start({
-    required void Function(Int16List chunk, bool isFinal) onChunk,
+    required void Function(Int16List chunk) onChunk,
     bool inMaglisSession = false,
     void Function()? onSilentCaptureDetected,
   }) async {
@@ -127,7 +126,7 @@ class AppAudioProcessor {
                 _consecutiveZeroSamples = 0;
               }
             }
-            onChunk(samples, false);
+            onChunk(samples);
           }
         },
         cancelOnError: false,

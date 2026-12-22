@@ -28,7 +28,6 @@ abstract final class UiRadius {
   // Legacy aliases kept so existing call sites read naturally.
   static const double button = md;
   static const double card = lg;
-  static const double dialog = sheet;
 }
 
 /// Shared motion tokens — one duration set for the whole app.
@@ -43,8 +42,6 @@ abstract final class UiMotion {
   static const Duration sheetOut = Duration(milliseconds: 160);
 
   static const Curve curve = Cubic(0.05, 0.7, 0.1, 1.0); // emphasized decelerate
-  static const Curve accelerate = Cubic(0.3, 0.0, 0.8, 0.15);
-  static const Curve spring = Curves.easeOutBack;
 
   /// The single [AnimationStyle] every bottom sheet in the app shares.
   static const AnimationStyle sheetAnimation = AnimationStyle(

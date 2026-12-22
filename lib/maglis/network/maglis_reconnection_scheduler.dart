@@ -103,19 +103,9 @@ class MaglisReconnectionScheduler {
     }
   }
 
-  void resetRelay(String relay) {
-    _timers.remove(relay)?.cancel();
-    _states[relay]?.reset();
-  }
-
   void recordSuccess(String relay) {
     _timers.remove(relay)?.cancel();
     (_states[relay] ??= MaglisReconnectionState()).recordSuccess();
-  }
-
-  void cancelRelay(String relay) {
-    _timers.remove(relay)?.cancel();
-    _states.remove(relay);
   }
 
   void cancelAll() {

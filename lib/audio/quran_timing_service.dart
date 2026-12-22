@@ -147,9 +147,6 @@ class QuranTimingService {
 
   static String? _cachedTimingsDirPath;
 
-  /// Returns the persistent local disk cache file for a Surah's timing JSON.
-  Future<File?> getDiskCacheFileForSurah(int surah) async => _getDiskCacheFile(surah);
-
   Future<File?> _getDiskCacheFile(int surah) async {
     if (kIsWeb) return null;
     try {
@@ -243,11 +240,6 @@ class QuranTimingService {
     })());
 
     return completer.future;
-  }
-
-  Future<AyahTiming?> ensureAyahLoaded(int surah, int ayah) async {
-    final surahTiming = await ensureSurahLoaded(surah);
-    return surahTiming?.getAyah(ayah);
   }
 
   Future<SurahTiming?> _fetchSurahTiming(int surah) async {
@@ -428,18 +420,5 @@ class QuranTimingService {
     final surahTiming = getSurahTiming(surah);
     final ayahTiming = surahTiming?.getAyah(ayah);
     return ayahTiming?.getWordIndexAtMs(positionMs);
-  }
-
-  /// Backward-compatible lookup by seconds.
-  int? getActiveWordIndex({
-    required int surah,
-    required int ayah,
-    required double positionSeconds,
-  }) {
-    return getActiveWordIndexAtMs(
-      surah: surah,
-      ayah: ayah,
-      positionMs: (positionSeconds * 1000).round(),
-    );
   }
 }

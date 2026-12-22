@@ -5,7 +5,6 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../maglis_core.dart';
 import 'maglis_config_manager.dart';
 import 'maglis_media_helper.dart';
-import 'maglis_participant.dart';
 
 /// MaglisPeerSession
 ///
@@ -228,11 +227,6 @@ class MaglisPeerSession {
         unawaited(cleanupPeer(peerId));
       }
     });
-  }
-
-  Future<T> runPeerExclusive<T>(String peerId, Future<T> Function() block) {
-    if (disposed) return Future.error(const _PeerTaskCancelledException());
-    return _taskQueue.run(peerId, block);
   }
 
   Future<void> _runPeerVoid(
@@ -1775,4 +1769,33 @@ class _QueuedTask {
   final Future<void> Function() action;
   final Completer completer;
   _QueuedTask({required this.action, required this.completer});
+}
+
+/// CallingIceStateHandler
+///
+/// Line-for-line port of noscall's CallingIceStateHandler.
+typedef CallingIceConnected = FutureOr<void> Function();
+typedef CallingIceHangup = FutureOr<void> Function();
+
+class CallingIceStateHandler {
+  const CallingIceStateHandler();
+
+  Future<void> handle(
+    RTCIceConnectionState connectionState, {
+    required CallingIceConnected onConnected,
+    required CallingIceHangup onHangup,
+  }) async {
+    switch (connectionState) {
+      case RTCIceConnectionState.RTCIceConnectionStateConnected:
+      case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+        await onConnected();
+        break;
+      case RTCIceConnectionState.RTCIceConnectionStateFailed:
+      case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
+        await onHangup();
+        break;
+      default:
+        break;
+    }
+  }
 }

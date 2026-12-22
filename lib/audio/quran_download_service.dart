@@ -56,49 +56,6 @@ class QuranDownloadService {
     } catch (_) {}
   }
 
-  /// Checks if a single Ayah audio file is cached locally on disk.
-  static Future<bool> isAyahDownloaded(int surah, int ayah) async {
-    if (kIsWeb) return false;
-    try {
-      final cached = await VerseAudioPlayer.getCachedFileNames();
-      return cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, ayah));
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// All 114 Surah timing files are pre-bundled in assets (0ms, 100% offline).
-  static Future<bool> isSurahTimingDownloaded(int surah) async => true;
-
-  /// Checks if an entire Surah (all Ayah audio files) is completely downloaded.
-  static Future<bool> isSurahDownloaded(int surah) async {
-    if (kIsWeb) return false;
-    final int maxAyahs = QuranMetadata.getAyahCount(surah);
-    if (maxAyahs <= 0) return false;
-
-    final cached = await VerseAudioPlayer.getCachedFileNames();
-    for (int a = 1; a <= maxAyahs; a++) {
-      if (!cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /// Returns the number of cached Ayahs for a given Surah.
-  static Future<int> getDownloadedAyahsCount(int surah) async {
-    if (kIsWeb) return 0;
-    final int maxAyahs = QuranMetadata.getAyahCount(surah);
-    final cached = await VerseAudioPlayer.getCachedFileNames();
-    int count = 0;
-    for (int a = 1; a <= maxAyahs; a++) {
-      if (cached.contains(VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
-        count++;
-      }
-    }
-    return count;
-  }
-
   /// High-performance batch check of all 114 Surahs via in-memory cached file index.
   static Future<({Set<int> downloadedSurahs, Map<int, double> remainingMb})> getCachedStatus() async {
     final Set<int> downloaded = {};
@@ -142,11 +99,6 @@ class QuranDownloadService {
     return (downloadedSurahs: downloaded, remainingMb: remaining);
   }
 
-  /// Returns the set of Surah numbers (1..114) that are fully cached on disk.
-  static Future<Set<int>> getDownloadedSurahs() async {
-    return (await getCachedStatus()).downloadedSurahs;
-  }
-
   /// Estimates download size in megabytes for a list of Surahs based on Ayah counts.
   static double estimateSizeMb(Iterable<int> surahs) {
     int totalAyahCount = 0;
@@ -154,16 +106,6 @@ class QuranDownloadService {
       totalAyahCount += QuranMetadata.getAyahCount(s);
     }
     return (totalAyahCount * _avgAyahSizeKb) / 1024.0;
-  }
-
-  /// Calculates remaining size in MB by skipping already downloaded Ayahs.
-  static Future<double> calculateRemainingMb(Iterable<int> surahs) async {
-    final status = await getCachedStatus();
-    double total = 0.0;
-    for (final s in surahs) {
-      total += status.remainingMb[s] ?? 0.0;
-    }
-    return total;
   }
 
   /// Starts or resumes batch downloading of the specified [surahs].

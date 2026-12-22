@@ -22,7 +22,20 @@ class LegacyRecitationEngine extends RecitationEngine {
         reanchorStallThreshold: 100,
       );
 
+  /// The recognizer answers every chunk, in silence too, but its worker cannot
+  /// tell when it died. This much audio and time without an answer means it did.
+  static const int _maxUnansweredSamples = 10 * 16000;
+  static const Duration _answerTimeout = Duration(seconds: 12);
+
+  /// Silence that pushes the last word out of the model, and the time given to
+  /// it and the matcher to answer.
+  static const int _tailSamples = 16000;
+  static const Duration _tailAnswerTime = Duration(milliseconds: 800);
+
   final QuranRepository uiRepository;
+  final Duration _effectiveAnswerTimeout;
+  final Stopwatch _sinceAnswer = Stopwatch();
+  int _unansweredSamples = 0;
 
   final rq_legacy.SherpaEngine _sherpa;
   final rq_legacy.PhonemeAlignmentIsolate _isolate;
@@ -34,7 +47,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   Future<void>? _sherpaInitFuture;
   bool _sherpaInitInFlight = false;
 
-  rq_legacy.TrackerConfig _trackerConfig;
+  final rq_legacy.TrackerConfig _trackerConfig;
   TajweedConfig _tajweedConfig;
   bool _isTajweed;
   bool _disposed = false;
@@ -44,16 +57,19 @@ class LegacyRecitationEngine extends RecitationEngine {
   int _targetSurah = 0;
   int _targetAyah = 1;
   int _currentAyahHint = 1;
+
+  /// The furthest word reached since the target was set. `recite_quran` may
+  /// re-anchor to an earlier word and has no option against it.
+  int _furthestWord = -1;
   int _targetEpoch = 0;
   List<rq_legacy.ContinuousQuranWord> _surahWords = const [];
 
   bool _expectingNewSegment = false;
   String _lastProcessedText = '';
 
-  int _eventSeq = 0;
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
-  final _eventCtrl = StreamController<RecitationEvent>.broadcast();
+  final _eventCtrl = StreamController<EngineEvent>.broadcast();
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
@@ -73,7 +89,9 @@ class LegacyRecitationEngine extends RecitationEngine {
     rq_legacy.SherpaEngine? sherpaEngine,
     rq_legacy.PhonemeAlignmentIsolate? alignmentIsolate,
     rq_legacy.QuranRepository? legacyRepository,
-  })  : _trackerConfig = fallbackConfig ?? defaultConfig,
+    @visibleForTesting Duration? answerTimeout,
+  })  : _effectiveAnswerTimeout = answerTimeout ?? _answerTimeout,
+        _trackerConfig = fallbackConfig ?? defaultConfig,
         _tajweedConfig = initialTajweedConfig,
         _isTajweed = initialTajweed,
         _sherpa = sherpaEngine ?? rq_legacy.SherpaEngine(),
@@ -82,18 +100,12 @@ class LegacyRecitationEngine extends RecitationEngine {
     _tokenProcessor = rq_legacy.AsrTokenProcessor(config: _trackerConfig);
     _sherpaSub = _sherpa.transcriptionStream.listen(
       _onSherpaTranscription,
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_disposed && !_errorCtrl.isClosed) {
-          _errorCtrl.add(error);
-        }
-      },
+      onError: (Object error, StackTrace _) => _reportError(error),
     );
   }
 
   @override
   bool get isInitialized => _sherpa.isInitialized;
-  @override
-  TajweedSharing? get sharing => null;
 
   @visibleForTesting
   rq_legacy.TrackerConfig get trackerConfig => _trackerConfig;
@@ -109,7 +121,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   Stream<({String text, bool isFinal})> get onTranscript =>
       _transcriptCtrl.stream;
   @override
-  Stream<RecitationEvent> get onRecitationEvent => _eventCtrl.stream;
+  Stream<EngineEvent> get onRecitationEvent => _eventCtrl.stream;
   @override
   Stream<PageAnchorEvent> get onPageAnchored =>
       const Stream<PageAnchorEvent>.empty();
@@ -253,13 +265,34 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   @override
-  void transcribe(Int16List audioChunk, {bool isFinal = false}) {
+  void transcribe(Int16List audioChunk) {
     if (_disposed) return;
     final floatChunk = Float32List(audioChunk.length);
     for (int i = 0; i < audioChunk.length; i++) {
       floatChunk[i] = audioChunk[i] / 32768.0;
     }
-    _sherpa.transcribe(floatChunk, isFinal: isFinal);
+    _sherpa.transcribe(floatChunk);
+    if (!kIsWeb && _sherpa.isInitialized) _expectAnswer(audioChunk.length);
+  }
+
+  /// Both samples and time count, so that neither a burst of replayed audio nor
+  /// a pause of the reciter looks like a dead worker.
+  void _expectAnswer(int samples) {
+    if (_unansweredSamples == 0) {
+      _sinceAnswer
+        ..reset()
+        ..start();
+    }
+    _unansweredSamples += samples;
+    if (_unansweredSamples > _maxUnansweredSamples &&
+        _sinceAnswer.elapsed > _effectiveAnswerTimeout) {
+      _unansweredSamples = 0;
+      _reportError(TimeoutException('The offline engine stopped answering.'));
+    }
+  }
+
+  void _reportError(Object error) {
+    if (!_disposed && !_errorCtrl.isClosed) _errorCtrl.add(error);
   }
 
   @override
@@ -271,68 +304,45 @@ class LegacyRecitationEngine extends RecitationEngine {
     _expectingNewSegment = true;
   }
 
-  /// Note: [rq_legacy.SherpaEngine.flushThenReset] on IO increments
-  /// `currentStreamEpoch` without incrementing `isolateStreamEpoch` because
-  /// `SherpaFlushCommand` is a no-op in the Sherpa isolate. Delegating to
-  /// [resetBuffer] keeps both epochs synchronized.
+  /// The model decodes in strides of 480 ms, so the last word stays inside it
+  /// until more audio comes: silence pushes it out. The package's own ways do
+  /// not serve here. `flushThenReset` does nothing in its worker, and `isFinal`
+  /// closes the stream, which takes no audio afterwards.
   @override
-  void flushThenReset() => resetBuffer();
+  Future<void> finishTake() async {
+    if (_disposed || !_trackingActive || !isInitialized) return;
+    transcribe(Int16List(_tailSamples));
+    await Future<void>.delayed(_tailAnswerTime);
+  }
 
   @override
-  void setTarget({required int surah, int? ayah}) {
+  void setTarget({required int surah, int? ayah, int wordInAyah = 0}) {
     if (_disposed || surah < 1 || surah > 114) return;
     final int nextAyah = (ayah != null && ayah > 0) ? ayah : 1;
     final int seq = ++_targetEpoch;
     _trackingActive = true;
 
     if (_isolateStarted && _repo != null && _targetSurah == surah && _surahWords.isNotEmpty) {
-      _jumpWithinLoadedSurah(surah, nextAyah);
+      _jumpWithinLoadedSurah(surah, nextAyah, wordInAyah);
       return;
     }
 
     _surahWords = const [];
-    unawaited(_applyTargetCoordinate(surah: surah, ayah: nextAyah, seq: seq));
-  }
-
-  @override
-  Future<void> setTargetSurah(
-    int surah, {
-    bool preserveOtherSurahStates = false,
-    bool clearTargetSurah = true,
-  }) async {
-    if (_disposed || surah < 1 || surah > 114) return;
-    if (_targetSurah == surah &&
-        _surahWords.isNotEmpty &&
-        _isolateStarted &&
-        preserveOtherSurahStates &&
-        !clearTargetSurah) {
-      _trackingActive = true;
-      return;
-    }
-    _trackingActive = true;
-    await _applyTargetCoordinate(
-      surah: surah,
-      ayah: 1,
-      seq: ++_targetEpoch,
+    unawaited(
+      _applyTargetCoordinate(
+        surah: surah,
+        ayah: nextAyah,
+        wordInAyah: wordInAyah,
+        seq: seq,
+      ).catchError(_reportError),
     );
-  }
-
-  @override
-  void setTargetAyah(int surah, int ayah) {
-    if (_disposed || surah < 1 || surah > 114 || ayah <= 0) return;
-    setTarget(surah: surah, ayah: ayah);
-  }
-
-  @override
-  void resumeTracking(int surah, int ayah) {
-    if (_disposed || surah < 1 || surah > 114) return;
-    setTarget(surah: surah, ayah: ayah > 0 ? ayah : 1);
   }
 
   Future<void> _applyTargetCoordinate({
     required int surah,
     required int ayah,
     required int seq,
+    int wordInAyah = 0,
   }) async {
     await _ensurePipelineReady();
     if (_disposed || seq != _targetEpoch) return;
@@ -341,7 +351,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (repo == null || !_isolateStarted) return;
 
     if (_targetSurah == surah && _surahWords.isNotEmpty) {
-      _jumpWithinLoadedSurah(surah, ayah);
+      _jumpWithinLoadedSurah(surah, ayah, wordInAyah);
       return;
     }
 
@@ -361,11 +371,12 @@ class LegacyRecitationEngine extends RecitationEngine {
     final String fullPhonemes = phonemeWords.join('');
     final int clampedAyah = ayah > 0 ? ayah : 1;
     final int startGlobalWord =
-        clampedAyah > 1 ? repo.getAyahStartGlobalIndex(surah, clampedAyah) : 0;
+        _globalWordIndex(repo, surah, clampedAyah, wordInAyah);
 
     _targetSurah = surah;
     _targetAyah = clampedAyah;
     _currentAyahHint = clampedAyah;
+    _furthestWord = startGlobalWord - 1;
     _surahWords = words;
 
     resetBuffer();
@@ -380,14 +391,23 @@ class LegacyRecitationEngine extends RecitationEngine {
     );
   }
 
-  void _jumpWithinLoadedSurah(int surah, int ayah) {
+  static int _globalWordIndex(
+    rq_legacy.QuranRepository repo,
+    int surah,
+    int ayah,
+    int wordInAyah,
+  ) =>
+      (ayah > 1 ? repo.getAyahStartGlobalIndex(surah, ayah) : 0) + wordInAyah;
+
+  void _jumpWithinLoadedSurah(int surah, int ayah, int wordInAyah) {
     final repo = _repo;
     if (repo == null || !_isolateStarted) return;
     final int clampedAyah = ayah > 0 ? ayah : 1;
     final int startGlobalWord =
-        clampedAyah > 1 ? repo.getAyahStartGlobalIndex(surah, clampedAyah) : 0;
+        _globalWordIndex(repo, surah, clampedAyah, wordInAyah);
     _targetAyah = clampedAyah;
     _currentAyahHint = clampedAyah;
+    _furthestWord = startGlobalWord - 1;
     resetBuffer();
     _isolate.jumpToWord(startGlobalWord);
   }
@@ -404,12 +424,6 @@ class LegacyRecitationEngine extends RecitationEngine {
     // Primary TrackerConfig updates (strictness/speed) must not override the
     // fallback engine's own recite_quran calibration.
     _tajweedConfig = config.tajweed;
-    _applyConfigToPipeline();
-  }
-
-  /// Updates the fallback engine's own `recite_quran` [TrackerConfig] directly.
-  void updateFallbackConfig(rq_legacy.TrackerConfig config) {
-    _trackerConfig = config;
     _applyConfigToPipeline();
   }
 
@@ -476,6 +490,7 @@ class LegacyRecitationEngine extends RecitationEngine {
 
   void _onSherpaTranscription(rq_legacy.TranscriptionResult res) {
     if (_disposed) return;
+    _unansweredSamples = 0;
     if (res.streamEpoch != _sherpa.currentStreamEpoch) return;
 
     if (!_transcriptCtrl.isClosed) {
@@ -523,6 +538,12 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (word.surah != _targetSurah) return;
     _currentAyahHint = word.ayah;
 
+    // Forward only, as Primary is set up: reading earlier words again may still
+    // correct a skipped one, but never moves the cursor back or adds a mistake.
+    final bool isReread = e.wordId <= _furthestWord;
+    if (isReread && e.isRed) return;
+    if (!isReread) _furthestWord = e.wordId;
+
     final WordEvaluationVerdict verdict;
     List<ReciterError>? errs;
     if (e.isRed) {
@@ -549,36 +570,24 @@ class LegacyRecitationEngine extends RecitationEngine {
       verdict = WordEvaluationVerdict.correct;
     }
 
-    _eventCtrl.add(WordPlacementEvent(
-      wordId: word.wordInAyah,
-      surah: word.surah,
-      ayah: word.ayah,
-      wordInAyah: word.wordInAyah,
-      generation: 0,
-      isStructuralSkip: e.isRed,
-      score: e.score,
-      cleanAsr: e.cleanAsr,
-      expectedPhonemes: word.phoneme,
-      startTimestamp: 0.0,
-      endTimestamp: 0.0,
-      eventSeq: ++_eventSeq,
-      targetEpoch: _targetEpoch,
-    ));
-    _eventCtrl.add(WordVerdictEvent(
-      wordId: word.wordInAyah,
-      surah: word.surah,
-      ayah: word.ayah,
-      wordInAyah: word.wordInAyah,
-      generation: 0,
-      revision: 0,
-      isStructuralSkip: e.isRed,
-      verdict: verdict,
-      cleanAsr: e.cleanAsr,
-      expectedPhonemes: word.phoneme,
-      tajweedErrors: errs,
-      eventSeq: ++_eventSeq,
-      targetEpoch: _targetEpoch,
-    ));
+    if (!isReread) {
+      _eventCtrl.add(
+        WordPlaced(
+          surah: word.surah,
+          ayah: word.ayah,
+          wordInAyah: word.wordInAyah,
+        ),
+      );
+    }
+    _eventCtrl.add(
+      WordJudged(
+        surah: word.surah,
+        ayah: word.ayah,
+        wordInAyah: word.wordInAyah,
+        verdict: verdict,
+        tajweedErrors: errs,
+      ),
+    );
   }
 
   /// Calculates cumulative character offsets for each phoneme word.

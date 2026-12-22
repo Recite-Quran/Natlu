@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -9,7 +10,6 @@ import 'network/maglis_config_manager.dart';
 import 'network/maglis_media_helper.dart';
 import 'network/maglis_relay_fleet.dart';
 import 'network/maglis_peer_session.dart';
-import 'network/maglis_participant.dart';
 
 export 'network/maglis_config_manager.dart';
 export 'network/maglis_media_helper.dart';
@@ -17,8 +17,6 @@ export 'network/maglis_relay_fleet.dart';
 export 'network/maglis_peer_session.dart';
 export 'network/maglis_reconnection_scheduler.dart';
 export 'network/maglis_room_discovery.dart';
-export 'network/maglis_participant.dart';
-export 'network/maglis_session.dart';
 
 /// MaglisNetworkEngine
 ///
@@ -67,17 +65,8 @@ class MaglisNetworkEngine {
   late final MaglisRelayFleet _relayFleet;
   late final MaglisPeerSession _peerSession;
 
-  @visibleForTesting
-  MaglisRelayFleet get relayFleet => _relayFleet;
-
-  @visibleForTesting
-  MaglisPeerSession get peerSession => _peerSession;
-
   Map<String, RTCIceConnectionState> get peerStates =>
       Map.unmodifiable(_peerSession.peerStates);
-
-  String? get localAudioTrackId =>
-      _peerSession.localStream?.getAudioTracks().firstOrNull?.id;
 
   final _packetCtrl = StreamController<MaglisPacket>.broadcast();
   final _statesCtrl =
@@ -881,4 +870,83 @@ class MaglisNetworkEngine {
     await _natFailCtrl.close();
     await _participantCountCtrl.close();
   }
+}
+
+/// MaglisRemoteParticipant
+///
+/// Models a remote participant in the room session.
+/// Directly mirrors the LiveKit Flutter Client SDK participant structure
+/// and noscall session state.
+class MaglisRemoteParticipant {
+  final String identity; // Peer public/session identifier
+  RTCIceConnectionState _iceState;
+  bool isDataChannelOpen;
+  int lastSeenMs;
+  int latencyMs;
+
+  MaglisRemoteParticipant({
+    required this.identity,
+    RTCIceConnectionState iceState =
+        RTCIceConnectionState.RTCIceConnectionStateNew,
+    this.isDataChannelOpen = false,
+    int? lastSeenMs,
+    this.latencyMs = 0,
+  })  : _iceState = iceState,
+        lastSeenMs = lastSeenMs ?? DateTime.now().millisecondsSinceEpoch;
+
+  RTCIceConnectionState get iceState => _iceState;
+
+  set iceState(RTCIceConnectionState value) {
+    _iceState = value;
+    if (value == RTCIceConnectionState.RTCIceConnectionStateFailed ||
+        value == RTCIceConnectionState.RTCIceConnectionStateClosed) {
+      isDataChannelOpen = false;
+    }
+  }
+
+  bool get isConnected {
+    if (_iceState == RTCIceConnectionState.RTCIceConnectionStateFailed ||
+        _iceState == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
+        _iceState == RTCIceConnectionState.RTCIceConnectionStateClosed) {
+      return false;
+    }
+    return _iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+        _iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted ||
+        isDataChannelOpen;
+  }
+}
+
+/// ParticipantCollection
+///
+/// Line-for-line port of LiveKit's ParticipantCollection.
+/// Provides a single, deterministic source of truth for all room participants.
+class ParticipantCollection extends IterableBase<MaglisRemoteParticipant> {
+  final Map<String, MaglisRemoteParticipant> _byIdentity = {};
+
+  List<String> get identities => _byIdentity.keys.toList();
+
+  /// Updates or inserts a participant. Returns true if newly added.
+  bool set(MaglisRemoteParticipant participant) {
+    final isNew = !_byIdentity.containsKey(participant.identity);
+    _byIdentity[participant.identity] = participant;
+    return isNew;
+  }
+
+  bool containsIdentity(String identity) => _byIdentity.containsKey(identity);
+
+  MaglisRemoteParticipant? get(String identity) => _byIdentity[identity];
+
+  void clear() {
+    _byIdentity.clear();
+  }
+
+  MaglisRemoteParticipant? removeByIdentity(String identity) {
+    return _byIdentity.remove(identity);
+  }
+
+  @override
+  Iterator<MaglisRemoteParticipant> get iterator => _byIdentity.values.iterator;
+
+  @override
+  int get length => _byIdentity.length;
 }

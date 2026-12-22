@@ -34,7 +34,6 @@ class MaglisConfigManager {
   static List<String> get relays => List.unmodifiable(_relays);
 
   static int _currentVersion = 6;
-  static int get currentVersion => _currentVersion;
 
   static const Map<String, dynamic> defaultRtcConfig = {
     'iceServers': [

@@ -1,12 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
-    show
-        AutoReanchorEvent,
-        ReciterError,
-        WordEvaluationVerdict,
-        WordPlacementEvent,
-        WordVerdictEvent;
-import 'quran_coordinate.dart';
+    show ReciterError, WordEvaluationVerdict;
+import '../engine/recitation_engine.dart';
+import 'app_state.dart' show QuranCoordinate;
 
 /// Producer driving active highlighting and cursor progress.
 enum HighlightSource { none, asr, audio, maglis }
@@ -412,10 +408,10 @@ class HighlightingController extends ChangeNotifier {
     super.dispose();
   }
 
-  // ── Direct quran_tarteel Response Ingestion ──
+  // ── Engine Event Ingestion ──
 
   void applyWordPlacement(
-    WordPlacementEvent event, {
+    WordPlaced event, {
     int ayahWordCount = 0,
     (int surah, int ayah)? nextAyah,
   }) {
@@ -457,7 +453,7 @@ class HighlightingController extends ChangeNotifier {
     if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
-  void applyWordVerdict(WordVerdictEvent event) {
+  void applyWordVerdict(WordJudged event) {
     if (event.surah <= 0 || event.ayah <= 0 || event.wordInAyah < 0) return;
 
     final bool verdictsChanged = _store.setWordVerdict(
@@ -470,12 +466,11 @@ class HighlightingController extends ChangeNotifier {
     if (verdictsChanged) _commit(verdictsChanged: true);
   }
 
-  void applyAutoReanchored(AutoReanchorEvent event) {
+  void applyAutoReanchored(CursorReanchored event) {
     if (event.surah <= 0 || event.ayah <= 0) return;
     if (isAudioActive || _isRemoteReciting) return;
     final int startWord = event.wordInAyah >= 0 ? event.wordInAyah : 0;
-    final bool isBackward = event.newWordIndex < event.previousWordIndex;
-    final bool verdictsChanged = isBackward
+    final bool verdictsChanged = event.isBackward
         ? _store.clearSurahFromWord(event.surah, event.ayah, startWord)
         : false;
     final bool cursorChanged = _applyCoordinate(
@@ -867,15 +862,6 @@ class HighlightingController extends ChangeNotifier {
   int get targetSurah => _targetSurah != 0 ? _targetSurah : 1;
   int? get leadWord => _leadWordIndex;
 
-  HighlightSource get activeSource {
-    if (_isRemoteReciting) return HighlightSource.maglis;
-    if (isAudioActive) return HighlightSource.audio;
-    if (activeAyah.value != null && _activeSource == HighlightSource.asr) {
-      return HighlightSource.asr;
-    }
-    return HighlightSource.none;
-  }
-
   bool get isRemoteReciting => _isRemoteReciting;
 
   bool get isAudioActive =>
@@ -888,7 +874,6 @@ class HighlightingController extends ChangeNotifier {
       _isAudioPaused && _audioSurah != null && _audioAyah != null;
   int? get audioSurah => _audioSurah;
   int? get audioAyah => _audioAyah;
-  int? get audioWordIndex => isAudioActive ? _leadWordIndex : null;
 
   bool isAyahAudioActive(int surah, int ayah) =>
       isAudioActive && _audioSurah == surah && _audioAyah == ayah;

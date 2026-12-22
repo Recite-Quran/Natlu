@@ -477,10 +477,6 @@ class MaglisRelayFleet {
     } catch (_) {}
   }
 
-  void resetReconnectionScheduler() {
-    _reconnectionScheduler.resetAll();
-  }
-
   void updateConnectivity(bool hasConnection) {
     hasNetworkConnectivity = hasConnection;
     if (hasConnection) {
