@@ -1332,6 +1332,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           if (_recordCancelRequested || !mounted) {
             _engine.cancelPageAnchor();
             _engine.finalize();
+            _releaseMaglisFloorIfHeld();
             return;
           }
           if (mounted) setState(() => _isRecording = true);
@@ -1348,6 +1349,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
             } else {
               _isRecording = false;
             }
+            _releaseMaglisFloorIfHeld();
             return;
           }
         }
@@ -1363,6 +1365,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       } else {
         _isRecording = false;
       }
+      _releaseMaglisFloorIfHeld();
     } finally {
       _isToggling = false;
       _isStartingRecording = false;
@@ -1397,6 +1400,18 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         customDuration: Duration(seconds: 3),
       ),
     );
+  }
+
+  void _releaseMaglisFloorIfHeld() {
+    if (!MaglisController.instance.isLocalReciting) return;
+    unawaited(
+      MaglisController.instance.releaseFloor(
+        page: AppState.instance.currentMushafPage.value,
+        surah: _ctrl?.targetSurah ?? AppState.instance.lastSurah,
+        ayah: _ctrl?.activeAyah.value ?? AppState.instance.lastAyah,
+      ),
+    );
+    unawaited(MaglisPlatform.setSpeaker(true));
   }
 
   Timer? _maglisBroadcastThrottle;

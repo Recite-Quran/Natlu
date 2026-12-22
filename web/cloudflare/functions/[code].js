@@ -570,17 +570,20 @@ export async function onRequest(context) {
       textarea.value = text;
       textarea.setAttribute('readonly', '');
       textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      textarea.style.fontSize = '16px';
       document.body.appendChild(textarea);
-      textarea.focus();
-      textarea.select();
       let copied = false;
       try {
+        textarea.select();
+        textarea.setSelectionRange(0, text.length);
         copied = document.execCommand('copy');
       } catch (_) {
         copied = false;
+      } finally {
+        document.body.removeChild(textarea);
       }
-      document.body.removeChild(textarea);
       return copied;
     }
 

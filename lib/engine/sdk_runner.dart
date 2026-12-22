@@ -328,10 +328,9 @@ class AppSdkRunner {
       _model = model;
       _decoder = TajweedTakeDecoder(vocab: model.tokens);
       _calibrationProfile = TajweedTakeDecoder.resolveCalibrationProfile(model);
-      _calibratedQalqalahTau = _calibrationProfile?.resolvedQalqalahTau() ??
-          TajweedTakeDecoder.resolveValidatedQalqalahTau(
-            model,
-          );
+      _calibratedQalqalahTau = _calibrationProfile?.resolvedQalqalahTau(
+        model.calibration?.defaultPreset,
+      );
       if (_clientFactory == null && !_prefetchStarted) {
         _prefetchStarted = true;
         // 4.2.2 client.model() opens cached builds immediately without prefetch;

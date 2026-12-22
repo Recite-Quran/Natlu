@@ -228,7 +228,7 @@ class TarteelRecitationEngine extends RecitationEngine {
         isFinal: res.isFinal,
         startTime: res.startTime,
         streamEpoch: res.streamEpoch,
-        audioElapsedSeconds: res.audioElapsedSeconds,
+        speech: res.speech,
       );
     }
 
@@ -277,7 +277,7 @@ class TarteelRecitationEngine extends RecitationEngine {
       durations: keptDurations,
       neuralAcoustics: keptAcoustics,
       streamEpoch: res.streamEpoch,
-      audioElapsedSeconds: res.audioElapsedSeconds,
+      speech: res.speech,
     );
   }
 
