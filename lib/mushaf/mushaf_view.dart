@@ -5,12 +5,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:quran_tarteel/quran_tarteel.dart'
-    show QuranCoordinate, WordEvaluationVerdict;
+import 'package:quran_tarteel/quran_tarteel.dart' show WordEvaluationVerdict;
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/platform_utils.dart';
+import '../core/quran_coordinate.dart';
 import '../maglis/maglis_controller.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'mushaf_overlays.dart';

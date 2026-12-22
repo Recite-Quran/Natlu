@@ -23,15 +23,13 @@ class TarteelRecitationEngine extends RecitationEngine {
   );
   final _errorCtrl = StreamController<Object>.broadcast();
   StreamSubscription<TranscriptionResult>? _transcriptSub;
-  StreamSubscription<WordMatchedEvent>? _scorerProgressSub;
-  StreamSubscription<AutoReanchorEvent>? _reanchorProgressSub;
+  StreamSubscription<RecitationEvent>? _scorerEventSub;
   final List<StreamSubscription<QuranTarteelLog>> _logSubs = [];
 
   int _takeSurah = 0;
   int _takeMinAyah = 0;
   int _takeMaxAyah = 0;
   TajweedConfig _requestedTajweedConfig;
-  CalibrationProfile? _calibrationProfile;
   double? _calibratedQalqalahTau;
   Future<void>? _scorerInitFuture;
   bool _disposed = false;
@@ -65,14 +63,14 @@ class TarteelRecitationEngine extends RecitationEngine {
       _search.onLog.listen(_emitPackageLog),
       _pageAnchor.onLog.listen(_emitPackageLog),
     ]);
-    _scorerProgressSub = _scorer.onWordEvaluated.listen((e) {
-      if (e.surah > 0 && e.ayah > 0) {
-        _recordTakeAyah(e.surah, e.ayah);
-      }
-    });
-    _reanchorProgressSub = _scorer.onAutoReanchored.listen((e) {
-      if (e.surah > 0 && e.ayah > 0) {
-        _recordTakeAyah(e.surah, e.ayah);
+    _scorerEventSub = _scorer.onEvent.listen((e) {
+      switch (e) {
+        case WordPlacementEvent(:final surah, :final ayah):
+          if (surah > 0 && ayah > 0) _recordTakeAyah(surah, ayah);
+        case AutoReanchorEvent(:final surah, :final ayah):
+          if (surah > 0 && ayah > 0) _recordTakeAyah(surah, ayah);
+        case WordVerdictEvent() || AyahCompletedEvent():
+          break;
       }
     });
     _transcriptSub = _sdk.transcriptionStream.listen(
@@ -116,7 +114,7 @@ class TarteelRecitationEngine extends RecitationEngine {
     final target = resolution.target;
 
     // Notify synchronously first so UI can sync controller state & clear forward
-    // highlights before scorer emits WordMatchedEvents.
+    // highlights before scorer emits RecitationEvents.
     if (!_pageAnchorCtrl.isClosed) {
       _pageAnchorCtrl.add((
         surah: target.surah,
@@ -182,9 +180,7 @@ class TarteelRecitationEngine extends RecitationEngine {
   Stream<({String text, bool isFinal})> get onTranscript =>
       _transcriptCtrl.stream;
   @override
-  Stream<WordMatchedEvent> get onWordEvaluated => _scorer.onWordEvaluated;
-  @override
-  Stream<AutoReanchorEvent> get onAutoReanchored => _scorer.onAutoReanchored;
+  Stream<RecitationEvent> get onRecitationEvent => _scorer.onEvent;
   @override
   Stream<PageAnchorEvent> get onPageAnchored => _pageAnchorCtrl.stream;
   @override
@@ -327,7 +323,6 @@ class TarteelRecitationEngine extends RecitationEngine {
 
   @override
   Future<void> removeCachedModels() {
-    _calibrationProfile = null;
     _calibratedQalqalahTau = null;
     return _sdk.removeCachedModels();
   }
@@ -340,13 +335,10 @@ class TarteelRecitationEngine extends RecitationEngine {
     void Function(int done, int total)? onDownloadProgress,
   }) async {
     await _sdk.initialize(onDownloadProgress: onDownloadProgress);
-    _calibrationProfile = _sdk.calibrationProfile;
     _calibratedQalqalahTau = _sdk.calibratedQalqalahTau;
-    if (!_disposed &&
-        (_calibrationProfile != null || _calibratedQalqalahTau != null)) {
+    if (!_disposed && _calibratedQalqalahTau != null) {
       _scorer.updateConfig(
         _scorer.config.copyWith(
-          calibration: _calibrationProfile,
           tajweed: _resolveTajweedConfig(_requestedTajweedConfig),
         ),
       );
@@ -374,14 +366,17 @@ class TarteelRecitationEngine extends RecitationEngine {
     if (repository.isLoaded && _scorer.isInitialized) {
       _scorer.updateConfig(
         config.copyWith(
-          calibration: config.calibration ?? _calibrationProfile,
           tajweed: _resolveTajweedConfig(config.tajweed),
         ),
       );
       _scorer.setTajweedMode(isTajweed);
       if (surah != null && surah >= 1 && surah <= 114) {
         final int? validAyah = _sanitizeTargetAyah(surah, ayah);
-        _scorer.setTarget(surah: surah, ayah: validAyah);
+        _scorer.setTargetWord(
+          surah: surah,
+          ayah: validAyah ?? 1,
+          wordIndex: 0,
+        );
       }
     }
   }
@@ -419,7 +414,11 @@ class TarteelRecitationEngine extends RecitationEngine {
     _resetTakeAyahRange();
     final int? validAyah = _sanitizeTargetAyah(surah, ayah);
     if (repository.isLoaded && _scorer.isInitialized) {
-      _scorer.setTarget(surah: surah, ayah: validAyah);
+      _scorer.setTargetWord(
+        surah: surah,
+        ayah: validAyah ?? 1,
+        wordIndex: 0,
+      );
     }
     _sdk.resetBuffer();
     _scorer.resetBuffer();
@@ -468,7 +467,6 @@ class TarteelRecitationEngine extends RecitationEngine {
     _setDebugLogs(config.enableDebugLogs);
     _scorer.updateConfig(
       config.copyWith(
-        calibration: config.calibration ?? _calibrationProfile,
         tajweed: _resolveTajweedConfig(config.tajweed),
       ),
     );
@@ -477,7 +475,11 @@ class TarteelRecitationEngine extends RecitationEngine {
   @override
   void updateTajweedConfig(TajweedConfig config) {
     _requestedTajweedConfig = config;
-    _scorer.updateTajweedConfig(_resolveTajweedConfig(config));
+    _scorer.updateConfig(
+      _scorer.config.copyWith(
+        tajweed: _resolveTajweedConfig(config),
+      ),
+    );
   }
 
   @override
@@ -513,10 +515,8 @@ class TarteelRecitationEngine extends RecitationEngine {
     _disposed = true;
     await _transcriptSub?.cancel();
     _transcriptSub = null;
-    await _scorerProgressSub?.cancel();
-    _scorerProgressSub = null;
-    await _reanchorProgressSub?.cancel();
-    _reanchorProgressSub = null;
+    await _scorerEventSub?.cancel();
+    _scorerEventSub = null;
     for (final sub in _logSubs) {
       await sub.cancel();
     }

@@ -69,8 +69,7 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
-  final _wordCtrl = StreamController<WordMatchedEvent>.broadcast();
-  final _reanchorCtrl = StreamController<AutoReanchorEvent>.broadcast();
+  final _eventCtrl = StreamController<RecitationEvent>.broadcast();
   final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
     sync: true,
   );
@@ -214,11 +213,8 @@ class FallbackRecitationEngine extends RecitationEngine {
       engine.onTranscript.listen((e) {
         if (!_transcriptCtrl.isClosed) _transcriptCtrl.add(e);
       }),
-      engine.onWordEvaluated.listen((e) {
-        if (!_wordCtrl.isClosed) _wordCtrl.add(e);
-      }),
-      engine.onAutoReanchored.listen((e) {
-        if (!_reanchorCtrl.isClosed) _reanchorCtrl.add(e);
+      engine.onRecitationEvent.listen((e) {
+        if (!_eventCtrl.isClosed) _eventCtrl.add(e);
       }),
       engine.onPageAnchored.listen((e) {
         if (!_pageAnchorCtrl.isClosed) _pageAnchorCtrl.add(e);
@@ -248,9 +244,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   Stream<({String text, bool isFinal})> get onTranscript =>
       _transcriptCtrl.stream;
   @override
-  Stream<WordMatchedEvent> get onWordEvaluated => _wordCtrl.stream;
-  @override
-  Stream<AutoReanchorEvent> get onAutoReanchored => _reanchorCtrl.stream;
+  Stream<RecitationEvent> get onRecitationEvent => _eventCtrl.stream;
   @override
   Stream<PageAnchorEvent> get onPageAnchored => _pageAnchorCtrl.stream;
   @override
@@ -1494,8 +1488,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       unawaited(downloading.cancelPendingDownload().catchError((_) {}));
     }
     unawaited(_transcriptCtrl.close());
-    unawaited(_wordCtrl.close());
-    unawaited(_reanchorCtrl.close());
+    unawaited(_eventCtrl.close());
     unawaited(_pageAnchorCtrl.close());
     unawaited(_searchLoadingCtrl.close());
     unawaited(_searchResultCtrl.close());

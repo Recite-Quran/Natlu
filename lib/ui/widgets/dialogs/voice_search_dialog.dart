@@ -5,7 +5,6 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show AyahSearchMatch, VoiceSearchResult;
 import '../../../core/app_state.dart';
-import '../../../verse_list/verse_span_builder.dart';
 import '../../design/ui_style.dart';
 import 'dialog_base.dart';
 
@@ -804,31 +803,6 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
                   ),
                 ],
               ),
-              if (match.textPhoneme != null &&
-                  match.textPhoneme!.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Builder(
-                  builder: (_) {
-                    final preview = VerseSpanBuilder.buildPreviewSpec(
-                      rawText: match.textPhoneme!,
-                      startWord: match.startWordIdx,
-                      endWord: match.endWordIdx,
-                      startAyah: match.startAyah,
-                      endAyah: match.endAyah,
-                      currentAyah: match.ayah,
-                      defaultColor: c.text.withValues(alpha: 0.75),
-                      highlightColor: c.green,
-                    );
-                    return Text.rich(
-                      TextSpan(children: preview.spans),
-                      maxLines: preview.maxLines,
-                      overflow: TextOverflow.ellipsis,
-                      textDirection: TextDirection.rtl,
-                      textAlign: TextAlign.right,
-                    );
-                  },
-                ),
-              ],
             ],
           ),
         ),

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'dart:ui' as ui;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show
+        MatchingStrictness,
         RecitationSpeed,
         TajweedConfig,
         TajweedError,
@@ -317,7 +318,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-
   // ── Theme ──────────────────────────────────────────────────────────────────
 
   AppTheme _theme = AppTheme.white;
@@ -358,7 +358,6 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('blurMode', isBlurMode);
   }
 
-
   // ── Mushaf Layout ──────────────────────────────────────────────────────────
   bool isMushafMode = true;
   final ValueNotifier<bool> mushafModeNotifier = ValueNotifier<bool>(true);
@@ -389,7 +388,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final prefs = await _getPrefs();
     await prefs.setBool('mushafMode', isMushafMode);
-
   }
 
   void setMushafMode(bool value) async {
@@ -399,7 +397,6 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       final prefs = await _getPrefs();
       await prefs.setBool('mushafMode', isMushafMode);
-
     }
   }
 
@@ -469,7 +466,6 @@ class AppState extends ChangeNotifier {
       await prefs.setDouble('fontSize', size);
     } catch (_) {}
   }
-
 
   int? _lastSavedMushafPage;
 
@@ -548,10 +544,11 @@ class AppState extends ChangeNotifier {
   // (with normal speed in Tajweed and fast speed in Dictation). The offline
   // fallback engine (`LegacyRecitationEngine`) owns its own isolated
   // `recite_quran` config.
-  TrackerConfig get trackerConfig => TrackerConfig.general(
-    speed: currentMode == AppMode.tajweed
+  TrackerConfig get trackerConfig => TrackerConfig(
+    recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
+    matchingStrictness: MatchingStrictness.strict,
     enableAutoReanchor: true,
     tajweed: _tajweedConfig,
     enableDebugLogs: kDebugMode,
@@ -626,7 +623,6 @@ class AppState extends ChangeNotifier {
   void triggerAudioError([
     AudioFailureReason reason = AudioFailureReason.networkOffline,
   ]) {
-
     final String arMsg;
     final String enMsg;
     final IconData icon;
@@ -670,8 +666,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-
-
   /// Dispatches the modern Ayah Not Found banner (replacing old SnackBar).
   void showAyahNotFoundBanner() {
     showBanner(
@@ -698,7 +692,6 @@ class AppState extends ChangeNotifier {
     );
   }
 
-
   /// Dispatches the modern Maglis peer joined banner.
   void showMaglisPeerJoinedBanner() {
     showBanner(
@@ -724,8 +717,6 @@ class AppState extends ChangeNotifier {
       ),
     );
   }
-
-
 
   // ── Colors ─────────────────────────────────────────────────────────────────
 
@@ -934,7 +925,6 @@ class AppState extends ChangeNotifier {
       }
       hasClickedTajweedNotifier.value = (tajweedClickCount >= 10);
 
-
       final seenBanners = prefs.getStringList('seen_banner_ids');
       if (seenBanners != null) {
         _seenBannerIds.addAll(seenBanners);
@@ -1086,7 +1076,6 @@ class ThemeColors {
     required this.indigo,
     required this.emerald,
   });
-
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

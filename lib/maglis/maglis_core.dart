@@ -12,6 +12,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 import '../core/app_state.dart';
+import '../core/quran_coordinate.dart';
 
 enum MaglisPacketType {
   snapshot,
@@ -163,7 +164,6 @@ class MaglisPacket {
     final String predictedPh =
         (raw['predictedPh'] ?? raw['p'] ?? '') as String;
     final int? ruleId = raw['ruleId'] as int?;
-    final num? goldenLen = raw['goldenLen'] as num?;
     final int? ghunnaExpected = raw['ghunnaExpected'] as int?;
     final int? qalqalahLevel = raw['qalqalahLevel'] as int?;
     final double? expectedDuration =
@@ -173,7 +173,6 @@ class MaglisPacket {
     final rq.TajweedRule? expectedRule = (ruleId != null && ruleId > 0)
         ? rq.TajweedRuleFactory.instantiateFromId(
             ruleId,
-            goldenLen ?? 2,
             speed,
             ghunnaExpected ?? 0,
             qalqalahLevel ?? 0,
@@ -214,7 +213,7 @@ class MaglisPacket {
     final map = <String, List<Map<String, dynamic>>>{};
     for (final entry in errors.entries) {
       if (entry.value.isEmpty) continue;
-      final key = rq.QuranCoordinate.packWordKey(surah, ayah, entry.key);
+      final key = QuranCoordinate.packWordKey(surah, ayah, entry.key);
       map[key.toRadixString(16)] =
           entry.value.map((e) => compactErrorMap(e)).toList();
     }

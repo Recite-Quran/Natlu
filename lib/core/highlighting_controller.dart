@@ -2,10 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
     show
         AutoReanchorEvent,
-        QuranCoordinate,
         ReciterError,
         WordEvaluationVerdict,
-        WordMatchedEvent;
+        WordPlacementEvent,
+        WordVerdictEvent;
+import 'quran_coordinate.dart';
 
 /// Producer driving active highlighting and cursor progress.
 enum HighlightSource { none, asr, audio, maglis }
@@ -324,6 +325,46 @@ class HighlightStore {
     });
     return _verdicts.length != prevWords;
   }
+
+  /// Clears verdicts, errors, completed-ayah flags, and highlight counts from
+  /// `(surah, startAyah, startWordInAyah)` forward (inclusive).
+  bool clearSurahFromWord(int surah, int startAyah, int startWordInAyah) {
+    if (startWordInAyah <= 0) return clearSurahFromAyah(surah, startAyah);
+    final int prevWords = _verdicts.length;
+    final int prevErrors = _errors.length;
+    final int prevCompleted = _completedAyahs[surah]?.length ?? 0;
+    _completedAyahs[surah]?.removeWhere((ayah) => ayah >= startAyah);
+    _completedAyahs.removeWhere((s, _) => s > surah);
+    _verdicts.removeWhere((key, _) {
+      final (s, a, w) = QuranCoordinate.unpackWordKey(key);
+      final bool remove = s > surah ||
+          (s == surah && a > startAyah) ||
+          (s == surah && a == startAyah && w >= startWordInAyah);
+      if (remove && s == surah && a == startAyah) {
+        final ayahKey = QuranCoordinate.packAyahKey(s, a);
+        final nextCount = (_ayahHighlightCounts[ayahKey] ?? 1) - 1;
+        if (nextCount <= 0) {
+          _ayahHighlightCounts.remove(ayahKey);
+        } else {
+          _ayahHighlightCounts[ayahKey] = nextCount;
+        }
+      }
+      return remove;
+    });
+    _errors.removeWhere((key, _) {
+      final (s, a, w) = QuranCoordinate.unpackWordKey(key);
+      return s > surah ||
+          (s == surah && a > startAyah) ||
+          (s == surah && a == startAyah && w >= startWordInAyah);
+    });
+    _ayahHighlightCounts.removeWhere((key, _) {
+      final (s, a) = QuranCoordinate.unpackAyahKey(key);
+      return s > surah || (s == surah && a > startAyah);
+    });
+    return _verdicts.length != prevWords ||
+        _errors.length != prevErrors ||
+        (_completedAyahs[surah]?.length ?? 0) != prevCompleted;
+  }
 }
 
 /// Isolated highlighting controller shared by ASR (direct `quran_tarteel`
@@ -373,24 +414,17 @@ class HighlightingController extends ChangeNotifier {
 
   // ── Direct quran_tarteel Response Ingestion ──
 
-  void applyWordEvaluated(
-    WordMatchedEvent event, {
+  void applyWordPlacement(
+    WordPlacementEvent event, {
     int ayahWordCount = 0,
     (int surah, int ayah)? nextAyah,
   }) {
     if (event.surah <= 0 || event.ayah <= 0 || event.wordInAyah < 0) return;
 
-    bool verdictsChanged = _store.setWordVerdict(
-      event.surah,
-      event.ayah,
-      event.wordInAyah,
-      event.verdict,
-      event.tajweedErrors,
-    );
-    bool changed = verdictsChanged;
-
     final bool ayahDone =
         ayahWordCount > 0 && event.wordInAyah >= ayahWordCount - 1;
+    bool verdictsChanged = false;
+    bool changed = false;
     if (ayahDone) {
       if (_store.markAyahCompleted(event.surah, event.ayah)) {
         verdictsChanged = true;
@@ -423,18 +457,37 @@ class HighlightingController extends ChangeNotifier {
     if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
+  void applyWordVerdict(WordVerdictEvent event) {
+    if (event.surah <= 0 || event.ayah <= 0 || event.wordInAyah < 0) return;
+
+    final bool verdictsChanged = _store.setWordVerdict(
+      event.surah,
+      event.ayah,
+      event.wordInAyah,
+      event.verdict,
+      event.tajweedErrors,
+    );
+    if (verdictsChanged) _commit(verdictsChanged: true);
+  }
+
   void applyAutoReanchored(AutoReanchorEvent event) {
     if (event.surah <= 0 || event.ayah <= 0) return;
     if (isAudioActive || _isRemoteReciting) return;
-    if (_applyCoordinate(
+    final int startWord = event.wordInAyah >= 0 ? event.wordInAyah : 0;
+    final bool isBackward = event.newWordIndex < event.previousWordIndex;
+    final bool verdictsChanged = isBackward
+        ? _store.clearSurahFromWord(event.surah, event.ayah, startWord)
+        : false;
+    final bool cursorChanged = _applyCoordinate(
       surah: event.surah,
       ayah: event.ayah,
-      leadWord: event.wordInAyah >= 0 ? event.wordInAyah : 0,
+      leadWord: startWord,
       clearLeadWord: false,
       source: HighlightSource.asr,
       updateCoordinate: true,
-    )) {
-      _commit();
+    );
+    if (verdictsChanged || cursorChanged) {
+      _commit(verdictsChanged: verdictsChanged);
     }
   }
 

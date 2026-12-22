@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:quran_tarteel/quran_tarteel.dart' show QuranCoordinate;
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../core/quran_coordinate.dart';
 
 /// Ultra-lightweight, zero-allocation single-pass overlay/underlay painters
 /// for Surah headers, Ayah audio indicators, and Tajweed tutorial tooltips.

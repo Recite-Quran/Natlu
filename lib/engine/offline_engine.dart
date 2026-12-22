@@ -50,9 +50,10 @@ class LegacyRecitationEngine extends RecitationEngine {
   bool _expectingNewSegment = false;
   String _lastProcessedText = '';
 
+  int _eventSeq = 0;
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
-  final _wordCtrl = StreamController<WordMatchedEvent>.broadcast();
+  final _eventCtrl = StreamController<RecitationEvent>.broadcast();
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
@@ -108,10 +109,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   Stream<({String text, bool isFinal})> get onTranscript =>
       _transcriptCtrl.stream;
   @override
-  Stream<WordMatchedEvent> get onWordEvaluated => _wordCtrl.stream;
-  @override
-  Stream<AutoReanchorEvent> get onAutoReanchored =>
-      const Stream<AutoReanchorEvent>.empty();
+  Stream<RecitationEvent> get onRecitationEvent => _eventCtrl.stream;
   @override
   Stream<PageAnchorEvent> get onPageAnchored =>
       const Stream<PageAnchorEvent>.empty();
@@ -517,7 +515,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   void _onIsolateWordMatched(rq_legacy.WordMatchedEvent e) {
-    if (_disposed || !_trackingActive || _wordCtrl.isClosed) return;
+    if (_disposed || !_trackingActive || _eventCtrl.isClosed) return;
     if (e.isNeutral) return;
     if (e.wordId < 0 || e.wordId >= _surahWords.length) return;
 
@@ -551,15 +549,35 @@ class LegacyRecitationEngine extends RecitationEngine {
       verdict = WordEvaluationVerdict.correct;
     }
 
-    _wordCtrl.add(WordMatchedEvent(
+    _eventCtrl.add(WordPlacementEvent(
       wordId: word.wordInAyah,
       surah: word.surah,
       ayah: word.ayah,
       wordInAyah: word.wordInAyah,
-      verdict: verdict,
+      generation: 0,
+      isStructuralSkip: e.isRed,
       score: e.score,
       cleanAsr: e.cleanAsr,
+      expectedPhonemes: word.phoneme,
+      startTimestamp: 0.0,
+      endTimestamp: 0.0,
+      eventSeq: ++_eventSeq,
+      targetEpoch: _targetEpoch,
+    ));
+    _eventCtrl.add(WordVerdictEvent(
+      wordId: word.wordInAyah,
+      surah: word.surah,
+      ayah: word.ayah,
+      wordInAyah: word.wordInAyah,
+      generation: 0,
+      revision: 0,
+      isStructuralSkip: e.isRed,
+      verdict: verdict,
+      cleanAsr: e.cleanAsr,
+      expectedPhonemes: word.phoneme,
       tajweedErrors: errs,
+      eventSeq: ++_eventSeq,
+      targetEpoch: _targetEpoch,
     ));
   }
 
@@ -607,7 +625,7 @@ class LegacyRecitationEngine extends RecitationEngine {
         return config.checkLetterSwap;
       case ErrorCategory.tajweed:
         final ruleType = error.expectedRule?.ruleType;
-        if (ruleType == null || ruleType == TajweedRuleType.other) {
+        if (ruleType == null) {
           return config.checkMadd ||
               config.checkGhunnah ||
               config.checkShaddah ||
@@ -717,7 +735,6 @@ class LegacyRecitationEngine extends RecitationEngine {
       final (ruleId, ghunnaExpected) = mapLegacyRuleId(legacyRule);
       mappedRule = TajweedRuleFactory.instantiateFromId(
         ruleId,
-        legacyRule.goldenLen,
         _toPrimarySpeed(_trackerConfig.recitationSpeed),
         ghunnaExpected,
       );
@@ -785,7 +802,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     }
     await Future.wait([
       if (!_transcriptCtrl.isClosed) _transcriptCtrl.close(),
-      if (!_wordCtrl.isClosed) _wordCtrl.close(),
+      if (!_eventCtrl.isClosed) _eventCtrl.close(),
       if (!_searchLoadingCtrl.isClosed) _searchLoadingCtrl.close(),
       if (!_searchResultCtrl.isClosed) _searchResultCtrl.close(),
       if (!_errorCtrl.isClosed) _errorCtrl.close(),

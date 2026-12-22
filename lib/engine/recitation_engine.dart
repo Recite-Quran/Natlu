@@ -34,8 +34,7 @@ abstract class RecitationEngine {
   int? get modelChunkMs => null;
 
   Stream<({String text, bool isFinal})> get onTranscript;
-  Stream<WordMatchedEvent> get onWordEvaluated;
-  Stream<AutoReanchorEvent> get onAutoReanchored;
+  Stream<RecitationEvent> get onRecitationEvent;
   Stream<PageAnchorEvent> get onPageAnchored;
   Stream<bool> get onSearchLoadingChanged;
   Stream<VoiceSearchResult?> get onSearchResult;

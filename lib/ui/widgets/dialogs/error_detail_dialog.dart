@@ -328,7 +328,6 @@ class ErrorDetailDialog extends StatelessWidget {
                 : (isAr ? 'قلقلة صغرى' : 'Minor Qalqalah'),
           TajweedRuleType.plainLetter =>
             isAr ? 'حرف بدون مد (التمطيط)' : 'Unruled Letter (Overheld)',
-          TajweedRuleType.other => isAr ? 'حكم تجويد' : 'Tajweed Rule',
         };
       } else {
         ruleName = isAr ? 'حكم تجويد' : 'Tajweed Rule';

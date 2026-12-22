@@ -87,8 +87,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       ValueNotifier(null);
   StreamSubscription<bool>? _voiceSearchLoadingSub;
   StreamSubscription<VoiceSearchResult?>? _voiceSearchResultSub;
-  StreamSubscription<WordMatchedEvent>? _wordEvalSub;
-  StreamSubscription<AutoReanchorEvent>? _reanchorSub;
+  StreamSubscription<RecitationEvent>? _recitationEventSub;
   StreamSubscription<PageAnchorEvent>? _pageAnchorSub;
   StreamSubscription<Object>? _engineErrorSub;
 
@@ -208,8 +207,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _voiceSearchResultSub = _engine.onSearchResult.listen((res) {
       _voiceSearchResultNotifier.value = res;
     });
-    _wordEvalSub = _engine.onWordEvaluated.listen(_onAsrWordEvaluated);
-    _reanchorSub = _engine.onAutoReanchored.listen(_onAsrAutoReanchored);
+    _recitationEventSub = _engine.onRecitationEvent.listen(_onRecitationEvent);
     _pageAnchorSub = _engine.onPageAnchored.listen(_onPageAnchored);
     AppState.instance.tajweedConfigNotifier.addListener(
       _onTajweedConfigChanged,
@@ -309,7 +307,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
               unawaited(_stopVoiceSearch(precalculatedTarget: target));
             } else if (res.isFinal && _isVoiceSearching) {
               final current = _engine.currentSearchResult;
-              if (current == null || !current.hasCandidates) {
+              if (current == null || current.candidates.isEmpty) {
                 _log(
                   'VoiceSearch',
                   'Auto-stopping on VAD endpoint (no matches found)',
@@ -528,17 +526,27 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     );
   }
 
-  void _onAsrWordEvaluated(WordMatchedEvent e) {
-    if (!mounted ||
-        _ctrl == null ||
-        !_isRecording ||
-        e.surah <= 0 ||
-        e.ayah <= 0) {
-      return;
+  void _onRecitationEvent(RecitationEvent event) {
+    if (!mounted || _ctrl == null || !_isRecording) return;
+    switch (event) {
+      case WordPlacementEvent():
+        _onWordPlaced(event);
+      case WordVerdictEvent():
+        _onWordVerdict(event);
+      case AutoReanchorEvent():
+        if (event.surah > 0 && event.ayah > 0) {
+          _ctrl!.applyAutoReanchored(event);
+        }
+      case AyahCompletedEvent():
+        break;
     }
+  }
+
+  void _onWordPlaced(WordPlacementEvent e) {
+    if (e.surah <= 0 || e.ayah <= 0) return;
 
     final int wordCount = _repo.isLoaded
-        ? _repo.getAyahWordCount(e.surah, e.ayah)
+        ? _repo.getVerse(e.surah, e.ayah).wordCount
         : 0;
     final bool ayahCompleted = wordCount > 0 && e.wordInAyah >= wordCount - 1;
     final bool isLastAyahInSurah = QuranMetadata.isLastAyahInSurah(
@@ -552,20 +560,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     final int prevSurah = _ctrl!.targetSurah;
     final int? prevAyah = _ctrl!.activeAyah.value;
 
-    _ctrl!.applyWordEvaluated(
+    _ctrl!.applyWordPlacement(
       e,
       ayahWordCount: wordCount,
       nextAyah: nextAyah,
     );
-
-    if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
-        AppState.instance.currentMode == AppMode.tajweed &&
-        !OnboardingCoach.instance.isSeen(CoachTipId.yellowTajweedWord)) {
-      OnboardingCoach.instance.requestMainTip(
-        CoachTipId.yellowTajweedWord,
-        replaceOpeningTour: true,
-      );
-    }
 
     final (int curSurah, int? curAyah) = _ctrl!.recitationCoordinate;
     if (curAyah != null &&
@@ -585,15 +584,18 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
   }
 
-  void _onAsrAutoReanchored(AutoReanchorEvent e) {
-    if (!mounted ||
-        _ctrl == null ||
-        !_isRecording ||
-        e.surah <= 0 ||
-        e.ayah <= 0) {
-      return;
+  void _onWordVerdict(WordVerdictEvent e) {
+    if (e.surah <= 0 || e.ayah <= 0) return;
+    _ctrl!.applyWordVerdict(e);
+
+    if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
+        AppState.instance.currentMode == AppMode.tajweed &&
+        !OnboardingCoach.instance.isSeen(CoachTipId.yellowTajweedWord)) {
+      OnboardingCoach.instance.requestMainTip(
+        CoachTipId.yellowTajweedWord,
+        replaceOpeningTour: true,
+      );
     }
-    _ctrl!.applyAutoReanchored(e);
   }
 
   void _onPageAnchored(PageAnchorEvent e) {
@@ -780,8 +782,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     unawaited(QuranAudioService.instance.stop());
     _voiceSearchLoadingSub?.cancel();
     _voiceSearchResultSub?.cancel();
-    _wordEvalSub?.cancel();
-    _reanchorSub?.cancel();
+    _recitationEventSub?.cancel();
     _pageAnchorSub?.cancel();
     _engineErrorSub?.cancel();
     _voiceSearchLoadingNotifier.dispose();

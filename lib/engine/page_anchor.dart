@@ -196,7 +196,7 @@ class PageAnchorCoordinator {
     }
     int total = maxIgnore > 0 ? maxIgnore + max(1, (maxIgnore * 0.20).floor()) : 0;
     if (scope.stripBasmalahPrefix && repository.isLoaded) {
-      final int basmalahLen = repository.getVerse(1, 1).textPhoneme.length;
+      final int basmalahLen = repository.getVerse(1, 1).phonemeWords.join().length;
       if (basmalahLen > 0) {
         total += basmalahLen + max(1, (basmalahLen * 0.20).floor());
       }
@@ -225,7 +225,7 @@ class PageAnchorCoordinator {
       }
     }
     if (scope.stripBasmalahPrefix && repository.isLoaded) {
-      final basmalah = repository.getVerse(1, 1).textPhoneme;
+      final basmalah = repository.getVerse(1, 1).phonemeWords.join();
       offset = _matchPrefixEnd(query, offset, basmalah);
     }
     final maxWin = _maxPrefixWindowLength(scope);
