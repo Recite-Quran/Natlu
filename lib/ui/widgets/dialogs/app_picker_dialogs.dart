@@ -16,6 +16,7 @@ String themeName(AppLocalizations l10n, AppTheme theme) => switch (theme) {
 };
 
 /// Every language under its own name, so a reader finds theirs in any other.
+/// The one in use comes first; the rest scroll in a short list.
 class LanguageDialog extends StatelessWidget {
   const LanguageDialog({super.key});
 
@@ -25,46 +26,56 @@ class LanguageDialog extends StatelessWidget {
     builder: (_) => const LanguageDialog(),
   );
 
+  /// Ends in the middle of a row, which shows there is more below.
+  static const double _maxHeight = 48 * 5.5;
+
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
+    final current = app.lang;
+    final edge = DialogTokens.borderSide(c, app.isDarkMode);
     return AppDialog(
       pinned: true,
       title: context.l10n.settingsLanguage,
-      content: ListView(
-        shrinkWrap: true,
-        padding: EdgeInsets.zero,
-        children: [
-          for (final language in AppLanguage.values)
-            InkWell(
-              onTap: () {
-                Navigator.of(context).pop();
-                app.setLanguage(language);
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        language.nativeName,
-                        style: UiType.body(
-                          language == app.lang ? c.primary : c.text,
-                          size: 16,
-                        ),
-                      ),
+      content: Container(
+        constraints: const BoxConstraints(maxHeight: _maxHeight),
+        foregroundDecoration: BoxDecoration(
+          border: Border(top: edge, bottom: edge),
+        ),
+        child: Scrollbar(
+          thumbVisibility: true,
+          child: ListView(
+            primary: true,
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
+            children: [
+              for (final language in {current, ...AppLanguage.values})
+                ListTile(
+                  minTileHeight: 48,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                  selected: language == current,
+                  title: Text(
+                    language.nativeName,
+                    style: UiType.body(
+                      language == current ? c.primary : c.text,
+                      size: 16,
+                      weight: language == current
+                          ? FontWeight.w600
+                          : FontWeight.w400,
                     ),
-                    if (language == app.lang)
-                      Icon(Icons.check_rounded, size: 22, color: c.primary),
-                  ],
+                  ),
+                  trailing: language == current
+                      ? Icon(Icons.check_rounded, size: 20, color: c.primary)
+                      : null,
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    app.setLanguage(language);
+                  },
                 ),
-              ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -7,11 +7,11 @@ import '../../core/app_state.dart';
 // NATLU UI DESIGN SYSTEM — TOKENS, TYPOGRAPHY, SHARED WIDGETS
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Latin letters come from Plus Jakarta Sans, Arabic ones from Almarai, and
-/// scripts neither has (Russian, Hindi, Bengali) from the device.
+/// Latin and Russian letters come from Onest, Arabic ones from Vazirmatn, and
+/// scripts neither has (Hindi, Bengali) from the device.
 abstract final class UiFont {
-  static const String display = 'jakarta';
-  static const List<String> fallback = ['almarai'];
+  static const String display = 'onest';
+  static const List<String> fallback = ['vazirmatn'];
 }
 
 /// Black or white, whichever reads better on a coloured fill.

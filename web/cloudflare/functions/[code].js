@@ -53,7 +53,7 @@ export async function onRequest(context) {
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Cairo:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@100..900&family=Vazirmatn:wght@100..900&display=swap" rel="stylesheet">
 
   <style>
     /* LIGHT THEME (White) — High-Contrast, Pristine, Balanced */
@@ -166,7 +166,7 @@ export async function onRequest(context) {
       align-items: center;
       justify-content: center;
       padding: 24px 16px;
-      font-family: "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Onest", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       text-align: center;
     }
 
@@ -215,7 +215,7 @@ export async function onRequest(context) {
     }
 
     .app-name-ar {
-      font-family: "Almarai", "Cairo", sans-serif;
+      font-family: "Onest", "Vazirmatn", sans-serif;
       font-size: 17px;
       font-weight: 800;
       color: var(--text-hero);
@@ -230,7 +230,7 @@ export async function onRequest(context) {
       background: rgba(4, 120, 87, 0.08);
       border: 1px solid rgba(4, 120, 87, 0.18);
       color: var(--primary);
-      font-family: "Almarai", "Cairo", sans-serif;
+      font-family: "Onest", "Vazirmatn", sans-serif;
       font-size: 11.5px;
       font-weight: 800;
       padding: 5px 12px;
@@ -254,7 +254,7 @@ export async function onRequest(context) {
 
     /* 3. Room Title */
     .room-title {
-      font-family: "Almarai", "Cairo", sans-serif;
+      font-family: "Onest", "Vazirmatn", sans-serif;
       font-size: 21px;
       font-weight: 800;
       color: var(--text-hero);
@@ -304,7 +304,7 @@ export async function onRequest(context) {
       background: var(--digit-bg);
       border: 1.5px solid var(--digit-border);
       border-radius: 11px;
-      font-family: "Plus Jakarta Sans", monospace;
+      font-family: "Onest", monospace;
       font-size: 25px;
       font-weight: 800;
       color: var(--digit-color);
@@ -355,7 +355,7 @@ export async function onRequest(context) {
       height: 52px;
       background: linear-gradient(180deg, var(--btn-primary-top) 0%, var(--btn-primary-bottom) 100%);
       color: var(--on-primary);
-      font-family: "Almarai", "Cairo", sans-serif;
+      font-family: "Onest", "Vazirmatn", sans-serif;
       font-size: 16px;
       font-weight: 800;
       text-decoration: none;
@@ -392,7 +392,7 @@ export async function onRequest(context) {
       height: 52px;
       background: var(--btn-web-bg);
       color: var(--btn-web-text);
-      font-family: "Almarai", "Cairo", sans-serif;
+      font-family: "Onest", "Vazirmatn", sans-serif;
       font-size: 15px;
       font-weight: 700;
       text-decoration: none;

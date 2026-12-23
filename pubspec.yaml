@@ -66,16 +66,14 @@ flutter:
     - family: HafsSmart
       fonts:
         - asset: assets/fonts/HafsSmart_08.ttf
-    # Latin letters
-    - family: jakarta
+    # Latin and Russian letters
+    - family: onest
       fonts:
-        - asset: assets/fonts/PlusJakartaSans-Variable.ttf
+        - asset: assets/fonts/Onest-Variable.ttf
     # Arabic letters
-    - family: almarai
+    - family: vazirmatn
       fonts:
-        - asset: assets/fonts/Almarai-Regular.ttf
-        - asset: assets/fonts/Almarai-Bold.ttf
-          weight: 700
+        - asset: assets/fonts/Vazirmatn-Variable.ttf
 
 flutter_launcher_icons:
   android: true
