@@ -8,8 +8,7 @@ import '../core/app_state.dart';
 import '../core/onboarding_coach.dart';
 import '../core/maglis_link_service.dart';
 import '../core/platform_utils.dart';
-import '../maglis/maglis_controller.dart';
-import '../maglis/maglis_core.dart';
+import '../maglis/maglis.dart';
 import 'design/ui_style.dart';
 import 'widgets/dialogs/app_guide_dialogs.dart';
 import 'widgets/dialogs/dialog_base.dart';
@@ -130,7 +129,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
     unawaited(HapticFeedback.mediumImpact());
     final app = AppState.instance;
     final ok = await MaglisController.instance.startSession(
-      isHost: true,
       page: app.currentMushafPage.value,
       surah: app.lastSurah,
       ayah: app.lastAyah,
@@ -710,10 +708,10 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     );
   }
 
-  Future<void> _retryConnections() async {
+  void _retryConnections() {
     unawaited(HapticFeedback.lightImpact());
     _showToast(_isAr ? 'جاري إعادة الاتصال...' : 'Reconnecting...');
-    await MaglisController.instance.retryConnections();
+    MaglisController.instance.retryConnections();
   }
 
   Future<void> _leave() async {
@@ -937,7 +935,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                if (maglis.natFailedPeer != null)
+                if (maglis.hasTrouble)
                   _ReconnectBar(
                     c: c,
                     isDark: isDark,

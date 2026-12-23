@@ -1,27 +1,18 @@
 {
-  "version": 6,
-  "updated_at": "2026-11-02",
+  "version": 7,
+  "updated_at": "2026-12-23",
   "relays": [
     "wss://quran-maglis.recitequrankarem.workers.dev",
-    "wss://relay.damus.io",
     "wss://relay.primal.net",
-    "wss://relay.snort.social"
+    "wss://relay.snort.social",
+    "wss://purplerelay.com"
   ],
   "iceServers": [
     {
       "urls": "stun:stun.l.google.com:19302"
     },
     {
-      "urls": "stun:stun1.l.google.com:19302"
-    },
-    {
       "urls": "stun:stun.cloudflare.com:3478"
-    },
-    {
-      "urls": "stun:stun.relay.metered.ca:80"
-    },
-    {
-      "urls": "stun:free.expressturn.com:3478"
     },
     {
       "urls": "turn:global.relay.metered.ca:80",

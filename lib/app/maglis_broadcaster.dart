@@ -2,11 +2,10 @@ import 'dart:async';
 
 import 'package:quran_tarteel/quran_tarteel.dart' show QuranRepository;
 
-import '../core/app_state.dart' show QuranCoordinate;
 import '../core/highlighting_controller.dart';
+import '../core/quran_coordinate.dart';
 import '../engine/recitation_engine.dart' show WordJudged;
-import 'maglis_controller.dart';
-import 'maglis_core.dart' show MaglisCursor;
+import '../maglis/maglis.dart';
 
 /// Sends the local reciter's cursor and newly judged words to the Maglis.
 class MaglisBroadcaster {

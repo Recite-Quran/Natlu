@@ -3,6 +3,12 @@
   "name": "quran-maglis",
   "main": "src/index.js",
   "compatibility_date": "2025-02-01",
+  // Static files are free and unlimited: "/config" never runs the Worker, so it
+  // does not count towards the 100,000 requests a day.
+  "build": {
+    "command": "node -e \"require('fs').copyFileSync('maglis_config.json', 'public/config')\""
+  },
+  "assets": { "directory": "./public" },
   "durable_objects": {
     "bindings": [
       {

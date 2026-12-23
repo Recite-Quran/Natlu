@@ -2,53 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
     show ReciterError, WordEvaluationVerdict;
 import '../engine/recitation_engine.dart';
-import 'app_state.dart' show QuranCoordinate;
+import 'highlight_packet.dart';
+import 'quran_coordinate.dart';
 
-/// Producer driving active highlighting and cursor progress.
-enum HighlightSource { none, asr, audio, maglis }
-
-/// Unified highlight packet ingested from Audio Playback and Maglis.
-class HighlightPacket {
-  final HighlightSource source;
-  final int? surah;
-  final int? ayah;
-  final int? cursorSurah;
-  final int? cursorAyah;
-  final int? leadWord;
-  final bool clearLeadWord;
-  final List<WordJudged> words;
-
-  /// Fill unmarked words only, never repaint one that already has a verdict.
-  final bool keepExisting;
-
-  /// Clears every highlight from this ayah forward before applying [words].
-  final (int surah, int ayah)? clearFrom;
-  final bool markAyahCompleted;
-  final bool? isActive;
-  final bool? isAudioPlaying;
-  final bool? isAudioBuffering;
-  final bool? isAudioPaused;
-  final bool updateCoordinate;
-
-  const HighlightPacket({
-    required this.source,
-    this.surah,
-    this.ayah,
-    this.cursorSurah,
-    this.cursorAyah,
-    this.leadWord,
-    this.clearLeadWord = false,
-    this.words = const [],
-    this.keepExisting = false,
-    this.clearFrom,
-    this.markAyahCompleted = false,
-    this.isActive,
-    this.isAudioPlaying,
-    this.isAudioBuffering,
-    this.isAudioPaused,
-    this.updateCoordinate = true,
-  });
-}
+export 'highlight_packet.dart';
 
 /// High-performance flat O(1) bit-packed key store for Quran word verdicts
 /// directly backed by `quran_tarteel`'s [WordEvaluationVerdict] and
@@ -190,6 +147,11 @@ class HighlightStore {
     _ayahHighlightCounts.removeWhere(
       (key, _) => QuranCoordinate.unpackAyahKey(key).$1 != keepSurah,
     );
+  }
+
+  void clearWord(int surah, int ayah, int wordIndex) {
+    setWordVerdict(surah, ayah, wordIndex, null);
+    _completedAyahs[surah]?.remove(ayah);
   }
 
   bool clearSurahFromAyah(int surah, int startAyah) {
@@ -499,14 +461,11 @@ class HighlightingController extends ChangeNotifier {
       }
     }
 
-    final clearFrom = packet.clearFrom;
-    bool verdictsChanged = clearFrom != null &&
-        _store.clearSurahFromAyah(clearFrom.$1, clearFrom.$2);
+    bool verdictsChanged = packet.clearedWords.isNotEmpty;
+    for (final w in packet.clearedWords) {
+      _store.clearWord(w.surah, w.ayah, w.wordInAyah);
+    }
     for (final w in packet.words) {
-      if (packet.keepExisting &&
-          _store.isRead(w.surah, w.ayah, w.wordInAyah)) {
-        continue;
-      }
       if (_store.setWordVerdict(
           w.surah, w.ayah, w.wordInAyah, w.verdict, w.tajweedErrors)) {
         verdictsChanged = true;

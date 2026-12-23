@@ -20,7 +20,7 @@ import 'meeting_screen.dart';
 import 'widgets/mic_bar.dart';
 import '../mushaf/mushaf_view.dart';
 import '../verse_list/verse_list_view.dart';
-import '../maglis/maglis_controller.dart';
+import '../maglis/maglis.dart';
 
 /// Main interactive screen for real-time recitation tracking and reading.
 /// Supports high-performance vector Mushaf and dedicated Verse List modes.

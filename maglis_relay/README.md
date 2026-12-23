@@ -4,194 +4,58 @@ This directory contains the private Cloudflare Worker signaling relay and dynami
 
 ---
 
-## Architecture Overview
+## How it is used
 
-```text
-┌───────────────────────────────────────┐         WebSocket (wss://)         ┌───────────────────────────────────────┐
-│           Natlu Mobile App            │ ◄────────────────────────────────► │     Cloudflare Edge Worker (DO)       │
-│        (WebRTC Audio & Data)          │                                    │  (quran-maglis.recitequrankarem...)   │
-└──────────────────┬────────────────────┘                                    └───────────────────┬───────────────────┘
-                   │                                                                             │
-                   │ 1. HTTP GET /config (Sub-30ms Edge)                                        │
-                   ├─────────────────────────────────────────────────────────────────────────────┘
-                   │
-                   │ 2. Fallback CDN / GitHub Raw (if Edge offline)
-                   ▼
-┌───────────────────────────────────────┐
-│          maglis_config.json           │
-│  (Dynamic Nostr Relays & STUN/TURN)   │
-└───────────────────────────────────────┘
-```
+The app's meetings are peer-to-peer: voice and highlights travel directly between phones. Relays only introduce the phones to each other.
 
-1. **Sub-15ms Edge WebSockets**: Powered by Cloudflare Workers with modern SQLite-backed **Durable Objects** and WebSocket Hibernation (zero idle compute cost).
-2. **Dynamic Fleet Configuration (`/config`)**: Allows app maintainers to update Nostr relays and WebRTC ICE servers dynamically in the cloud without pushing new releases to Google Play.
-3. **Multi-Tier Client Sync**:
-   * **Tier 1 (Fastest)**: Cloudflare Worker endpoint `https://quran-maglis.recitequrankarem.workers.dev/config`.
-   * **Tier 2 (Global CDN)**: jsDelivr CDN mirroring `maglis_config.json`.
-   * **Tier 3 (Repository)**: Raw GitHub link to `maglis_config.json`.
-   * **Tier 4 (Offline)**: Built-in hardcoded STUN servers (Google, Cloudflare, Twilio).
+* **Free public Nostr relays do the talking.** Every phone connects to all of them.
+* **This Worker is the reserve**, for somebody whose network blocks the Nostr relays. One person per room keeps a silent connection open here.
+
+### What a meeting costs of the 100,000 free requests a day
+
+| | Requests |
+|---|---|
+| Normal meeting, any length, 2-4 people | 1 connection + 2 messages (the first person) |
+| Every person who cannot reach Nostr | 1 more connection + fewer than 25 messages |
+| The first person leaves | 1 more connection + 2 messages (somebody else takes over) |
+| Typing a code that does not exist | 1 connection + 2 messages |
+| Keeping connections open, receiving | nothing (WebSocket protocol pings and hibernation) |
+| `/config` | nothing (a static file never runs the Worker) |
+
+If the limit is ever used up, meetings go on through Nostr.
 
 ---
 
-## Directory Structure
+## Files
 
 ```text
 maglis_relay/
-├── src/
-│   └── index.js            # Cloudflare Worker code (WebSocket relay + /config HTTP endpoint)
-├── maglis_config.json      # Dynamic fleet config file (GitHub/CDN mirror)
-├── package.json            # Worker dependencies (Wrangler)
-├── wrangler.jsonc          # Cloudflare deployment & Durable Object binding
-└── README.md               # This deployment and update guide
+├── src/index.js         # The WebSocket relay: one Durable Object per room
+├── maglis_config.json   # Relays and STUN/TURN servers: the only place to edit
+├── public/_headers      # Headers of the static /config file
+├── wrangler.jsonc       # Deployment; copies maglis_config.json to public/config
+└── package.json
 ```
 
 ---
 
-## How to Update the Configuration on Cloudflare
+## Changing relays or STUN/TURN servers
 
-When you want to add/change Nostr WebSocket relays or add WebRTC STUN/TURN servers:
+No app update is needed.
 
-### Step 1: Edit the Configuration
-
-There are two files to keep in sync:
-
-1. **In `src/index.js`**:
-   Open `src/index.js` and locate the `FLEET_CONFIG` object (around line 126):
-   ```javascript
-   const FLEET_CONFIG = {
-     version: 5,
-     updated_at: "2026-11-02",
-     relays: [
-       "wss://quran-maglis.recitequrankarem.workers.dev",
-       "wss://relay.damus.io",
-       "wss://relay.primal.net",
-       "wss://relay.snort.social",
-     ],
-     iceServers: [
-       { urls: "stun:stun.l.google.com:19302" },
-       { urls: "stun:stun1.l.google.com:19302" },
-       { urls: "stun:stun.cloudflare.com:3478" },
-       { urls: "stun:stun.relay.metered.ca:80" },
-       {
-         urls: "turn:global.relay.metered.ca:80",
-         username: "44f9116bb80fac8c92b6bd6c",
-         credential: "YunizT++uS0H1GRg",
-       },
-       {
-         urls: "turn:global.relay.metered.ca:80?transport=tcp",
-         username: "44f9116bb80fac8c92b6bd6c",
-         credential: "YunizT++uS0H1GRg",
-       },
-       {
-         urls: "turn:global.relay.metered.ca:443",
-         username: "44f9116bb80fac8c92b6bd6c",
-         credential: "YunizT++uS0H1GRg",
-       },
-       {
-         urls: "turns:global.relay.metered.ca:443?transport=tcp",
-         username: "44f9116bb80fac8c92b6bd6c",
-         credential: "YunizT++uS0H1GRg",
-       },
-     ],
-   };
-   ```
-
-2. **In `maglis_config.json`**:
-   Keep `maglis_config.json` identical to `FLEET_CONFIG` so the CDN/GitHub fallbacks serve the exact same servers.
-
----
-
-### Step 2: Adding TURN Servers in the Future (When You Have Credentials)
-
-If you obtain dedicated TURN credentials (from Metered.ca, Cloudflare Calls, Twilio, Xirsys, or your own Coturn server), add them directly inside the `iceServers` array:
-
-```javascript
-iceServers: [
-  // Fast public STUN servers for direct P2P connections:
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun.cloudflare.com:3478" },
-
-  // Your TURN relay servers for strict cellular (4G/5G) symmetric NAT traversal:
-  {
-    urls: "turn:your-turn-domain.com:80?transport=udp",
-    username: "YOUR_USERNAME",
-    credential: "YOUR_PASSWORD"
-  },
-  {
-    urls: "turn:your-turn-domain.com:443?transport=tcp",
-    username: "YOUR_USERNAME",
-    credential: "YOUR_PASSWORD"
-  },
-  {
-    urls: "turns:your-turn-domain.com:443",
-    username: "YOUR_USERNAME",
-    credential: "YOUR_PASSWORD"
-  }
-]
-```
-
-> [!TIP]
-> Always include both UDP and TCP (`?transport=tcp`) TURN endpoints. Mobile carriers that block or throttle UDP traffic will seamlessly fall back to TCP over port 443.
-
----
-
-### Step 3: Deploy the Updated Config to Cloudflare
-
-1. Open a terminal in the `maglis_relay` directory:
+1. Edit `maglis_config.json` and **raise `version`**; the app ignores anything older than it has.
+   * The `workers.dev` address is the reserve; the first four others are used as public relays.
+   * The first two STUN and the first six TURN entries are used.
+   * Include both UDP and TCP (`?transport=tcp`) TURN addresses: mobile networks that block UDP fall back to TCP on port 443.
+2. Copy the same values to `_builtIn` in `lib/maglis/network/maglis_config.dart` for new installs.
+3. Commit and push it to the branch `Natlu-الحمدلله` of `Recite-Quran/Natlu`, the only one the app reads. It asks jsDelivr first, which can keep an old copy for 12 hours, then GitHub itself, and Cloudflare only if neither answers.
+4. Deploy, for `/config`: the last source, and the first one of older app versions:
    ```bash
    cd maglis_relay
-   ```
-
-2. Install dependencies (if not already installed):
-   ```bash
    npm install
-   ```
-
-3. Log in to Cloudflare (first time only):
-   ```bash
-   npx wrangler login
-   ```
-
-4. Deploy the Worker:
-   ```bash
+   npx wrangler login    # first time only
    npx wrangler deploy
    ```
+5. Check it: `curl https://quran-maglis.recitequrankarem.workers.dev/config`
 
-   Wrangler will compile and deploy `src/index.js` and update your live worker in seconds:
-   ```text
-   Uploaded quran-maglis (0.50 sec)
-   Deployed quran-maglis triggers (0.25 sec)
-     https://quran-maglis.recitequrankarem.workers.dev
-   Current Version ID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-   ```
-
----
-
-### Step 4: Verify the Live Deployment
-
-Check that Cloudflare is serving your new configuration:
-
-```bash
-curl https://quran-maglis.recitequrankarem.workers.dev/config
-```
-
-Or open `https://quran-maglis.recitequrankarem.workers.dev/config` in any web browser. You should immediately see the JSON containing your updated `relays` and `iceServers`.
-
----
-
-### Step 5: Commit to Git (Updates CDN & GitHub Fallback)
-
-Commit and push `maglis_config.json` and `src/index.js` to GitHub:
-```bash
-git add maglis_relay/
-git commit -m "Update Maglis fleet configuration"
-git push
-```
-
----
-
-## How Natlu Client Apps Consume This
-
-1. **Automatic Startup Sync**: Every time Natlu starts or enters a Maglis session, `syncRemoteConfig()` queries `https://quran-maglis.recitequrankarem.workers.dev/config` in a non-blocking background task.
-2. **Local Caching**: The fetched relays and ICE configuration are saved to `SharedPreferences` (`maglis_cached_relays`, `maglis_cached_rtc`).
-3. **Instant Zero-Update Fleet Migrations**: If a Nostr relay goes down or you change TURN providers, updating Cloudflare immediately updates all mobile devices worldwide on their next app open.
+The app looks for a new version once a day, or at once when it cannot reach any relay, and uses it from the next meeting on.

@@ -10,7 +10,7 @@ import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/platform_utils.dart';
-import '../maglis/maglis_controller.dart';
+import '../maglis/maglis.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'mushaf_overlays.dart';
 import 'mushaf_provider.dart';

@@ -18,15 +18,14 @@ import '../core/maglis_link_service.dart';
 import '../core/onboarding_coach.dart';
 import '../core/platform_utils.dart';
 import '../engine/recitation_engine.dart';
-import '../maglis/maglis_broadcaster.dart';
-import '../maglis/maglis_controller.dart';
-import '../maglis/maglis_core.dart';
+import '../maglis/maglis.dart';
 import '../mushaf/mushaf_view.dart';
 import '../mushaf/web/mushaf_web_storage.dart'
     if (dart.library.js_interop) '../mushaf/web/mushaf_web_storage_web.dart';
 import '../ui/design/ui_style.dart';
 import '../ui/tracking_screen.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
+import 'maglis_broadcaster.dart';
 
 /// The conductor — owns the ASR engine, audio processor, and controller.
 /// Manages the full lifecycle of a recording session.
@@ -113,12 +112,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   bool _voiceSearchCancelRequested = false;
   String _voiceSearchAsrText = '';
   StreamSubscription? _transcriptionSub;
-  bool _isBackgrounded = false;
-  bool _maglisPausedAutoMuted = false;
-  Timer? _maglisPauseMuteTimer;
-  DateTime? _maglisPausedAt;
-  Timer? _maglisIdleTimer;
-  DateTime? _maglisSoloSince;
+  final MaglisLifecycle _maglisLifecycle = MaglisLifecycle();
 
   // Endpointing: VAD endpoint with silence threshold
 
@@ -205,10 +199,15 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           );
         };
     QuranAudioService.instance.onPlayingChanged = _onVerseAudioPlayingChanged;
-    MaglisController.instance.sessionListenable.addListener(
-      _onMaglisSessionChangedForIdleTimer,
-    );
-
+    AppState.isMaglisSessionActive = () => MaglisController.instance.inSession;
+    MaglisController.instance.onPeerJoined =
+        AppState.instance.showMaglisPeerJoinedBanner;
+    MaglisController.instance.onPeerLeft =
+        AppState.instance.showMaglisPeerLeftBanner;
+    MaglisController.instance.onSessionStarted =
+        AppState.instance.enterMaglisSession;
+    MaglisController.instance.onFindPage =
+        MushafProvider.instance.getPageForAyah;
     MaglisController.instance.onPrepareSession = () async {
       await ensureQuranRepositoryLoaded(_repo);
       QuranWordId.load(_repo);
@@ -223,14 +222,13 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     MaglisController.instance.onRemoteFloorClaimed = (surah, ayah) {
       if (mounted && _ctrl != null) {
         _isFinishingTake = false;
-        _maglisBroadcaster?.reset();
+        _maglisBroadcaster?.flush();
         _ctrl!.setCoordinate(
           surah,
           ayah,
           preserveOtherSurahStates: true,
           clearTargetSurah: false,
         );
-        _ctrl!.clearHighlightsForwardFrom(surah, ayah);
         _stopRecordingForRemoteClaim();
       }
     };
@@ -255,10 +253,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       }
     };
     MaglisController.instance.onSessionEnded = () {
-      _maglisPauseMuteTimer?.cancel();
-      _maglisPauseMuteTimer = null;
-      _maglisPausedAt = null;
-      _maglisPausedAutoMuted = false;
+      _maglisLifecycle.reset();
       AppState.instance.exitMaglisSession();
       if (mounted && _isRecording) {
         _stopRecordingForRemoteClaim();
@@ -334,13 +329,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       unawaited(QuranAudioService.instance.stop());
-      _maglisIdleTimer?.cancel();
-      _maglisIdleTimer = null;
-      _maglisSoloSince = null;
-      _maglisPauseMuteTimer?.cancel();
-      _maglisPauseMuteTimer = null;
-      _maglisPausedAt = null;
-      _maglisPausedAutoMuted = false;
+      _maglisLifecycle.reset();
       if (MaglisController.instance.inSession ||
           MaglisController.instance.isStarting) {
         unawaited(MaglisController.instance.leaveSession());
@@ -349,110 +338,12 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     }
 
     if (state == AppLifecycleState.resumed) {
-      _isBackgrounded = false;
-      _maglisPauseMuteTimer?.cancel();
-      _maglisPauseMuteTimer = null;
-      final pauseDuration = _maglisPausedAt != null
-          ? DateTime.now().difference(_maglisPausedAt!)
-          : Duration.zero;
-      _maglisPausedAt = null;
       if (!_isRecording && !_isVoiceSearching) _engine.refreshPrimary();
-      _maglisIdleTimer?.cancel();
-      _maglisIdleTimer = null;
-      bool leftSoloTimeout = false;
-      if (_maglisSoloSince != null) {
-        final elapsed = DateTime.now().difference(_maglisSoloSince!);
-        if (elapsed >= const Duration(minutes: 10) &&
-            MaglisController.instance.inSession &&
-            MaglisController.instance.participantCount <= 1) {
-          leftSoloTimeout = true;
-          _maglisPausedAutoMuted = false;
-          unawaited(MaglisController.instance.leaveSession());
-        }
-        _maglisSoloSince = null;
-      }
-      if (!leftSoloTimeout && MaglisController.instance.inSession) {
-        if (defaultTargetPlatform == TargetPlatform.android) {
-          // Restore communication audio, pre-background mic state, and peer links
-          // only if the pause was long enough to auto-mute or freeze OS sockets
-          // (avoids glitching audio on quick overlays like the OS Share sheet).
-          final shouldUnmute = _maglisPausedAutoMuted;
-          _maglisPausedAutoMuted = false;
-          if (shouldUnmute || pauseDuration >= const Duration(seconds: 3)) {
-            unawaited(_restoreMaglisOnResume(unmuteMic: shouldUnmute));
-          }
-        } else {
-          MaglisPlatform.setSpeaker(true);
-        }
-      } else {
-        _maglisPausedAutoMuted = false;
-      }
-    }
-
-    // On Desktop (Windows, macOS, Linux) and Web, alt-tab, tab switching, and loss of focus
-    // must NEVER leave the Maglis session so users can multitask while talking/listening!
-    final bool isDesktopOrWeb =
-        PlatformCapabilities.isWeb || PlatformCapabilities.isDesktop;
-
-    if (state == AppLifecycleState.paused) {
-      if (!isDesktopOrWeb) {
-        _isBackgrounded = true;
-        _maglisPausedAt = DateTime.now();
-        if (MaglisController.instance.inSession) {
-          if (defaultTargetPlatform == TargetPlatform.android &&
-              !MaglisController.instance.isMicMuted) {
-            // Debounce mute by 1.5s so quick system sheets (Share/permissions)
-            // do not mute/glitch audio while genuine backgrounding still mutes.
-            _maglisPauseMuteTimer?.cancel();
-            _maglisPauseMuteTimer = Timer(
-              const Duration(milliseconds: 1500),
-              () {
-                if (!_isBackgrounded || !mounted) return;
-                if (MaglisController.instance.inSession &&
-                    !MaglisController.instance.isMicMuted) {
-                  _maglisPausedAutoMuted = true;
-                  unawaited(MaglisController.instance.setMicMuted(true));
-                }
-              },
-            );
-          }
-          _onMaglisSessionChangedForIdleTimer();
-        }
-      }
-    }
-  }
-
-  Future<void> _restoreMaglisOnResume({required bool unmuteMic}) async {
-    if (!MaglisController.instance.inSession) return;
-    try {
-      await MaglisPlatform.initAudio();
-      if (unmuteMic && MaglisController.instance.inSession) {
-        await MaglisController.instance.setMicMuted(false);
-      }
-      if (MaglisController.instance.inSession) {
-        await MaglisController.instance.retryConnections();
-      }
-    } catch (_) {}
-  }
-
-  void _onMaglisSessionChangedForIdleTimer() {
-    if (!_isBackgrounded) return;
-    if (MaglisController.instance.participantCount > 1) {
-      // Someone joined while we are in background: cancel idle countdown!
-      _maglisIdleTimer?.cancel();
-      _maglisIdleTimer = null;
-      _maglisSoloSince = null;
-    } else if (MaglisController.instance.inSession &&
-        _maglisIdleTimer == null) {
-      // Alone in room while backgrounded: start fresh 10-minute countdown
-      _maglisSoloSince = DateTime.now();
-      _maglisIdleTimer = Timer(const Duration(minutes: 10), () {
-        if (_isBackgrounded &&
-            MaglisController.instance.inSession &&
-            MaglisController.instance.participantCount <= 1) {
-          unawaited(MaglisController.instance.leaveSession());
-        }
-      });
+      _maglisLifecycle.onResumed();
+    } else if (state == AppLifecycleState.paused &&
+        !PlatformCapabilities.isWeb &&
+        !PlatformCapabilities.isDesktop) {
+      _maglisLifecycle.onPaused();
     }
   }
 
@@ -573,7 +464,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           preferredPage: AppState.instance.currentMushafPage.value,
         ) ??
         AppState.instance.currentMushafPage.value;
-    if (MaglisController.instance.inSession) {
+    // A jump within a take clears nothing: peers just follow the cursor.
+    if (MaglisController.instance.inSession &&
+        (clearForward || !MaglisController.instance.isLocalReciting)) {
       unawaited(
         MaglisController.instance.claimFloor(
           surah: e.surah,
@@ -695,15 +588,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     );
     AppState.instance.modeNotifier.removeListener(_onAppModeChanged);
     MaglisLinkService.instance.dispose();
-    MaglisController.instance.sessionListenable.removeListener(
-      _onMaglisSessionChangedForIdleTimer,
-    );
-    _maglisIdleTimer?.cancel();
-    _maglisIdleTimer = null;
-    _maglisSoloSince = null;
-    _maglisPauseMuteTimer?.cancel();
-    _maglisPauseMuteTimer = null;
-    _maglisPausedAt = null;
+    _maglisLifecycle.dispose();
     if (MaglisController.instance.inSession ||
         MaglisController.instance.isStarting) {
       unawaited(MaglisController.instance.leaveSession());
@@ -714,6 +599,10 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     MaglisController.instance.onPrepareSession = null;
     MaglisController.instance.onBeforeSessionDisposed = null;
     MaglisController.instance.onSessionEnded = null;
+    MaglisController.instance.onSessionStarted = null;
+    MaglisController.instance.onPeerJoined = null;
+    MaglisController.instance.onPeerLeft = null;
+    MaglisController.instance.onFindPage = null;
     _maglisBroadcaster?.reset();
     WidgetsBinding.instance.removeObserver(this);
     QuranAudioService.instance.onAudioProgress = null;
