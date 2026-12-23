@@ -759,6 +759,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       _log('SDK', '❌ No recitation engine could start: $e\n$stack');
       if (e is TajweedError) {
         AppState.instance.showSdkErrorBanner(e);
+      } else if (e is QuranDataException) {
+        AppState.instance.showAppFilesErrorBanner();
       } else {
         AppState.instance.showEngineSetupErrorBanner();
       }

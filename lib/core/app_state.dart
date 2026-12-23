@@ -251,6 +251,19 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  void showAppFilesErrorBanner() {
+    showBanner(
+      const AppBannerInfo(
+        id: 'app_files_error',
+        messageAr: 'تعذرت قراءة ملفات التطبيق • أغلق التطبيق وافتحه من جديد',
+        messageEn: 'App files could not be read • Close and reopen the app',
+        icon: Icons.error_outline_rounded,
+        isWarning: true,
+        customDuration: Duration(milliseconds: 5000),
+      ),
+    );
+  }
+
   void showMicErrorBanner() {
     showBanner(
       const AppBannerInfo(
@@ -543,7 +556,7 @@ class AppState extends ChangeNotifier {
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
-    matchingStrictness: MatchingStrictness.strict,
+    matchingStrictness: MatchingStrictness.general,
     enableAutoReanchor: true,
     reanchor: const ReanchorPolicy(allowBackward: false),
     tajweed: _tajweedConfig,

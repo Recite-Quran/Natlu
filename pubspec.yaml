@@ -39,8 +39,6 @@ dependencies:
   recite_quran: ^1.0.5
 
 dependency_overrides:
-  quran_tarteel:
-    path: ../quran_tarteel
   sherpa_onnx: 1.13.5
   sherpa_onnx_ios: 1.13.5
 

@@ -197,7 +197,7 @@ class LegacyRecitationEngine extends RecitationEngine {
 
     if (_repo == null) {
       final meta = rq_legacy.QuranMetadataService();
-      await meta.loadData();
+      await readQuranData(meta.loadData);
       if (_disposed) return;
       _repo = rq_legacy.QuranRepository(meta);
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:quran_tarteel/quran_tarteel.dart';
 
 import '../core/page_anchor.dart';
@@ -17,11 +18,43 @@ final Expando<Future<void>> _repoLoadFutures = Expando<Future<void>>(
 /// Coalesces concurrent [QuranRepository.loadAsset] calls per [repository]
 /// instance so startup preloading, engine setup, and background probes share
 /// one in-flight load and never race into `QuranRepository is already loaded`.
+/// Throws [QuranDataException] when the text cannot be read.
 Future<void> ensureQuranRepositoryLoaded(QuranRepository repository) {
   if (repository.isLoaded) return Future<void>.value();
-  return _repoLoadFutures[repository] ??= repository.loadAsset().whenComplete(() {
-    _repoLoadFutures[repository] = null;
-  });
+  return _repoLoadFutures[repository] ??= readQuranData(
+    repository.loadAsset,
+  ).whenComplete(() => _repoLoadFutures[repository] = null);
+}
+
+/// Runs [load], which reads Quran text from the app's assets, twice if needed.
+///
+/// Flutter keeps every `loadString` result, which is megabytes of text nobody
+/// reads again. It keeps a *failed* one too, so without clearing its cache one
+/// short failure would last until the app is restarted.
+Future<void> readQuranData(Future<void> Function() load) async {
+  try {
+    await load();
+  } catch (_) {
+    rootBundle.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    try {
+      await load();
+    } catch (e) {
+      throw QuranDataException(e);
+    }
+  } finally {
+    rootBundle.clear();
+  }
+}
+
+/// The Quran text bundled with the app could not be read. Both engines need it,
+/// so this says nothing about either of them and must not switch engines.
+class QuranDataException implements Exception {
+  final Object cause;
+  const QuranDataException(this.cause);
+
+  @override
+  String toString() => 'The Quran text could not be read: $cause';
 }
 
 /// Unified ASR + word-scoring + voice-search contract implemented by

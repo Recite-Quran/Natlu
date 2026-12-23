@@ -57,6 +57,8 @@ class VerseRow extends StatefulWidget {
         final jsonStr = await rootBundle.loadString('assets/quran_words.json');
         _quranWords = await compute(_parseQuranWordsJson, jsonStr);
       } finally {
+        // Flutter would remember a failed read until the app is restarted.
+        rootBundle.evict('assets/quran_words.json');
         _loadingFuture = null;
       }
     }();

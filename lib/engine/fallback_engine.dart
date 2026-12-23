@@ -372,6 +372,9 @@ class FallbackRecitationEngine extends RecitationEngine {
         'The Primary word tracker did not start.',
       );
       if (_disposed) return false;
+      if (!identical(_primary, primary)) {
+        throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
+      }
       _purgeModel = false;
       _verifyPrimary = false;
       _refusedAt = null;
@@ -379,6 +382,11 @@ class FallbackRecitationEngine extends RecitationEngine {
     } catch (e) {
       _downloading = null;
       if (_disposed) return false;
+      if (!identical(_primary, primary)) {
+        // Another caller dropped this engine while it was opening. That says
+        // nothing about Primary, so open the one that replaces it.
+        return !isRetry && await _openPrimary(download: false, isRetry: true);
+      }
       if (download && _modelOnDevice != true) _modelOnDevice = false;
       _onPrimaryFailed(e, closeClient: true);
       if (isRetry || PrimaryFailure.of(e) != PrimaryFailure.glitch) return false;
@@ -389,6 +397,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// Learns what the next attempt must do differently and drops the failed
   /// engine, leaving Fallback in charge.
   void _onPrimaryFailed(Object error, {required bool closeClient}) {
+    // Fallback needs the same text: neither engine is to blame.
+    if (error is QuranDataException) return;
     final kind = PrimaryFailure.of(error);
     // The app stopped the download itself: this engine is fine.
     if (error is TajweedError && error.code == TajweedErrorCode.cancelled) {
@@ -646,7 +656,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// Gets an engine ready at app start, so the first record press is instant.
   Future<void> warmUp() async {
     try {
-      if (await _tryPrimary()) {
+      final opening = _tryPrimary();
+      await ensureQuranRepositoryLoaded(repository);
+      if (await opening) {
         if (!_isBusy) await _promotePrimary();
         return;
       }
@@ -661,7 +673,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   /// Makes an engine ready for a take, as fast as the device allows. Returns
-  /// `false` only when there is none (on the web, without a download).
+  /// `false` only when there is none (on the web, without a download). Throws
+  /// [QuranDataException] when the text both engines need cannot be read.
   Future<bool> prepareForCapture({
     required Future<bool> Function() confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
@@ -680,6 +693,8 @@ class FallbackRecitationEngine extends RecitationEngine {
     _takeHasWords = false;
     _downloadCancelled = false;
     _clearReplay();
+    final opening = _tryPrimary();
+    await ensureQuranRepositoryLoaded(repository);
     if (_primaryReady && await _promotePrimary()) {
       return true;
     }
@@ -688,14 +703,13 @@ class FallbackRecitationEngine extends RecitationEngine {
     // for the answer only while Fallback has yet to load, or when the answer
     // decides whether to offer a download (then it takes milliseconds).
     if (isPrimaryConfigured) {
-      final attempt = _tryPrimary();
       final bool fallbackReady = _fallback?.isInitialized ?? false;
       if (!fallbackReady ||
           (_modelOnDevice != true && !_refusedRecently && await _isOnline())) {
         final bool canStartWithout = await _isFallbackOnDevice();
         final bool opened = canStartWithout
-            ? await attempt.timeout(primaryHeadStart, onTimeout: () => false)
-            : await attempt;
+            ? await opening.timeout(primaryHeadStart, onTimeout: () => false)
+            : await opening;
         if (opened && await _promotePrimary()) return true;
       }
     }
@@ -817,7 +831,11 @@ class FallbackRecitationEngine extends RecitationEngine {
         isTajweed: isTajweed,
       );
     } catch (e) {
-      if (_disposed || !identical(active, _primary)) rethrow;
+      if (_disposed ||
+          e is QuranDataException ||
+          !identical(active, _primary)) {
+        rethrow;
+      }
       _onPrimaryFailed(e, closeClient: true);
       if (!await _isFallbackOnDevice()) rethrow;
       await _activateFallback(reason: e);
@@ -1042,6 +1060,7 @@ enum PrimaryFailure {
           : unavailable;
     }
     if (error is TimeoutException) return unavailable;
+    if (error is QuranDataException) return unavailable;
     if (error is! TajweedError) return glitch;
     return switch (error.code) {
       TajweedErrorCode.cancelled ||
