@@ -7,11 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// without an app update by editing `maglis_relay/maglis_config.json`.
 abstract final class MaglisConfig {
   static const Map<String, dynamic> _builtIn = {
-    'version': 7,
+    'version': 8,
     'relays': [
       'wss://quran-maglis.recitequrankarem.workers.dev',
       'wss://relay.primal.net',
       'wss://relay.snort.social',
+      'wss://nos.lol',
       'wss://purplerelay.com',
     ],
     'iceServers': [

@@ -84,11 +84,13 @@ class MaglisNetworkEngine {
 
   /// Throws when no signaling relay can be reached.
   Future<void> start() async {
-    await MaglisPlatform.initAudio();
-    unawaited(MaglisPlatform.startBackgroundCallService());
-    await _audio.microphone();
+    await _within(8, () async {
+      await MaglisPlatform.initAudio();
+      unawaited(MaglisPlatform.startBackgroundCallService());
+      await _openMicrophone();
+    });
     unawaited(MaglisPlatform.setSpeaker(true));
-    if (!kIsWeb) await _watchConnectivity();
+    if (!kIsWeb) await _within(2, _watchConnectivity);
     if (_disposed) return;
 
     _signaling.onSignal = _onSignal;
@@ -102,6 +104,12 @@ class MaglisNetworkEngine {
     _beatTimer = Timer.periodic(_beatInterval, (_) => _beat());
     await _signaling.send('beacon');
   }
+
+  /// A device does not always answer: its audio system can be busy, or WebRTC
+  /// silent about a connection the other side closes at the same moment.
+  /// Joining and leaving go on without it; the work itself is not cut off.
+  static Future<void> _within(int seconds, Future<void> Function() work) =>
+      work().timeout(Duration(seconds: seconds), onTimeout: () {});
 
   Future<void> dispose() async {
     if (_disposed) return;
@@ -123,12 +131,10 @@ class MaglisNetworkEngine {
       await Future<void>.delayed(const Duration(milliseconds: 80));
     } catch (_) {}
     _signaling.dispose();
-    // WebRTC does not always answer about a connection the other side closes at
-    // the same moment, and leaving must never wait for that.
-    await Future(() async {
+    await _within(3, () async {
       await _audio.dispose();
       await Future.wait([for (final link in _links.values) link.close()]);
-    }).timeout(const Duration(seconds: 3), onTimeout: () {});
+    });
     _links.clear();
   }
 
@@ -150,7 +156,10 @@ class MaglisNetworkEngine {
       peerId: id,
       offers: localPeerId.compareTo(id) < 0,
       openConnection: _openConnection,
-      microphone: _audio.microphone,
+      microphone: () {
+        if (_audio.microphone == null) unawaited(_openMicrophone());
+        return _audio.microphone;
+      },
       signal: (type, data) => _signalTo(id, type, data),
       onChanged: _onLinkChanged,
       onMissed: _sendSnapshot,
@@ -193,11 +202,11 @@ class MaglisNetworkEngine {
       if (!link.isUp && link.quiet >= _goneAfter) _remove(link.peerId);
     }
     _watchReserve();
-    // Every 12 s while alone and for the first two minutes, when a room can
-    // still form in separate pairs. Later, every 5 minutes is enough to rejoin
-    // two split halves.
-    final isYoung = _links.isEmpty || _beats <= 30;
-    if (!_isFull && (_beats % (isYoung ? 3 : 75) == 0 || _beats <= 2)) {
+    // Every 12 s for the first two minutes, when a room can still form in
+    // separate pairs. Later only for rooms that fell apart: newcomers announce
+    // themselves, and relays block whoever talks too much.
+    final every = _beats <= 30 ? 3 : (_links.isEmpty ? 15 : 75);
+    if (!_isFull && (_beats % every == 0 || _beats <= 2)) {
       unawaited(_signaling.send('beacon'));
     }
   }
@@ -444,8 +453,14 @@ class MaglisNetworkEngine {
 
   // ── Voice ─────────────────────────────────────────────────────────────────
 
-  Future<void> setMicMuted(bool muted) async {
-    if (!await _audio.setMuted(muted) || _disposed) return;
+  void setMicMuted(bool muted) {
+    _audio.isMuted = muted;
+    if (!muted && _audio.microphone == null) unawaited(_openMicrophone());
+  }
+
+  /// Links made before it was open get their voice then.
+  Future<void> _openMicrophone() async {
+    if (await _audio.openMicrophone() == null || _disposed) return;
     for (final link in _links.values) {
       link.addMicrophone();
     }

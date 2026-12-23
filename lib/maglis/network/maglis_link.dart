@@ -17,7 +17,7 @@ class MaglisLink {
   final String peerId;
   final bool offers;
   final Future<RTCPeerConnection> Function() openConnection;
-  final Future<MediaStream?> Function() microphone;
+  final MediaStream? Function() microphone;
   final Future<void> Function(String type, Map<String, dynamic> data) signal;
   final void Function(MaglisLink link) onChanged;
 
@@ -454,7 +454,7 @@ class MaglisLink {
 
   /// Returns whether a track was added, which needs a new offer to be heard.
   Future<bool> _addVoice(RTCPeerConnection pc) async {
-    final stream = await microphone();
+    final stream = microphone();
     final track = stream?.getAudioTracks().firstOrNull;
     if (track == null) return false;
     if ((await pc.getSenders()).any((s) => s.track?.kind == 'audio')) {

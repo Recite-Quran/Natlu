@@ -543,7 +543,7 @@ class AppState extends ChangeNotifier {
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
-    matchingStrictness: MatchingStrictness.general,
+    matchingStrictness: MatchingStrictness.strict,
     enableAutoReanchor: true,
     reanchor: const ReanchorPolicy(allowBackward: false),
     tajweed: _tajweedConfig,

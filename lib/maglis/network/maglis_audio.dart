@@ -32,8 +32,11 @@ class MaglisAudio {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
-  /// The open microphone, or null while there is none to use.
-  Future<MediaStream?> microphone() async =>
+  /// The microphone, while it is open.
+  MediaStream? get microphone => _microphone;
+
+  /// Returns null when there is none to use.
+  Future<MediaStream?> openMicrophone() async =>
       _microphone ?? await (_opening ??= _open());
 
   Future<MediaStream?> _open() async {
@@ -62,11 +65,9 @@ class MaglisAudio {
     }
   }
 
-  /// Returns whether unmuting had to open the microphone first.
-  Future<bool> setMuted(bool muted) async {
-    _muted = muted;
+  set isMuted(bool value) {
+    _muted = value;
     _applyMicrophone();
-    return !muted && _microphone == null && await microphone() != null;
   }
 
   void _applyMicrophone() {

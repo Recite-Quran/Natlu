@@ -1006,6 +1006,8 @@ class _MushafPageItemState extends State<_MushafPageItem>
   late final QvpViewController _pageViewCtrl = QvpViewController();
   late bool _isCurrentPage =
       widget.pageNum == AppState.instance.currentMushafPage.value;
+  late bool _isNearbyPage =
+      (widget.pageNum - AppState.instance.currentMushafPage.value).abs() <= 1;
   late Listenable _underlayListenable;
   late Listenable _overlayListenable;
 
@@ -1024,32 +1026,31 @@ class _MushafPageItemState extends State<_MushafPageItem>
   }
 
   void _rebuildMergedListenables() {
-    if (_isCurrentPage) {
-      _underlayListenable = Listenable.merge([
-        widget.underlayRepaintListenable,
-        _pageViewCtrl,
-      ]);
-      _overlayListenable = Listenable.merge([
-        widget.overlayRepaintListenable,
-        _pageViewCtrl,
-      ]);
-    } else {
-      final staticMerged = Listenable.merge([
-        widget.staticRepaintListenable,
-        _pageViewCtrl,
-      ]);
-      _underlayListenable = staticMerged;
-      _overlayListenable = staticMerged;
-    }
+    _underlayListenable = Listenable.merge([
+      _isCurrentPage
+          ? widget.underlayRepaintListenable
+          : widget.staticRepaintListenable,
+      _pageViewCtrl,
+    ]);
+    // Keep verdict/word-color repaints attached on adjacent pages so the last
+    // word of the page we just left still paints green after page turn.
+    _overlayListenable = Listenable.merge([
+      _isNearbyPage
+          ? widget.overlayRepaintListenable
+          : widget.staticRepaintListenable,
+      _pageViewCtrl,
+    ]);
   }
 
   void _onPageWindowChanged() {
     if (!mounted) return;
     updateKeepAlive();
-    final nowCurrent =
-        widget.pageNum == AppState.instance.currentMushafPage.value;
-    if (nowCurrent != _isCurrentPage) {
+    final cur = AppState.instance.currentMushafPage.value;
+    final nowCurrent = widget.pageNum == cur;
+    final nowNearby = (widget.pageNum - cur).abs() <= 1;
+    if (nowCurrent != _isCurrentPage || nowNearby != _isNearbyPage) {
       _isCurrentPage = nowCurrent;
+      _isNearbyPage = nowNearby;
       _rebuildMergedListenables();
       setState(() {});
     }
@@ -1071,8 +1072,9 @@ class _MushafPageItemState extends State<_MushafPageItem>
             widget.underlayRepaintListenable ||
         oldWidget.overlayRepaintListenable != widget.overlayRepaintListenable;
     if (oldWidget.pageNum != widget.pageNum) {
-      _isCurrentPage =
-          widget.pageNum == AppState.instance.currentMushafPage.value;
+      final cur = AppState.instance.currentMushafPage.value;
+      _isCurrentPage = widget.pageNum == cur;
+      _isNearbyPage = (widget.pageNum - cur).abs() <= 1;
       needsRebuildListenables = true;
       _resolvePage();
       updateKeepAlive();
@@ -1418,7 +1420,8 @@ class _MushafOverlayPainter extends CustomPainter {
         controller: controller,
       );
 
-      if (!app.hasClickedTajweedWord &&
+      if (isCurrent &&
+          !app.hasClickedTajweedWord &&
           app.currentMode == AppMode.tajweed &&
           yellowWordsNotifier.value.isNotEmpty) {
         MushafOverlays.paintTajweedTooltip(

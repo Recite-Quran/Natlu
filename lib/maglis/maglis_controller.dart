@@ -51,6 +51,9 @@ class MaglisController extends ChangeNotifier {
   Future<void> Function()? onPrepareSession;
   void Function(HighlightPacket packet)? onRemoteRecitationProgress;
 
+  /// How long leaving waits for the device to stop recording or playing.
+  static const Duration _patience = Duration(seconds: 3);
+
   MaglisActiveSession? _session;
   MaglisActiveSession? _pendingSession;
   bool _isStarting = false;
@@ -91,7 +94,7 @@ class MaglisController extends ChangeNotifier {
   bool get isMicMuted => _session?.net.isMicMuted ?? true;
 
   Future<void> setMicMuted(bool muted) async {
-    await _session?.net.setMicMuted(muted);
+    _session?.net.setMicMuted(muted);
     _notifySessionChanged();
     notifyListeners();
   }
@@ -223,7 +226,7 @@ class MaglisController extends ChangeNotifier {
         } catch (_) {}
       }
       try {
-        await MaglisPlatform.resetAudio();
+        await MaglisPlatform.resetAudio().timeout(_patience);
       } catch (_) {}
       return false;
     } finally {
@@ -578,15 +581,9 @@ class MaglisController extends ChangeNotifier {
     s.cursor = (surah: surah, ayah: ayah, word: activeWord);
     s.net.updateActiveFloor(s.localPeerId);
     _sendClaim(s, _stamp(s), s.cursor);
+    s.net.setMicMuted(false);
     _notifySessionChanged();
     notifyListeners();
-
-    final bool wasMuted = s.net.isMicMuted;
-    await s.net.setMicMuted(false);
-    if (_session == s && wasMuted && !s.net.isMicMuted) {
-      _notifySessionChanged();
-      notifyListeners();
-    }
   }
 
   /// Called when the local user stops recording
@@ -653,7 +650,7 @@ class MaglisController extends ChangeNotifier {
     _isLeaving = true;
     if (oldSession != null) {
       try {
-        await onBeforeSessionDisposed?.call();
+        await onBeforeSessionDisposed?.call().timeout(_patience);
       } catch (_) {}
 
       _session = null;
@@ -674,7 +671,7 @@ class MaglisController extends ChangeNotifier {
     } finally {
       if (resetHardwareAudio) {
         try {
-          await MaglisPlatform.resetAudio();
+          await MaglisPlatform.resetAudio().timeout(_patience);
         } catch (_) {}
       }
       _isLeaving = false;
