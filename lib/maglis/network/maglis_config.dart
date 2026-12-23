@@ -7,13 +7,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// without an app update by editing `maglis_relay/maglis_config.json`.
 abstract final class MaglisConfig {
   static const Map<String, dynamic> _builtIn = {
-    'version': 8,
+    'version': 9,
     'relays': [
-      'wss://quran-maglis.recitequrankarem.workers.dev',
       'wss://relay.primal.net',
+      'wss://nostr.mom',
       'wss://relay.snort.social',
-      'wss://nos.lol',
       'wss://purplerelay.com',
+      'wss://quran-maglis.recitequrankarem.workers.dev',
     ],
     'iceServers': [
       {'urls': 'stun:stun.l.google.com:19302'},
@@ -76,7 +76,7 @@ abstract final class MaglisConfig {
   static String get reserveRelay =>
       _testReserve ??
       _relays.firstWhere(_isReserve,
-          orElse: () => (_builtIn['relays'] as List).first as String);
+          orElse: () => (_builtIn['relays'] as List).last as String);
 
   static List<String>? _testPublic;
   static String? _testReserve;

@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:bip340/bip340.dart' as bip340;
 import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart' hide Hmac;
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import '../../core/quran_coordinate.dart';
 
 /// How peers find each other and set up their direct links. Carries a few
@@ -67,7 +69,40 @@ class MaglisSignal {
   }
 }
 
+/// The time as the relays see it. They refuse messages dated more than a minute
+/// back or 15 minutes ahead, and phones set by hand are often off by an hour.
+abstract final class MaglisClock {
+  static Duration _error = Duration.zero;
+
+  static int get seconds => secondsAt(DateTime.now());
+
+  /// When something happened that we noted by our own clock.
+  static int secondsAt(DateTime own) =>
+      own.add(_error).millisecondsSinceEpoch ~/ 1000;
+
+  @visibleForTesting
+  static void resetForTesting() => _error = Duration.zero;
+
+  /// Reads the time from the [relay] itself. False if it did not tell.
+  static Future<bool> readFrom(Uri relay) async {
+    try {
+      final response = await http
+          .head(relay.replace(scheme: relay.scheme.replaceFirst('ws', 'http')))
+          .timeout(const Duration(seconds: 4));
+      _error = HttpDate.parse(response.headers['date']!)
+          .difference(DateTime.now());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
 class MaglisCrypto {
+  /// Apps that cannot understand each other's packets must never meet: change
+  /// this whenever they change incompatibly.
+  static const String _version = 'maglis_v3';
+
   static final Random _rng = Random.secure();
   static final AesGcm _aes = AesGcm.with256bits();
 
@@ -108,8 +143,7 @@ class MaglisCrypto {
   ];
 
   static int get currentEpoch =>
-      DateTime.now().millisecondsSinceEpoch ~/
-      (15 * 60 * 1000); // 15-minute rotation window
+      MaglisClock.seconds ~/ (15 * 60); // 15-minute rotation window
 
   static String randomHex32() {
     final bytes = List<int>.generate(32, (_) => _rng.nextInt(256));
@@ -121,7 +155,7 @@ class MaglisCrypto {
     final ep = epoch ?? currentEpoch;
     final cleanCode = normalizeArabicDigits(code.trim());
     final hmac = Hmac(sha256, _appPepper);
-    final digest = hmac.convert(utf8.encode('maglis_v2_${ep}_$cleanCode'));
+    final digest = hmac.convert(utf8.encode('${_version}_${ep}_$cleanCode'));
     return digest.toString().substring(0, 32);
   }
 
@@ -144,7 +178,7 @@ class MaglisCrypto {
     }
     return _keyCache.putIfAbsent(trimmed, () {
       final hmac = Hmac(sha256, _appPepper);
-      final bytes = hmac.convert(utf8.encode('maglis_v2_aes_$trimmed')).bytes;
+      final bytes = hmac.convert(utf8.encode('${_version}_aes_$trimmed')).bytes;
       return SecretKey(bytes);
     });
   }
@@ -154,7 +188,7 @@ class MaglisCrypto {
     final cleanCode = normalizeArabicDigits(code.trim());
     final hmac = Hmac(sha256, _appPepper);
     final digest =
-        hmac.convert(utf8.encode('maglis_v2_auth_${cleanCode}_$peerId'));
+        hmac.convert(utf8.encode('${_version}_auth_${cleanCode}_$peerId'));
     return digest.toString().substring(0, 16);
   }
 
@@ -202,13 +236,13 @@ class MaglisCrypto {
     required List<String> tags,
     required String content,
   }) =>
-      compute(_signNostrEvent, (privateKey, tags, content));
+      compute(
+          _signNostrEvent, (privateKey, tags, content, MaglisClock.seconds));
 
-  static String _signNostrEvent((String, List<String>, String) input) {
-    final (privateKey, tagNames, content) = input;
+  static String _signNostrEvent((String, List<String>, String, int) input) {
+    final (privateKey, tagNames, content, createdAt) = input;
     const kind = 20000;
     final publicKey = bip340.getPublicKey(privateKey);
-    final createdAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final tags = [
       for (final t in tagNames) ['t', t],
     ];

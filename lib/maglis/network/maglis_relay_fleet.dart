@@ -34,7 +34,11 @@ class MaglisRelayFleet implements MaglisSignaling {
 
   /// Recent messages, and whether a public relay delivered them.
   final LinkedHashMap<String, bool> _seen = LinkedHashMap();
-  final int _startedAt = _now;
+  final DateTime _startedAt = DateTime.now();
+
+  /// What was sent lately, to repeat it if our clock turns out to be wrong.
+  final List<String> _sent = [];
+  bool _isClockChecked = false;
   Completer<void>? _opened;
   Timer? _checkTimer;
   int _checks = 0;
@@ -52,6 +56,7 @@ class MaglisRelayFleet implements MaglisSignaling {
           tags: () => MaglisCrypto.activeBlindedTags(this.roomCode),
           onOpen: _onOpen,
           onEvent: _onEvent,
+          onRefused: _onRefused,
         ),
     ];
     reserve = MaglisRelay(
@@ -68,7 +73,6 @@ class MaglisRelayFleet implements MaglisSignaling {
   }
 
   static const String _reserveTag = 'room';
-  static int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   Iterable<MaglisRelay> get _openPublic => publicRelays.where((r) => r.isOpen);
   bool get isConnected => reserve.isOpen || _openPublic.isNotEmpty;
@@ -202,17 +206,42 @@ class MaglisRelayFleet implements MaglisSignaling {
   }
 
   Future<void> _publish(String type, String content, String? targetId) async {
-    Future<String> sign(List<String> tags) => MaglisCrypto.signNostrEvent(
-        privateKey: _privateKey, tags: tags, content: content);
-
     if (reserve.isOpen && _needsReserve(type, targetId)) {
       if (type == 'beacon') _announcedAt = _checks;
-      reserve.send(await sign(const [_reserveTag]));
+      reserve.send(await _sign(const [_reserveTag], content));
     }
     if (_openPublic.isEmpty) return;
-    final frame = await sign(MaglisCrypto.activeBlindedTags(roomCode));
+    if (!_isClockChecked) _sent.add(content);
+    if (_sent.length > 10) _sent.removeAt(0);
+    await _publishPublicly(content);
+  }
+
+  Future<void> _publishPublicly(String content) async {
+    final frame = await _sign(MaglisCrypto.activeBlindedTags(roomCode), content);
     for (final relay in _openPublic) {
       relay.send(frame);
+    }
+  }
+
+  Future<String> _sign(List<String> tags, String content) =>
+      MaglisCrypto.signNostrEvent(
+          privateKey: _privateKey, tags: tags, content: content);
+
+  Future<void> _onRefused(MaglisRelay relay, String reason) async {
+    final isAboutTime = reason.contains('expired') ||
+        reason.contains('created_at') ||
+        reason.contains('too late');
+    if (_isClockChecked || !isAboutTime) return;
+    _isClockChecked = true;
+    _isClockChecked = await MaglisClock.readFrom(relay.url);
+    if (!_isClockChecked || _disposed) return;
+    for (final relay in publicRelays) {
+      relay.check(); // The tags to listen for depend on the time, too.
+    }
+    final missed = List.of(_sent);
+    _sent.clear();
+    for (final content in missed) {
+      await _publishPublicly(content);
     }
   }
 
@@ -251,9 +280,14 @@ class MaglisRelayFleet implements MaglisSignaling {
   Future<void> _onEvent(MaglisRelay relay, Map<String, dynamic> event) async {
     final content = event['content'], createdAt = event['created_at'];
     if (_disposed || content is! String) return;
-    // Left over from an earlier meeting. Clocks may differ by 15 minutes.
-    if (createdAt is int && createdAt < _startedAt - 900) return;
     final isPublic = relay != reserve, wasPublic = _seen[content];
+    // Left over from an earlier meeting. The reserve keeps nothing, and accepts
+    // any clock.
+    if (isPublic &&
+        createdAt is int &&
+        createdAt < MaglisClock.secondsAt(_startedAt) - 900) {
+      return;
+    }
     if (wasPublic != null && (wasPublic || !isPublic)) return;
     _seen[content] = isPublic;
     if (_seen.length > 200) _seen.remove(_seen.keys.first);

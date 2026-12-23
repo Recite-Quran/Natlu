@@ -6,25 +6,18 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 /// Handles audio constraints, SDP Opus munging, candidate validation,
 /// and hardware device preflighting for Maglis P2P sessions.
 class MaglisMediaHelper {
-  static final RegExp _ipv6LoopbackTokenRegex =
-      RegExp(r'(?:^|\s)::1(?:\s|$)');
   static final RegExp _opusRtpmapRegex =
       RegExp(r'a=rtpmap:(\d+)\s+opus/48000/2', caseSensitive: false);
 
-  /// Filters out private/loopback/bogus ICE candidates to conserve bandwidth
-  /// while preserving valid public IPv6 candidates ending in `::1` (e.g. `2001:4860:4860::1`).
-  static bool isValidCandidate(String? cand) {
-    if (cand == null || cand.isEmpty) return false;
-    final lower = cand.toLowerCase();
-    if (lower.contains('fe80:') ||
-        lower.contains(' 169.254.') ||
-        lower.contains('127.0.0.') ||
-        _ipv6LoopbackTokenRegex.hasMatch(lower) ||
-        lower.contains('localhost') ||
-        lower.contains(' 0.0.0.0 ')) {
-      return false;
-    }
-    return true;
+  /// False for addresses nobody else can reach. Looks at the address itself
+  /// only: a good TURN or public one often names `raddr 0.0.0.0` behind it.
+  static bool isValidCandidate(String? candidate) {
+    final address = candidate?.toLowerCase().split(' ').elementAtOrNull(4);
+    return address != null &&
+        !address.startsWith('fe80:') &&
+        !address.startsWith('169.254.') &&
+        !address.startsWith('127.') &&
+        !const {'::1', '0.0.0.0', 'localhost'}.contains(address);
   }
 
   /// Tajweed Hi-Fi audio constraints: AGC, NS, and HPF disabled so whispered

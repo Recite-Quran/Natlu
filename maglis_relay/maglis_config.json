@@ -1,12 +1,12 @@
 {
-  "version": 8,
+  "version": 9,
   "updated_at": "2026-12-23",
   "relays": [
-    "wss://quran-maglis.recitequrankarem.workers.dev",
     "wss://relay.primal.net",
+    "wss://nostr.mom",
     "wss://relay.snort.social",
-    "wss://nos.lol",
-    "wss://purplerelay.com"
+    "wss://purplerelay.com",
+    "wss://quran-maglis.recitequrankarem.workers.dev"
   ],
   "iceServers": [
     {

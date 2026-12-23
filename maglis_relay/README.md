@@ -44,12 +44,13 @@ maglis_relay/
 No app update is needed.
 
 1. Edit `maglis_config.json` and **raise `version`**; the app ignores anything older than it has.
-   * The `workers.dev` address is the reserve; the first four others are used as public relays.
+   * The first four relays are used as public relays. The `workers.dev` address is the reserve, wherever it stands.
    * The first two STUN and the first six TURN entries are used.
    * Include both UDP and TCP (`?transport=tcp`) TURN addresses: mobile networks that block UDP fall back to TCP on port 443.
 2. Copy the same values to `_builtIn` in `lib/maglis/network/maglis_config.dart` for new installs.
-3. Commit and push it to the branch `Natlu-الحمدلله` of `Recite-Quran/Natlu`, the only one the app reads. It asks jsDelivr first, which can keep an old copy for 12 hours, then GitHub itself, and Cloudflare only if neither answers.
-4. Deploy, for `/config`: the last source, and the first one of older app versions:
+3. Commit and push it to the branch `Natlu-الحمدلله` of `Recite-Quran/Natlu`, the only one the app reads. It asks jsDelivr first, then GitHub itself, and Cloudflare only if neither answers. jsDelivr can keep an old copy for 12 hours; opening this refreshes it at once:
+   `https://purge.jsdelivr.net/gh/Recite-Quran/Natlu@Natlu-الحمدلله/maglis_relay/maglis_config.json`
+4. Deploy, for `/config`, the last source:
    ```bash
    cd maglis_relay
    npm install

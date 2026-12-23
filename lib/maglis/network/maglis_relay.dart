@@ -17,6 +17,9 @@ class MaglisRelay {
   final void Function(MaglisRelay relay) onOpen;
   final void Function(MaglisRelay relay, Map<String, dynamic> event) onEvent;
 
+  /// It did not accept a message, and says why.
+  final void Function(MaglisRelay relay, String reason)? onRefused;
+
   /// What a live relay answers at once.
   final String ping;
 
@@ -38,6 +41,7 @@ class MaglisRelay {
     required this.tags,
     required this.onOpen,
     required this.onEvent,
+    this.onRefused,
     this.ping = '["REQ","ping",{"kinds":[20000],"limit":0}]',
     this.pingInterval,
     this.maxPause = const Duration(seconds: 45),
@@ -138,6 +142,9 @@ class MaglisRelay {
       {
         'kinds': [20000],
         '#t': current,
+        // Only what is said from now on: some relays repeat the last minutes,
+        // and people who left would seem to be there.
+        'limit': 0,
       }
     ]));
     if (previous != null) send(jsonEncode(['CLOSE', previous]));
@@ -145,9 +152,11 @@ class MaglisRelay {
 
   void _onFrame(String frame) {
     try {
-      final message = jsonDecode(frame);
-      if (message is List && message.length > 2 && message[0] == 'EVENT') {
-        onEvent(this, message[2] as Map<String, dynamic>);
+      switch (jsonDecode(frame)) {
+        case ['EVENT', _, final Map<String, dynamic> event]:
+          onEvent(this, event);
+        case ['OK', _, false, final String reason]:
+          onRefused?.call(this, reason);
       }
     } on FormatException {
       return; // The answer to a plain "ping".
