@@ -32,7 +32,7 @@ All bundled third-party assets permit free distribution:
 1. Quranic typeface: KFGQPC Hafs Smart (King Fahd Glorious Quran Printing Complex). Embedded unmodified under its free-use license.
 2. Acoustic model: Quran-Lab zipformer_p-arabic-v3 (Quran-Lab No-Profit License 1.2), permitted for free, non-monetised software.
 3. Text & phonetics: Derived from open-source quran-transcript and Quranic Universal Aligner projects.
-Open source repository: github.com/Iam-Muslim/Natlu
+Open source repository: github.com/Recite-Quran/Natlu
 
 PERMISSIONS
 

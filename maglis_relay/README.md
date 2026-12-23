@@ -48,8 +48,8 @@ No app update is needed.
    * The first two STUN and the first six TURN entries are used.
    * Include both UDP and TCP (`?transport=tcp`) TURN addresses: mobile networks that block UDP fall back to TCP on port 443.
 2. Copy the same values to `_builtIn` in `lib/maglis/network/maglis_config.dart` for new installs.
-3. Commit and push it to the branch `Natlu-الحمدلله` of `Recite-Quran/Natlu`, the only one the app reads. It asks jsDelivr first, then GitHub itself, and Cloudflare only if neither answers. jsDelivr can keep an old copy for 12 hours; opening this refreshes it at once:
-   `https://purge.jsdelivr.net/gh/Recite-Quran/Natlu@Natlu-الحمدلله/maglis_relay/maglis_config.json`
+3. Commit and push it to the branch `quran` of `Recite-Quran/Natlu`, the one the app reads. (Apps released before December 2026 read `Natlu-الحمدلله`.) It asks jsDelivr first, then GitHub itself, and Cloudflare only if neither answers. jsDelivr can keep an old copy for 12 hours; opening this refreshes it at once:
+   `https://purge.jsdelivr.net/gh/Recite-Quran/Natlu@quran/maglis_relay/maglis_config.json`
 4. Deploy, for `/config`, the last source:
    ```bash
    cd maglis_relay

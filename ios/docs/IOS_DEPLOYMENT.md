@@ -28,7 +28,7 @@ Both paths run the same fastlane lanes, so they cannot drift apart.
 | App Store Connect API key | `ZJUS9VF3D6` (shared with the team's other apps) |
 
 The ASR model is **not** in the repo. It is a 69 MB asset on the
-[`models-latest`](https://github.com/Iam-Muslim/Natlu/releases/tag/models-latest)
+[`models-latest`](https://github.com/Recite-Quran/Natlu/releases/tag/models-latest)
 release, fetched automatically by every build path. Upstream it lives in a gated
 HuggingFace repo under the Quran-Lab NPL-1.2 licence, which is why it is not
 committed.
@@ -219,7 +219,7 @@ it is just there to keep the tag unique, and the version comes from `pubspec.yam
 Watch it with `gh run watch`, or:
 
 ```bash
-gh run list --repo Iam-Muslim/Natlu --workflow 06_deploy_ios.yml
+gh run list --repo Recite-Quran/Natlu --workflow 06_deploy_ios.yml
 ```
 
 ### By button

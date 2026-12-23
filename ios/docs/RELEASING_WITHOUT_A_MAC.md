@@ -16,7 +16,7 @@ A release is started by pushing a tag. That is the whole interface.
 Install [Git for Windows](https://git-scm.com/download/win). Then:
 
 ```bash
-git clone https://github.com/Iam-Muslim/Natlu.git
+git clone https://github.com/Recite-Quran/Natlu.git
 cd Natlu
 ```
 
@@ -25,7 +25,7 @@ does all of that.
 
 Two Windows notes:
 
-- The default branch has an Arabic name, `ReciteQuran-الحمدلله`. You will never
+- The default branch has an Arabic name, `Natlu-الحمدلله`. You will never
   need to type it: `git clone` checks it out for you, and `git push origin
   <tag>` pushes a tag without naming the branch. If your terminal renders it
   strangely, that's a display quirk, not a problem.
@@ -93,13 +93,13 @@ git push origin ios-testflight-1.0.4
 With the GitHub CLI:
 
 ```bash
-gh run watch --repo Iam-Muslim/Natlu
+gh run watch --repo Recite-Quran/Natlu
 ```
 
 Or list recent runs:
 
 ```bash
-gh run list --repo Iam-Muslim/Natlu --workflow 06_deploy_ios.yml
+gh run list --repo Recite-Quran/Natlu --workflow 06_deploy_ios.yml
 ```
 
 Without it, the Actions tab of the repository shows the same thing, under
@@ -135,7 +135,7 @@ automatically; `ios-external-*` is only needed for testers outside the team.
 The run goes red and nothing reaches Apple — a failed run cannot half-publish.
 
 ```bash
-gh run view --repo Iam-Muslim/Natlu --log-failed
+gh run view --repo Recite-Quran/Natlu --log-failed
 ```
 
 That prints the failing step. On a build failure the detailed Xcode and fastlane

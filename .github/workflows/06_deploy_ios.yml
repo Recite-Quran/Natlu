@@ -74,6 +74,10 @@ jobs:
       FLUTTER_VERSION: "3.44.8"
       MODEL_RELEASE: models-latest
       MODEL_REPO: Recite-Quran/Natlu
+      # permission_handler compiles in only what these (or Info.plist) name;
+      # the Podfile's flags do not reach it under Swift Package Manager.
+      PERMISSION_MICROPHONE: "1"
+      PERMISSION_CAMERA: "1"
 
     steps:
       - name: Checkout

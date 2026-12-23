@@ -53,8 +53,8 @@ abstract final class MaglisConfig {
 
   /// Tried in this order: GitHub first, so that Cloudflare is not asked at all.
   static const List<String> _sources = [
-    'https://cdn.jsdelivr.net/gh/Recite-Quran/Natlu@Natlu-%D8%A7%D9%84%D8%AD%D9%85%D8%AF%D9%84%D9%84%D9%87/maglis_relay/maglis_config.json',
-    'https://raw.githubusercontent.com/Recite-Quran/Natlu/Natlu-%D8%A7%D9%84%D8%AD%D9%85%D8%AF%D9%84%D9%84%D9%87/maglis_relay/maglis_config.json',
+    'https://cdn.jsdelivr.net/gh/Recite-Quran/Natlu@quran/maglis_relay/maglis_config.json',
+    'https://raw.githubusercontent.com/Recite-Quran/Natlu/quran/maglis_relay/maglis_config.json',
     'https://quran-maglis.recitequrankarem.workers.dev/config',
   ];
   static const String _savedKey = 'maglis_config';
