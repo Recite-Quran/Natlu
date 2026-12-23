@@ -39,6 +39,7 @@ jobs:
         env:
           SUBHAN_ALLAH: ${{ secrets.SUBHAN_ALLAH }}
           QURANLAB_KEY: ${{ secrets.QURANLAB_KEY }}
+          QURANLAB_KEY_WEB: ${{ secrets.QURANLAB_KEY_WEB }}
         run: |
           chmod +x web/scripts/build.sh
           bash web/scripts/build.sh

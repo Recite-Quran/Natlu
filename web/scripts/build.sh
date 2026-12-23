@@ -20,7 +20,11 @@ fi
 
 flutter pub get
 KEY_ARGS=()
-if [ -n "${QURANLAB_KEY:-}" ]; then
+# Quran Lab's web server only knows web keys: the mobile key gets a 404 there.
+if [ -n "${QURANLAB_KEY_WEB:-}" ]; then
+  KEY_ARGS+=(--dart-define="QURANLAB_KEY_WEB=${QURANLAB_KEY_WEB}")
+elif [ -n "${QURANLAB_KEY:-}" ]; then
+  echo "::warning::QURANLAB_KEY_WEB is not set. Unless QURANLAB_KEY is a web key, Primary cannot start."
   KEY_ARGS+=(--dart-define="QURANLAB_KEY=${QURANLAB_KEY}")
 elif [ -f quranlab.json ]; then
   KEY_ARGS+=(--dart-define-from-file=quranlab.json)

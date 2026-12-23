@@ -38,6 +38,10 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// How long a record press waits for a Primary that is still opening.
   final Duration primaryHeadStart;
 
+  /// How long a press waits, when no engine is on the device, to learn whether
+  /// Primary is. On the web an unreachable Quran Lab takes over 20 s to say so.
+  final Duration primaryAnswerLimit;
+
   /// How long an engine on the device may take to load before it counts as
   /// stuck, so that a press always ends.
   final Duration loadTimeout;
@@ -136,6 +140,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     Future<bool> Function()? isOnlineCheck,
     bool? hasBundledFallback,
     this.primaryHeadStart = const Duration(milliseconds: 1500),
+    this.primaryAnswerLimit = const Duration(seconds: 8),
     this.loadTimeout = const Duration(seconds: 30),
     RecitationEngine Function(TrackerConfig config, bool isTajweed)?
         primaryFactory,
@@ -709,7 +714,11 @@ class FallbackRecitationEngine extends RecitationEngine {
         final bool canStartWithout = await _isFallbackOnDevice();
         final bool opened = canStartWithout
             ? await opening.timeout(primaryHeadStart, onTimeout: () => false)
-            : await opening;
+            : await opening.timeout(
+                primaryAnswerLimit,
+                // Its model is here and only takes long to open: worth it.
+                onTimeout: () => _modelOnDevice == true ? opening : false,
+              );
         if (opened && await _promotePrimary()) return true;
       }
     }

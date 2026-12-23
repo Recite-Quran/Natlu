@@ -39,9 +39,8 @@ IOS_INTERNAL_GROUP = "internal"   # team members, no review, instant
 IOS_EXTERNAL_GROUP = "external"   # invited testers, needs Apple beta review
 PROFILE_NAME   = "ReciteQuran AppStore"
 
-# Tajweed / verse boundary reference bundled in git; neural weights are
-# downloaded and verified at runtime by the Quran Lab SDK (`QURANLAB_KEY`).
-ZFX_PATH      = "#{ROOT}/assets/model/expected_tj3.zfx"
+# Primary's model is downloaded and verified at runtime by the Quran Lab SDK
+# (`QURANLAB_KEY`), so only Fallback's ships in the app.
 # Fallback Zipformer ASR model fetched from release assets before building.
 MODEL_PATH    = "#{ROOT}/assets/model/zipformer_p_arabic_v3.int8.onnx"
 MODEL_RELEASE = "models-latest"
@@ -178,11 +177,6 @@ def assert_version_unused(marketing)
   UI.success("#{marketing} is not yet on App Store Connect — proceeding.")
 end
 
-def ensure_reference_zfx!
-  return if File.exist?(ZFX_PATH) && File.size(ZFX_PATH) > 10_000
-  UI.user_error!("Missing Quran reference data at #{ZFX_PATH}")
-end
-
 def ensure_model!
   return if File.exist?(MODEL_PATH) && File.size(MODEL_PATH) > 1_000_000
 
@@ -230,7 +224,6 @@ def flutter_sh(args)
 end
 
 def build_ios(marketing, n, export_plist: "ios/ExportOptions.plist")
-  ensure_reference_zfx!
   ensure_model!
   defines = quranlab_define_args(require_key: true)
 
@@ -251,7 +244,6 @@ lane :ios_status do
           api_key: asc_key, app_identifier: BUNDLE_ID, initial_build_number: 0
         ) rescue "n/a")
   UI.success("pubspec = #{marketing}+#{build}   TestFlight latest build = #{tf}")
-  UI.message("expected_tj3.zfx present: #{File.exist?(ZFX_PATH)}")
 end
 
 desc "iOS: bump build number, build, upload to TestFlight"
@@ -581,7 +573,6 @@ end
 
 desc "CI: build unsigned only (no secrets needed) — compile check"
 lane :ci_build_unsigned do
-  ensure_reference_zfx!
   ensure_model!
   defines = quranlab_define_args(require_key: false)
   flutter_sh("build ipa --release --no-codesign#{defines}")

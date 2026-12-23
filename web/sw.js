@@ -1,5 +1,6 @@
 // Service Worker for Recite Quran (اتلو القران)
-// Provides complete offline caching, dynamic caching, and Cross-Origin Isolation (COOP/COEP) for WebAssembly.
+// Provides complete offline caching and dynamic caching. It must not add a
+// Cross-Origin-Embedder-Policy: that blocks Quran Lab's engine frame.
 
 const CACHE_NAME = 'recite-quran-pwa-v22-1793586920';
 const PERMANENT_CACHE_NAME = 'recite-quran-permanent-assets';
@@ -125,29 +126,6 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-function addCoopCoepHeaders(response) {
-  if (!response || response.status !== 200 || response.type === 'opaque' || response.bodyUsed) {
-    return response;
-  }
-  if (response.headers.get('Cross-Origin-Opener-Policy') === 'same-origin') {
-    return response;
-  }
-  try {
-    const headers = new Headers(response.headers);
-    headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-    headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers
-    });
-  } catch (_) {
-    return response;
-  }
-}
-
 function ensureWasmMime(response, url) {
   if (!response || response.type === 'opaque' || response.bodyUsed) return response;
   if (url.pathname.endsWith('.wasm')) {
@@ -220,11 +198,11 @@ self.addEventListener('fetch', (event) => {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-          return ensureWasmMime(addCoopCoepHeaders(res), url);
+          return ensureWasmMime(res, url);
         })
         .catch(async () => {
           const cached = await caches.match(event.request, { ignoreSearch: true });
-          return cached ? ensureWasmMime(addCoopCoepHeaders(cached), url) : Response.error();
+          return cached ? ensureWasmMime(cached, url) : Response.error();
         })
     );
     return;
@@ -244,7 +222,7 @@ self.addEventListener('fetch', (event) => {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-          return addCoopCoepHeaders(res);
+          return res;
         })
         .catch(async () => {
           const cleanPath = url.pathname.replace(/^\//, '');
@@ -252,7 +230,7 @@ self.addEventListener('fetch', (event) => {
             (await caches.match(cleanPath, { ignoreSearch: true })) ||
             (await caches.match('index.html')) ||
             (await caches.match('./'));
-          return cached ? addCoopCoepHeaders(cached) : Response.error();
+          return cached ? cached : Response.error();
         })
     );
     return;

@@ -1,6 +1,7 @@
+# No Cross-Origin-Embedder-Policy here: with it the browser blocks Quran Lab's
+# engine frame, so Primary could never start. The offline WASM engine is
+# single-threaded and does not need it.
 /*
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: credentialless
   Cross-Origin-Resource-Policy: cross-origin
 
 /*.wasm
