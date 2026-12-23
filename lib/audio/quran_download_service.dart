@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/app_state.dart';
+import '../l10n/l10n.dart';
 import 'quran_audio_service.dart';
 
 /// Production-grade Quran audio & timing download manager matching `alquranalkareem`.
@@ -33,7 +34,7 @@ class QuranDownloadService {
   final ValueNotifier<int> totalAyahs = ValueNotifier<int>(0);
   final ValueNotifier<double> downloadedMb = ValueNotifier<double>(0.0);
   final ValueNotifier<double> totalMb = ValueNotifier<double>(0.0);
-  final ValueNotifier<String> statusMessage = ValueNotifier<String>('');
+  final ValueNotifier<L10nText?> statusMessage = ValueNotifier<L10nText?>(null);
   final ValueNotifier<int?> currentSurah = ValueNotifier<int?>(null);
   final ValueNotifier<int?> currentAyah = ValueNotifier<int?>(null);
 
@@ -158,7 +159,6 @@ class QuranDownloadService {
       for (final surah in uniqueSurahs) {
         if (_isCancelled || runId != _downloadRunId) break;
 
-        final surahName = QuranMetadata.getSurahNameArabic(surah);
         final maxAyahs = QuranMetadata.getAyahCount(surah);
 
         currentSurah.value = surah;
@@ -187,7 +187,7 @@ class QuranDownloadService {
           Future<void> worker() async {
             while (!_isCancelled && runId == _downloadRunId) {
               if (isPaused.value && _pauseCompleter != null) {
-                statusMessage.value = 'التحميل متوقف مؤقتاً';
+                statusMessage.value = (l) => l.downloadPaused;
                 await _pauseCompleter!.future;
                 if (_isCancelled || runId != _downloadRunId) return;
               }
@@ -197,7 +197,7 @@ class QuranDownloadService {
 
               currentAyah.value = a;
               statusMessage.value =
-                  'جاري تحميل سورة $surahName (الآية $a من $maxAyahs)...';
+                  (l) => l.downloadSurah(l.surahName(surah), a, maxAyahs);
 
               final success = await _downloadAyahWithRetry(
                 surah,
@@ -231,28 +231,24 @@ class QuranDownloadService {
       if (!_isCancelled && runId == _downloadRunId) {
         if (failedCount == 0) {
           progress.value = 1.0;
-          statusMessage.value = 'تم اكتمال تحميل التلاوة بنجاح!';
+          statusMessage.value = (l) => l.downloadComplete;
           AppState.instance.showBanner(
             AppBannerInfo(
               id: 'download_complete',
-              messageAr:
-                  'تم اكتمال تحميل تلاوة ${uniqueSurahs.length} سورة للاستماع بدون إنترنت',
-              messageEn:
-                  'Downloaded audio for ${uniqueSurahs.length} surahs for offline use',
+              message: (l) => l.digits(
+                l.downloadCompleteBanner(uniqueSurahs.length),
+              ),
               icon: Icons.check_circle_rounded,
               customDuration: const Duration(milliseconds: 4000),
             ),
           );
         } else {
-          statusMessage.value =
-              'تعذر تحميل $failedCount آية — حاول مجدداً لاستكمال النقص';
+          final int failed = failedCount;
+          statusMessage.value = (l) => l.downloadPartial(failed);
           AppState.instance.showBanner(
             AppBannerInfo(
               id: 'download_partial',
-              messageAr:
-                  'تعذر تحميل $failedCount آية — يمكنك إعادة المحاولة لاستكمال النقص',
-              messageEn:
-                  '$failedCount ayahs failed to download — retry to finish remaining files',
+              message: (l) => l.digits(l.downloadPartialBanner(failed)),
               icon: Icons.warning_amber_rounded,
               isWarning: true,
               customDuration: const Duration(milliseconds: 4500),
@@ -264,7 +260,7 @@ class QuranDownloadService {
       log('Error during batch download: $e',
           name: 'QuranDownloadService', error: e, stackTrace: stack);
       if (runId == _downloadRunId) {
-        statusMessage.value = 'حدث خطأ أثناء التحميل: $e';
+        statusMessage.value = (l) => l.downloadError('$e');
       }
     } finally {
       client.close();
@@ -390,14 +386,14 @@ class QuranDownloadService {
         if (attempt == maxAttempts && !_isCancelled && runId == _downloadRunId) {
           final isOnline = await _checkInternetConnection();
           if (!isOnline && !_isCancelled && runId == _downloadRunId) {
-            statusMessage.value = 'انقطع الاتصال بالإنترنت، بانتظار عودة الشبكة...';
+            statusMessage.value = (l) => l.downloadOffline;
             while (!_isCancelled &&
                 runId == _downloadRunId &&
                 !await _checkInternetConnection()) {
               await Future.delayed(const Duration(seconds: 3));
             }
             if (!_isCancelled && runId == _downloadRunId) {
-              statusMessage.value = 'تمت استعادة الاتصال، جاري المتابعة...';
+              statusMessage.value = (l) => l.downloadBackOnline;
               attempt = 0; // Reset and continue seamlessly!
               continue;
             }
@@ -405,8 +401,9 @@ class QuranDownloadService {
         }
 
         if (attempt < maxAttempts && !_isCancelled && runId == _downloadRunId) {
+          final int current = attempt;
           statusMessage.value =
-              'ضعف أو انقطاع في الاتصال، جاري إعادة المحاولة ($attempt/$maxAttempts)...';
+              (l) => l.downloadRetrying(current, maxAttempts);
           await Future.delayed(Duration(milliseconds: 1200 * attempt));
         }
       }
@@ -419,7 +416,7 @@ class QuranDownloadService {
     if (!isDownloading.value || isPaused.value) return;
     isPaused.value = true;
     _pauseCompleter = Completer<void>();
-    statusMessage.value = 'التحميل متوقف مؤقتاً';
+    statusMessage.value = (l) => l.downloadPaused;
   }
 
   /// Resumes the paused download.
@@ -447,7 +444,7 @@ class QuranDownloadService {
     isDownloading.value = false;
     isPaused.value = false;
     isMinimized.value = false;
-    statusMessage.value = 'تم إلغاء التحميل';
+    statusMessage.value = (l) => l.downloadCancelled;
   }
 
   /// Sets whether the active download UI is minimized to a floating pill.

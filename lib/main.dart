@@ -20,6 +20,7 @@ import 'audio/quran_audio_handler.dart';
 import 'audio/quran_download_service.dart';
 import 'core/app_state.dart';
 import 'core/platform_utils.dart';
+import 'l10n/l10n.dart';
 import 'ui/design/app_theme.dart';
 
 void main() {
@@ -107,7 +108,7 @@ class QuranApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: AppState.instance.themeNotifier,
+      listenable: AppState.instance.themeAndLanguageListenable,
       builder: (context, child) {
         final app = AppState.instance;
         final ThemeColors c = app.colors;
@@ -115,6 +116,11 @@ class QuranApp extends StatelessWidget {
         return MaterialApp(
           navigatorKey: QuranApp.navigatorKey,
           debugShowCheckedModeBanner: false,
+          // The one source of truth for reading direction: every route, dialog,
+          // tooltip and text menu inherits RTL/LTR from this locale.
+          locale: app.lang.locale,
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
           navigatorObservers: [AppModalRouteObserver.instance],
           title: 'Recite Quran - اتلو القران',
           themeAnimationDuration: const Duration(milliseconds: 320),
@@ -129,7 +135,7 @@ class QuranApp extends StatelessWidget {
 
               appWidget = Scaffold(
                 backgroundColor: isDark
-                    ? Colors.black
+                    ? Color.lerp(c.bg, Colors.black, 0.35)!
                     : Color.lerp(c.bg, Colors.black, 0.08)!,
                 body: Center(
                   child: ConstrainedBox(

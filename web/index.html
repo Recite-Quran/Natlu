@@ -8,7 +8,7 @@
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="استمع وتتبع تلاوة القرآن الكريم بالذكاء الاصطناعي على جهازك بدون إنترنت.">
-  <meta name="theme-color" content="#047857">
+  <meta name="theme-color" content="#335c86">
 
   <!-- Mobile / iOS meta & icons -->
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -49,10 +49,10 @@
   <!-- Preload critical Web bootstrap & font resources -->
   <link rel="preload" href="flutter_bootstrap.js" as="script">
   <link rel="preload" href="assets/assets/fonts/Almarai-Regular.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="preload" href="assets/assets/fonts/Cairo-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/assets/fonts/PlusJakartaSans-Variable.ttf" as="font" type="font/ttf" crossorigin>
 
   <style>
-    /* Brand fonts — the same Almarai / Cairo pairing used inside the app. */
+    /* Brand fonts — the same pairing used inside the app. */
     @font-face {
       font-family: 'Almarai';
       src: url('assets/assets/fonts/Almarai-Regular.ttf') format('truetype');
@@ -69,15 +69,15 @@
 
     @font-face {
       font-family: 'Almarai';
-      src: url('assets/assets/fonts/Almarai-ExtraBold.ttf') format('truetype');
+      src: url('assets/assets/fonts/Almarai-Bold.ttf') format('truetype');
       font-weight: 800;
       font-display: swap;
     }
 
     @font-face {
-      font-family: 'Cairo';
-      src: url('assets/assets/fonts/Cairo-Regular.ttf') format('truetype');
-      font-weight: 400;
+      font-family: 'Plus Jakarta Sans';
+      src: url('assets/assets/fonts/PlusJakartaSans-Variable.ttf') format('truetype');
+      font-weight: 200 800;
       font-display: swap;
     }
 
@@ -87,7 +87,7 @@
       padding: 0;
       width: 100%;
       height: 100%;
-      background: #faf8f5;
+      background: #f5f4f0;
       overflow: hidden;
     }
 
@@ -100,7 +100,7 @@
       width: 92%;
       max-width: 420px;
       background: rgba(255, 255, 255, 0.97);
-      border: 1px solid #e8e2d5;
+      border: 1px solid #dce5df;
       box-shadow: 0 18px 40px -12px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.05);
       border-radius: 20px;
       padding: 0.8rem 0.9rem;
@@ -108,7 +108,7 @@
       direction: rtl;
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
-      font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'Plus Jakarta Sans', 'Almarai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       animation: pwa-rise 0.28s ease-out;
     }
 
@@ -136,17 +136,17 @@
     }
 
     .pwa-title-ar {
-      font-family: 'Almarai', 'Cairo', sans-serif;
+      font-family: 'Plus Jakarta Sans', 'Almarai', sans-serif;
       font-size: 0.88rem;
       font-weight: 800;
-      color: #1e293b;
+      color: #1a2b27;
       line-height: 1.3;
     }
 
     .pwa-subtitle {
       font-size: 0.73rem;
       font-weight: 500;
-      color: #64748b;
+      color: #5e706a;
       margin-top: 0.15rem;
       line-height: 1.4;
     }
@@ -154,7 +154,7 @@
     .pwa-subtitle-en {
       font-size: 0.66rem;
       font-weight: 500;
-      color: #94a3b8;
+      color: #84958e;
       direction: ltr;
       text-align: right;
       margin-top: 0.1rem;
@@ -167,22 +167,22 @@
     }
 
     .pwa-btn {
-      background: linear-gradient(180deg, #059669 0%, #047857 100%);
+      background: #335c86;
       color: #ffffff;
       border: none;
       padding: 0.5rem 0.9rem;
-      border-radius: 11px;
-      font-family: 'Almarai', 'Cairo', sans-serif;
+      border-radius: 12px;
+      font-family: 'Plus Jakarta Sans', 'Almarai', sans-serif;
       font-weight: 700;
       font-size: 0.76rem;
       cursor: pointer;
-      box-shadow: 0 4px 10px -2px rgba(4, 120, 87, 0.35);
+      box-shadow: 0 4px 10px -2px rgba(51, 92, 134, 0.35);
       transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
 
     .pwa-btn:hover {
       transform: translateY(-1px);
-      box-shadow: 0 6px 14px -2px rgba(4, 120, 87, 0.42);
+      box-shadow: 0 6px 14px -2px rgba(51, 92, 134, 0.42);
     }
 
     .pwa-btn:active {
@@ -192,7 +192,7 @@
     .pwa-close-btn {
       background: transparent;
       border: none;
-      color: #94a3b8;
+      color: #84958e;
       font-size: 1rem;
       cursor: pointer;
       padding: 0.3rem;
@@ -201,37 +201,37 @@
     }
 
     .pwa-close-btn:hover {
-      background: #f1f5f9;
-      color: #475569;
+      background: #ecf2ee;
+      color: #485b55;
     }
 
     /* Dark devices (Black theme family) */
     @media (prefers-color-scheme: dark) {
       .pwa-banner {
-        background: rgba(21, 25, 34, 0.97);
-        border-color: #232a36;
+        background: rgba(24, 34, 31, 0.97);
+        border-color: #26342f;
         box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
       }
 
       .pwa-title-ar {
-        color: #f1f5f9;
+        color: #ecf2ee;
       }
 
       .pwa-subtitle {
-        color: #94a3b8;
+        color: #84958e;
       }
 
       .pwa-subtitle-en {
-        color: #64748b;
+        color: #5e706a;
       }
 
       .pwa-close-btn {
-        color: #64748b;
+        color: #5e706a;
       }
 
       .pwa-close-btn:hover {
-        background: #1e2736;
-        color: #cbd5e1;
+        background: #22302b;
+        color: #dde6e1;
       }
     }
   </style>

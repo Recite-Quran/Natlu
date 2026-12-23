@@ -6,13 +6,12 @@ import 'package:quran_tarteel/quran_tarteel.dart'
     show ReciterError, VoiceSearchResult;
 import '../../../audio/quran_audio_service.dart';
 import '../../../core/app_state.dart';
-import '../../../core/onboarding_coach.dart';
 import '../../../core/highlighting_controller.dart';
 import 'app_alert_dialogs.dart';
 import 'app_picker_dialogs.dart';
-import 'app_guide_dialogs.dart';
 import 'error_detail_dialog.dart';
 import 'voice_search_dialog.dart';
+import '../../feature_hints.dart';
 import '../../meeting_screen.dart';
 import 'settings_sheet.dart';
 import 'surah_picker_sheet.dart';
@@ -104,10 +103,6 @@ abstract final class DialogService {
     );
   }
 
-  static Future<void> showAppGuide(BuildContext context) {
-    return AppGuideDialog.show(context);
-  }
-
   static Future<void> showSpeedSelection(
     BuildContext context, {
     VoidCallback? onSpeedSelected,
@@ -128,10 +123,7 @@ abstract final class DialogService {
   }
 
   static Future<void> showSettings(BuildContext context) {
-    return AppSheets.show<void>(
-      context,
-      builder: (_) => const SettingsSheet(),
-    );
+    return AppSheets.show<void>(context, builder: (_) => const SettingsSheet());
   }
 
   static Future<void> showTajweedSettings(BuildContext context) {
@@ -214,7 +206,8 @@ abstract final class QuranInteractionService {
       wordIndex,
       surah: surah,
     );
-    final errors = overrideErrors ??
+    final errors =
+        overrideErrors ??
         (isYellow ? controller.wordErrors(surah, ayah, wordIndex) : null);
     final bool hasYellowError = errors != null && errors.isNotEmpty;
 
@@ -231,7 +224,7 @@ abstract final class QuranInteractionService {
       }
 
       AppState.instance.markTajweedWordClicked();
-      OnboardingCoach.instance.markSeen(CoachTipId.yellowTajweedWord);
+      unawaited(FeatureHints.instance.used(FeatureHint.yellowWord));
       DialogService.showTajweedError(
         context,
         word: wordText,
@@ -255,6 +248,7 @@ abstract final class QuranInteractionService {
       return;
     }
 
+    unawaited(FeatureHints.instance.used(FeatureHint.playWord));
     QuranAudioService.instance.playWord(
       surah: surah,
       ayah: ayah,
@@ -270,6 +264,7 @@ abstract final class QuranInteractionService {
     VoidCallback? onTap,
     VoidCallback? onExplicitToggle,
   }) async {
+    unawaited(FeatureHints.instance.used(FeatureHint.playAyah));
     if (onExplicitToggle != null) {
       onTap?.call();
       onExplicitToggle();
@@ -293,7 +288,8 @@ abstract final class QuranInteractionService {
     bool isBlurEffective = false,
   }) {
     if (wordIndex < 0) return colors.text;
-    final int s = surah ??
+    final int s =
+        surah ??
         (controller.targetSurah != 0
             ? controller.targetSurah
             : AppState.instance.lastSurah);

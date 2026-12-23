@@ -10,6 +10,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   quran_tarteel: ^2.0.0
   qvp_flutter: ^0.11.0
   url_launcher: ^6.3.2
@@ -50,6 +52,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  generate: true
 
   assets:
     - assets/quran_words.json
@@ -63,25 +66,16 @@ flutter:
     - family: HafsSmart
       fonts:
         - asset: assets/fonts/HafsSmart_08.ttf
-    - family: cairo
+    # Latin letters
+    - family: jakarta
       fonts:
-        - asset: assets/fonts/Cairo-Regular.ttf
-        - asset: assets/fonts/Cairo-Medium.ttf
-          weight: 500
-        - asset: assets/fonts/Cairo-SemiBold.ttf
-          weight: 600
-        - asset: assets/fonts/Cairo-Bold.ttf
-          weight: 700
+        - asset: assets/fonts/PlusJakartaSans-Variable.ttf
+    # Arabic letters
     - family: almarai
       fonts:
-        - asset: assets/fonts/Almarai-Light.ttf
-          weight: 300
         - asset: assets/fonts/Almarai-Regular.ttf
-          weight: 400
         - asset: assets/fonts/Almarai-Bold.ttf
           weight: 700
-        - asset: assets/fonts/Almarai-ExtraBold.ttf
-          weight: 800
 
 flutter_launcher_icons:
   android: true

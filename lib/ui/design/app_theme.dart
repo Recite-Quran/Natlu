@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import 'ui_style.dart';
 
 /// Builds and caches Material 3 [ThemeData] instances for each [AppTheme].
 class AppThemeBuilder {
@@ -15,7 +16,20 @@ class AppThemeBuilder {
         useMaterial3: true,
         brightness: isDark ? Brightness.dark : Brightness.light,
         scaffoldBackgroundColor: c.bg,
-        fontFamily: 'almarai',
+        fontFamily: UiFont.display,
+        fontFamilyFallback: UiFont.fallback,
+        tooltipTheme: TooltipThemeData(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: isDark ? c.surfaceVariant : c.text,
+            borderRadius: BorderRadius.circular(UiRadius.xs),
+          ),
+          textStyle: UiType.caption(
+            isDark ? c.text : Colors.white,
+            size: 12.5,
+            weight: FontWeight.w500,
+          ),
+        ),
         hoverColor: c.primary.withValues(alpha: 0.05),
         focusColor: c.primary.withValues(alpha: 0.08),
         splashColor: c.primary.withValues(alpha: 0.10),
@@ -48,9 +62,10 @@ class AppThemeBuilder {
           scrolledUnderElevation: 0,
           centerTitle: false,
           titleTextStyle: TextStyle(
-            fontFamily: 'almarai',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 19,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
             color: c.text,
           ),
           iconTheme: IconThemeData(color: c.text),
@@ -60,7 +75,7 @@ class AppThemeBuilder {
           elevation: 0,
           margin: EdgeInsets.zero,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(UiRadius.lg),
             side: BorderSide(color: c.border, width: 1),
           ),
         ),
@@ -68,7 +83,7 @@ class AppThemeBuilder {
           backgroundColor: c.surface,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(UiRadius.dialog),
           ),
         ),
         bottomSheetTheme: BottomSheetThemeData(
@@ -79,7 +94,7 @@ class AppThemeBuilder {
           dragHandleColor: c.muted.withValues(alpha: 0.35),
           dragHandleSize: const Size(36, 4),
           shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(UiRadius.sheet)),
           ),
         ),
         dividerTheme: DividerThemeData(
@@ -91,23 +106,24 @@ class AppThemeBuilder {
           filled: true,
           fillColor: c.surfaceHigh,
           hintStyle: TextStyle(
-            fontFamily: 'cairo',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 13.5,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w400,
             color: c.muted,
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(UiRadius.md),
             borderSide: BorderSide.none,
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(UiRadius.md),
             borderSide: BorderSide.none,
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(UiRadius.md),
             borderSide: BorderSide(color: c.primary, width: 1.6),
           ),
           prefixIconColor: c.muted,
@@ -121,13 +137,22 @@ class AppThemeBuilder {
             minimumSize: const Size(0, 50),
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             textStyle: const TextStyle(
-              fontFamily: 'almarai',
+              fontFamily: UiFont.display,
+              fontFamilyFallback: UiFont.fallback,
               fontSize: 14.5,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
+            shape: UiRadius.buttonShape,
+            backgroundBuilder: (context, states, child) =>
+                states.contains(WidgetState.disabled)
+                ? child ?? const SizedBox.shrink()
+                : Ink(
+                    decoration: ShapeDecoration(
+                      shape: UiRadius.buttonShape,
+                      gradient: UiFill.accent(c.primary),
+                    ),
+                    child: child,
+                  ),
           ),
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
@@ -139,13 +164,12 @@ class AppThemeBuilder {
             minimumSize: const Size(0, 50),
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             textStyle: const TextStyle(
-              fontFamily: 'almarai',
+              fontFamily: UiFont.display,
+              fontFamilyFallback: UiFont.fallback,
               fontSize: 14.5,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
+            shape: UiRadius.buttonShape,
           ),
         ),
         textButtonTheme: TextButtonThemeData(
@@ -154,13 +178,12 @@ class AppThemeBuilder {
             minimumSize: const Size(0, 44),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             textStyle: const TextStyle(
-              fontFamily: 'almarai',
+              fontFamily: UiFont.display,
+              fontFamilyFallback: UiFont.fallback,
               fontSize: 14,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
+            shape: UiRadius.buttonShape,
           ),
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
@@ -170,13 +193,12 @@ class AppThemeBuilder {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             side: BorderSide(color: c.border, width: 1),
             textStyle: const TextStyle(
-              fontFamily: 'almarai',
+              fontFamily: UiFont.display,
+              fontFamilyFallback: UiFont.fallback,
               fontSize: 14.5,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
+            shape: UiRadius.buttonShape,
           ),
         ),
         iconButtonTheme: IconButtonThemeData(
@@ -189,7 +211,8 @@ class AppThemeBuilder {
           backgroundColor: c.surfaceHigh,
           selectedColor: c.primary.withValues(alpha: 0.16),
           labelStyle: TextStyle(
-            fontFamily: 'almarai',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
             color: c.textSecondary,
@@ -205,13 +228,14 @@ class AppThemeBuilder {
           backgroundColor: isDark ? c.surfaceVariant : c.text,
           elevation: 0,
           contentTextStyle: TextStyle(
-            fontFamily: 'cairo',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 13,
             fontWeight: FontWeight.w600,
             color: isDark ? c.text : Colors.white,
           ),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(UiRadius.md),
           ),
         ),
         progressIndicatorTheme: ProgressIndicatorThemeData(
@@ -252,19 +276,21 @@ class AppThemeBuilder {
           iconColor: c.textSecondary,
           textColor: c.text,
           titleTextStyle: TextStyle(
-            fontFamily: 'almarai',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 15,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
             color: c.text,
           ),
           subtitleTextStyle: TextStyle(
-            fontFamily: 'cairo',
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 12.5,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w400,
             color: c.muted,
           ),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(UiRadius.md),
           ),
         ),
         pageTransitionsTheme: const PageTransitionsTheme(

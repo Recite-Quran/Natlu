@@ -11,11 +11,11 @@ import '../audio/quran_audio_service.dart';
 import '../audio/quran_download_service.dart';
 import '../core/platform_utils.dart';
 import 'design/ui_style.dart';
+import 'feature_hints.dart';
 import 'widgets/dialogs/dialog_service.dart';
 import 'widgets/dialogs/voice_search_dialog.dart';
-import 'widgets/first_run_hints.dart';
 import '../core/app_state.dart';
-import '../core/onboarding_coach.dart';
+import '../l10n/l10n.dart';
 import 'meeting_screen.dart';
 import 'widgets/mic_bar.dart';
 import '../mushaf/mushaf_view.dart';
@@ -60,8 +60,9 @@ class TrackingScreen extends StatefulWidget {
 
 class _TrackingScreenState extends State<TrackingScreen>
     with WidgetsBindingObserver {
-  static const MethodChannel _lifecycleChannel =
-      MethodChannel('com.recitequran.app/audio_lifecycle');
+  static const MethodChannel _lifecycleChannel = MethodChannel(
+    'com.recitequran.app/audio_lifecycle',
+  );
 
   final GlobalKey<VerseListViewState> _verseListKey =
       GlobalKey<VerseListViewState>();
@@ -81,6 +82,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   @override
   void initState() {
     super.initState();
+    FeatureHints.instance.actions = _hintActions;
     final app = AppState.instance;
     _surahNotifier = ValueNotifier<int>(_effectiveSurah);
     _isRecordingNotifier = ValueNotifier<bool>(widget.isRecording);
@@ -110,11 +112,18 @@ class _TrackingScreenState extends State<TrackingScreen>
     AppState.instance.mushafModeNotifier.addListener(_onMushafModeChanged);
     AppState.instance.currentMushafPage.addListener(_onMushafPageChanged);
 
-    unawaited(QuranTimingService.instance
-        .ensureSurahLoaded(widget.controller.targetSurah));
+    unawaited(
+      QuranTimingService.instance.ensureSurahLoaded(
+        widget.controller.targetSurah,
+      ),
+    );
     if (!PlatformCapabilities.isWeb) {
-      unawaited(QuranAudioService.ensureAyahDownloaded(
-          widget.controller.targetSurah, 1));
+      unawaited(
+        QuranAudioService.ensureAyahDownloaded(
+          widget.controller.targetSurah,
+          1,
+        ),
+      );
     }
   }
 
@@ -173,7 +182,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     try {
       final isOffOrLocked =
           await _lifecycleChannel.invokeMethod<bool>('isScreenOffOrLocked') ??
-              false;
+          false;
       if (!isOffOrLocked) {
         await QuranAudioService.instance.stop();
       }
@@ -184,6 +193,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   @override
   void dispose() {
+    FeatureHints.instance.actions = const {};
     QuranAudioService.instance.stop();
     if (!PlatformCapabilities.isWeb) {
       WidgetsBinding.instance.removeObserver(this);
@@ -225,10 +235,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       AppState.instance.dismissBanner();
       final int targetAyah = widget.controller.activeAyah.value ?? 1;
       _lastAyah = targetAyah;
-      OnboardingCoach.instance.requestMainTip(
-        CoachTipId.recordingTools,
-        replaceOpeningTour: true,
-      );
+      unawaited(FeatureHints.instance.used(FeatureHint.recite));
     }
 
     if (widget.isVoiceSearching && !oldWidget.isVoiceSearching) {
@@ -286,7 +293,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           widget.controller.activeAyah.value ?? AppState.instance.lastAyah;
       final mappedPage =
           MushafProvider.instance.getPageForAyah(currentSurah, currentAyah) ??
-              MushafProvider.instance.getPageForAyah(currentSurah, 1);
+          MushafProvider.instance.getPageForAyah(currentSurah, 1);
       if (mappedPage != null) {
         AppState.instance.saveMushafPage(mappedPage);
       }
@@ -373,6 +380,34 @@ class _TrackingScreenState extends State<TrackingScreen>
     );
   }
 
+  void _openMeeting() {
+    unawaited(FeatureHints.instance.used(FeatureHint.meeting));
+    unawaited(MeetingScreen.open(context));
+  }
+
+  void _openTajweed() {
+    unawaited(FeatureHints.instance.used(FeatureHint.tajweed));
+    unawaited(DialogService.showTajweedSettings(context));
+  }
+
+  void _toggleAutoScroll() {
+    unawaited(FeatureHints.instance.used(FeatureHint.autoScroll));
+    _verseListKey.currentState?.toggleAutoScroll();
+  }
+
+  /// Features a hint can open directly.
+  Map<FeatureHint, VoidCallback> get _hintActions => {
+    FeatureHint.recite: () => widget.onToggleRecord(),
+    FeatureHint.voiceSearch: () => widget.onVoiceSearchToggle(),
+    FeatureHint.readingView: _showSurahPicker,
+    FeatureHint.meeting: _openMeeting,
+    FeatureHint.invite: _openMeeting,
+    FeatureHint.download: () => unawaited(AudioDownloadDialog.show(context)),
+    FeatureHint.autoScroll: _toggleAutoScroll,
+    FeatureHint.hideVerses: AppState.instance.toggleBlurMode,
+    FeatureHint.tajweed: _openTajweed,
+  };
+
   void _showSettingsDialog() {
     DialogService.showSettings(context);
   }
@@ -380,7 +415,8 @@ class _TrackingScreenState extends State<TrackingScreen>
   void _showSpeedSelectionDialog() {
     DialogService.showSpeedSelection(
       context,
-      onSpeedSelected: () => AppState.instance.setHasChosenAutoScrollSpeed(true),
+      onSpeedSelected: () =>
+          AppState.instance.setHasChosenAutoScrollSpeed(true),
     );
   }
 
@@ -398,7 +434,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         final c = app.colors;
 
         return Directionality(
-          textDirection: app.isArabic ? TextDirection.rtl : TextDirection.ltr,
+          textDirection: app.lang.direction,
           child: Scaffold(
             resizeToAvoidBottomInset: false,
             backgroundColor: c.bg,
@@ -415,21 +451,25 @@ class _TrackingScreenState extends State<TrackingScreen>
                     AnimatedPositioned(
                       duration: UiMotion.slow,
                       curve: Curves.easeOutCubic,
-                      bottom: (!app.isMushafMode && isAutoScrolling) ? -90.0 : 0,
+                      bottom: (!app.isMushafMode && isAutoScrolling)
+                          ? -90.0
+                          : 0,
                       left: 0,
                       right: 0,
                       child: AnimatedOpacity(
                         duration: UiMotion.normal,
-                        opacity:
-                            (!app.isMushafMode && isAutoScrolling) ? 0.0 : 1.0,
+                        opacity: (!app.isMushafMode && isAutoScrolling)
+                            ? 0.0
+                            : 1.0,
                         child: IgnorePointer(
                           ignoring: !app.isMushafMode && isAutoScrolling,
                           child: AnimatedBuilder(
                             animation: _bottomBarListenable,
                             builder: (context, _) {
                               final effectiveSurah = _effectiveSurah;
-                              final surahName =
-                                  _getSurahName(effectiveSurah, app.isArabic);
+                              final surahName = context.l10n.surahName(
+                                effectiveSurah,
+                              );
                               final maglis = MaglisController.instance;
                               final int peerCount = maglis.participantCount;
 
@@ -448,47 +488,40 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 },
                                 isBlur: app.isBlurMode,
                                 onToggleBlur: () {
-                                  OnboardingCoach.instance
-                                      .markSeen(CoachTipId.recordingTools);
+                                  unawaited(
+                                    FeatureHints.instance.used(
+                                      FeatureHint.hideVerses,
+                                    ),
+                                  );
                                   app.toggleBlurMode();
                                   if (!app.isBlurMode) {
                                     app.dismissBanner();
                                   }
                                 },
                                 isTajweed: app.currentMode == AppMode.tajweed,
-                                onToggleTajweed: () {
-                                  OnboardingCoach.instance
-                                      .markSeen(CoachTipId.recordingTools);
-                                  DialogService.showTajweedSettings(context);
-                                },
+                                onToggleTajweed: _openTajweed,
                                 surahName: surahName,
                                 onSurahTap: _showSurahPicker,
-                                onSettingsTap: () {
-                                  _showSettingsDialog();
-                                },
-                                onReturnToMeeting: () async {
-                                  if (!mounted) return;
-                                  await MeetingScreen.open(context);
-                                },
+                                onSettingsTap: _showSettingsDialog,
+                                onReturnToMeeting: _openMeeting,
                                 isInMaglis: maglis.inSession,
                                 maglisRoomCode: maglis.roomCode,
                                 maglisPeerCount: peerCount,
                                 isRemoteReciting: maglis.isRemoteReciting,
-                                onMaglisTap: () async {
-                                  await MeetingScreen.open(context);
-                                },
+                                onMaglisTap: _openMeeting,
                                 onMaglisExitTap: () async {
                                   if (widget.isRecording) {
                                     widget.onToggleRecord();
                                   }
                                   app.exitMaglisSession();
                                   await maglis.leaveSession();
-                                  app.showBanner(const AppBannerInfo(
-                                    id: 'maglis_left',
-                                    messageAr: 'تمت مغادرة الاجتماع بنجاح',
-                                    messageEn: 'Left meeting session',
-                                    icon: Icons.exit_to_app_rounded,
-                                  ));
+                                  app.showBanner(
+                                    AppBannerInfo(
+                                      id: 'maglis_left',
+                                      message: (l) => l.meetingYouLeft,
+                                      icon: Icons.exit_to_app_rounded,
+                                    ),
+                                  );
                                 },
                               );
                             },
@@ -501,21 +534,25 @@ class _TrackingScreenState extends State<TrackingScreen>
                     if (!app.isMushafMode &&
                         !widget.isRecording &&
                         !widget.isVoiceSearching)
-                      AnimatedPositioned(
-                        duration: UiMotion.slow,
-                        curve: Curves.easeOutCubic,
-                        left: pageLabelLeft - 13.0,
-                        bottom: isAutoScrolling
-                            ? (bottom + 18.0 - 13.0)
-                            : (bottom + 60.0 - 13.0),
-                        child: _AutoScrollFloatingButton(
-                          isAutoScrolling: isAutoScrolling,
-                          c: c,
-                          app: app,
-                          onTap: () {
-                            _verseListKey.currentState?.toggleAutoScroll();
-                          },
-                          onLongPress: _showSpeedSelectionDialog,
+                      ValueListenableBuilder<bool>(
+                        valueListenable: DockLabels.instance,
+                        builder: (context, labels, _) => AnimatedPositioned(
+                          duration: UiMotion.slow,
+                          curve: Curves.easeOutCubic,
+                          left: pageLabelLeft - 9.0,
+                          bottom: isAutoScrolling
+                              ? (bottom + 18.0 - 9.0)
+                              : (bottom +
+                                    60.0 -
+                                    9.0 +
+                                    (labels ? DockLabels.lift : 0)),
+                          child: _AutoScrollFloatingButton(
+                            isAutoScrolling: isAutoScrolling,
+                            c: c,
+                            app: app,
+                            onTap: _toggleAutoScroll,
+                            onLongPress: _showSpeedSelectionDialog,
+                          ),
                         ),
                       ),
 
@@ -531,18 +568,39 @@ class _TrackingScreenState extends State<TrackingScreen>
                     ValueListenableBuilder<AppBannerInfo?>(
                       valueListenable: app.bannerNotifier,
                       builder: (context, activeBanner, _) =>
-                          _buildModernBottomBanner(c, app, bottom, activeBanner),
+                          _buildModernBottomBanner(
+                            c,
+                            app,
+                            bottom,
+                            activeBanner,
+                          ),
                     ),
 
                     // Floating Download Progress Pill (floats cleanly ABOVE dock)
                     _buildMinimizedDownloadPill(c, app, bottom),
 
-                    // Non-blocking contextual coach marks (Phase 1 & Phase 2)
-                    Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: bottom + 70,
-                      child: FirstRunHints(isRecording: widget.isRecording),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: DockLabels.instance,
+                      builder: (context, labels, child) => Positioned(
+                        left: 12,
+                        right: 12,
+                        // Clear of the page number or the auto-scroll button.
+                        bottom:
+                            bottom +
+                            (app.isMushafMode ? 78 : 104) +
+                            (labels ? DockLabels.lift : 0),
+                        child: child!,
+                      ),
+                      child: ListenableBuilder(
+                        listenable: MaglisController.instance.sessionListenable,
+                        builder: (context, _) => FeatureHintCard(
+                          place: widget.isRecording
+                              ? HintPlace.reciting
+                              : MaglisController.instance.inSession
+                              ? HintPlace.meeting
+                              : HintPlace.reading,
+                        ),
+                      ),
                     ),
                   ],
                 );
@@ -557,9 +615,12 @@ class _TrackingScreenState extends State<TrackingScreen>
   /// Floating pill shown when Quran audio download is minimized.
   /// Positioned above [BottomActionBar] so it never overlaps the dock.
   Widget _buildMinimizedDownloadPill(
-      ThemeColors c, AppState app, double bottom) {
+    ThemeColors c,
+    AppState app,
+    double bottom,
+  ) {
     return Positioned(
-      bottom: bottom + 74,
+      bottom: bottom + 78 + (DockLabels.instance.value ? DockLabels.lift : 0),
       left: 16,
       right: 16,
       child: ListenableBuilder(
@@ -574,33 +635,24 @@ class _TrackingScreenState extends State<TrackingScreen>
 
           final progress = QuranDownloadService.instance.progress.value;
           final percent = (progress * 100).toInt();
-          final isAr = app.isArabic;
           final isDark = app.isDarkMode;
 
           return Center(
             child: Material(
               color: Colors.transparent,
               child: InkWell(
-                borderRadius: BorderRadius.circular(UiRadius.sheet),
+                borderRadius: BorderRadius.circular(UiRadius.button),
                 onTap: () => AudioDownloadDialog.show(context),
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 9,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark ? c.surfaceHigh : c.surface,
-                    borderRadius: BorderRadius.circular(UiRadius.sheet),
-                    border: Border.all(
-                      color: c.primary.withValues(alpha: isDark ? 0.40 : 0.28),
-                      width: 1.2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color:
-                            Colors.black.withValues(alpha: isDark ? 0.35 : 0.10),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
+                    borderRadius: BorderRadius.circular(UiRadius.button),
+                    border: Border.all(color: UiFill.line(c, isDark)),
+                    boxShadow: UiShadow.floating(isDark),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -617,22 +669,20 @@ class _TrackingScreenState extends State<TrackingScreen>
                       const SizedBox(width: 10),
                       Flexible(
                         child: Text(
-                          isAr
-                              ? 'جاري تحميل التلاوة: ${QuranTypography.toArabicDigits(percent)}٪'
-                              : 'Downloading Audio: $percent%',
+                          context.l10n.digits(
+                            context.l10n.downloadPill(percent),
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: UiFont.body,
-                            color: c.text,
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: UiType.display(c.text, size: 13),
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Icon(Icons.open_in_full_rounded,
-                          size: 14, color: c.muted),
+                      Icon(
+                        Icons.open_in_full_rounded,
+                        size: 14,
+                        color: c.muted,
+                      ),
                     ],
                   ),
                 ),
@@ -644,17 +694,13 @@ class _TrackingScreenState extends State<TrackingScreen>
     );
   }
 
-  String _getSurahName(int surahNum, bool isArabic) {
-    if (isArabic) {
-      return QuranMetadata.getSurahNameArabic(surahNum);
-    }
-    return QuranMetadata.getSurahNameEnglish(surahNum);
-  }
-
   Widget _buildModernBottomBanner(
-      ThemeColors c, AppState app, double bottom, AppBannerInfo? activeBanner) {
+    ThemeColors c,
+    AppState app,
+    double bottom,
+    AppBannerInfo? activeBanner,
+  ) {
     final bool isDark = app.isDarkMode;
-    final bool isAr = app.isArabic;
     final bool isVisible = activeBanner != null;
 
     if (activeBanner != null) {
@@ -674,14 +720,15 @@ class _TrackingScreenState extends State<TrackingScreen>
       accentColor = c.primary;
     }
 
-    final Color iconColor =
-        (banner.isWarning && isDark) ? c.gold : accentColor;
-    final String message = isAr ? banner.messageAr : banner.messageEn;
+    final Color iconColor = (banner.isWarning && isDark) ? c.gold : accentColor;
+    final String message = banner.message(context.l10n);
 
     return AnimatedPositioned(
       duration: UiMotion.slow,
       curve: Curves.easeOutCubic,
-      bottom: isVisible ? (bottom + 78) : (bottom + 16),
+      bottom: isVisible
+          ? bottom + 78 + (DockLabels.instance.value ? DockLabels.lift : 0)
+          : bottom + 16,
       left: 16,
       right: 16,
       child: IgnorePointer(
@@ -697,62 +744,36 @@ class _TrackingScreenState extends State<TrackingScreen>
                 },
                 child: Container(
                   constraints: const BoxConstraints(maxWidth: 460),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark ? c.surfaceHigh : c.surface,
-                    borderRadius: BorderRadius.circular(UiRadius.lg),
-                    border: Border.all(
-                      color: accentColor.withValues(alpha: isDark ? 0.38 : 0.30),
-                      width: 1.1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color:
-                            Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-                        blurRadius: 14,
-                        offset: const Offset(0, -3),
-                      ),
-                    ],
+                    borderRadius: BorderRadius.circular(UiRadius.button),
+                    border: Border.all(color: UiFill.line(c, isDark)),
+                    boxShadow: UiShadow.floating(isDark),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                        width: 28,
-                        height: 28,
+                        width: 34,
+                        height: 34,
                         decoration: BoxDecoration(
-                          color:
-                              accentColor.withValues(alpha: isDark ? 0.20 : 0.12),
-                          borderRadius: BorderRadius.circular(UiRadius.xs),
-                          border: Border.all(
-                            color: accentColor.withValues(
-                                alpha: isDark ? 0.42 : 0.32),
-                            width: 0.8,
-                          ),
+                          color: iconColor.withValues(alpha: 0.13),
+                          shape: BoxShape.circle,
                         ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          banner.icon,
-                          color: iconColor,
-                          size: 16,
-                        ),
+                        child: Icon(banner.icon, color: iconColor, size: 19),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 11),
                       Flexible(
                         child: Text(
                           message,
-                          style: TextStyle(
-                            color: c.text,
-                            height: 1.35,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12.5,
-                          ),
-                          textAlign: isAr ? TextAlign.right : TextAlign.left,
-                          textDirection:
-                              isAr ? TextDirection.rtl : TextDirection.ltr,
+                          style: UiType.body(c.text, size: 13.5, height: 1.4),
                         ),
                       ),
+                      const SizedBox(width: 6),
                     ],
                   ),
                 ),
@@ -817,14 +838,17 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
     final isScroll = widget.isAutoScrolling;
 
     final Color bgColor = isScroll
-        ? c.primary.withValues(alpha: isDark ? 0.22 : 0.15)
-        : c.surfaceHigh;
+        ? Color.alphaBlend(
+            c.primary.withValues(alpha: isDark ? 0.22 : 0.15),
+            c.surface,
+          )
+        : (isDark ? c.surfaceHigh : c.surface);
 
     final Color borderColor = isScroll
-        ? c.primary.withValues(alpha: isDark ? 0.75 : 0.60)
-        : c.border;
+        ? c.primary.withValues(alpha: isDark ? 0.55 : 0.40)
+        : UiFill.line(c, isDark);
 
-    final Color iconColor = isScroll ? c.primary : c.text;
+    final Color iconColor = isScroll ? c.primary : c.textSecondary;
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isDown = true),
@@ -842,26 +866,31 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
           scale: _isDown ? 0.90 : 1.0,
           duration: UiMotion.instant,
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: UiMotion.fast,
-            curve: Curves.easeOutCubic,
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(UiRadius.xs),
-              border: Border.all(
-                color: borderColor,
-                width: isScroll ? 1.2 : 1.0,
+          child: HintGlow(
+            hints: const {FeatureHint.autoScroll},
+            radius: UiRadius.pill,
+            child: AnimatedContainer(
+              duration: UiMotion.fast,
+              curve: Curves.easeOutCubic,
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: bgColor,
+                borderRadius: BorderRadius.circular(UiRadius.pill),
+                boxShadow: UiShadow.card(isDark),
+                border: Border.all(
+                  color: borderColor,
+                  width: isScroll ? 1.2 : 1.0,
+                ),
               ),
-            ),
-            alignment: Alignment.center,
-            child: Icon(
-              isScroll
-                  ? Icons.pause_rounded
-                  : Icons.keyboard_double_arrow_down_rounded,
-              size: 16.5,
-              color: iconColor,
+              alignment: Alignment.center,
+              child: Icon(
+                isScroll
+                    ? Icons.pause_rounded
+                    : Icons.keyboard_double_arrow_down_rounded,
+                size: 20,
+                color: iconColor,
+              ),
             ),
           ),
         ),
@@ -888,6 +917,7 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
     _badgeListenable = Listenable.merge([
       widget.isRecordingListenable,
       MaglisController.instance.sessionListenable,
+      DockLabels.instance,
     ]);
   }
 
@@ -898,6 +928,7 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
       _badgeListenable = Listenable.merge([
         widget.isRecordingListenable,
         MaglisController.instance.sessionListenable,
+        DockLabels.instance,
       ]);
     }
   }
@@ -925,7 +956,8 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
           textDirection: TextDirection.rtl,
           textScaler: TextScaler.noScaling,
           style: TextStyle(
-            fontFamily: UiFont.body,
+            fontFamily: UiFont.display,
+            fontFamilyFallback: UiFont.fallback,
             fontSize: 10.5,
             fontWeight: FontWeight.w600,
             color: c.textSecondary,
@@ -943,7 +975,13 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
         final bool inMaglis = MaglisController.instance.inSession;
         final bool drop = recording && !inMaglis;
         return TweenAnimationBuilder<double>(
-          tween: Tween<double>(end: drop ? 33.0 : 0.0),
+          tween: Tween<double>(
+            end: drop
+                ? 33.0
+                : DockLabels.instance.value
+                ? -DockLabels.lift
+                : 0.0,
+          ),
           duration: reduceMotion ? Duration.zero : UiMotion.slow,
           curve: Curves.easeInOutCubic,
           builder: (context, dy, child) =>
@@ -956,16 +994,18 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
     return IgnorePointer(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final double usableHeight =
-              math.max(0.0, constraints.maxHeight - topPadding - bottomPadding);
+          final double usableHeight = math.max(
+            0.0,
+            constraints.maxHeight - topPadding - bottomPadding,
+          );
           final bool isWideScreen = constraints.maxWidth > 650;
           final double pageContainerWidth = isWideScreen
               ? math.min(constraints.maxWidth, usableHeight * 0.72)
               : constraints.maxWidth;
           final double pageLabelLeft =
               isWideScreen && constraints.maxWidth > pageContainerWidth
-                  ? ((constraints.maxWidth - pageContainerWidth) / 2 + 16.0)
-                  : (safeLeft + 16.0);
+              ? ((constraints.maxWidth - pageContainerWidth) / 2 + 16.0)
+              : (safeLeft + 16.0);
           return Stack(
             children: [
               Positioned(

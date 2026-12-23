@@ -1,0 +1,7 @@
+# Every text of the app lives in lib/l10n/app_<language>.arb.
+# After editing one: flutter gen-l10n
+# A text with several placeholders needs its "@" line in app_en.arb: that sets
+# their order. Without it they are sorted by name.
+arb-dir: lib/l10n
+template-arb-file: app_en.arb
+output-dir: lib/l10n/generated

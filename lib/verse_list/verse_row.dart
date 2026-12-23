@@ -10,6 +10,7 @@ import 'package:quran_tarteel/quran_tarteel.dart'
     show QuranVerse, WordEvaluationVerdict;
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../ui/design/ui_style.dart' show UiRadius;
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'verse_span_builder.dart';
 
@@ -66,6 +67,8 @@ class VerseRow extends StatefulWidget {
     return _loadingFuture!;
   }
 
+  static bool get wordsLoaded => _quranWords != null;
+
   /// Gets the authentic HafsSmart words for [surah] and [ayah].
   static List<String> getWordsForAyah(int surah, int ayah) {
     return _quranWords?[(surah << 16) | ayah] ?? const [];
@@ -77,14 +80,11 @@ class VerseRow extends StatefulWidget {
 
 class _VerseRowState extends State<VerseRow> {
   /// Words for this verse loaded strictly from assets/quran_words.json.
-  List<String> get _words {
-    final list = VerseRow.getWordsForAyah(
-      widget.verse.surah,
-      widget.verse.ayah,
-    );
-    if (list.isNotEmpty) return list;
-    return widget.verse.phonemeWords;
-  }
+  ///
+  /// Empty until that dataset is ready. Never substitute the engine's phoneme
+  /// words: they are phonetic codes, not Quran text.
+  List<String> get _words =>
+      VerseRow.getWordsForAyah(widget.verse.surah, widget.verse.ayah);
 
   /// Cached fingerprint — only rebuilds when visual state changes.
   int _lastFingerprint = -1;
@@ -458,6 +458,7 @@ class _VerseRowState extends State<VerseRow> {
     hash = hash * 31 + (isBlurEffective && widget.isAutoScrolling ? 1 : 0);
     hash = hash * 31 + app.fontSize.hashCode;
     hash = hash * 31 + app.theme.index;
+    hash = hash * 31 + (VerseRow.wordsLoaded ? 1 : 0);
     hash = hash * 31 + (app.hasClickedTajweedWord ? 1 : 0);
     hash = hash * 31 + (widget.isAutoScrolling ? 1 : 0);
 
@@ -558,7 +559,10 @@ class _VerseRowState extends State<VerseRow> {
               vertical: 3.5,
             ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
+              color: isActive
+                  ? palette.activeAyahBand.withValues(alpha: 0.06)
+                  : null,
+              borderRadius: BorderRadius.circular(UiRadius.md),
               border: Border.all(
                 color: isActive ? palette.activeAyahBorder : Colors.transparent,
                 width: 1.0,
@@ -728,15 +732,9 @@ class _VerseAudioButton extends StatelessWidget {
       }
     } else {
       // Idle state: Subtle, gentle, eye-comforting — never competing with the Quran text
-      if (isDark) {
-        bgColor = colors.surfaceHigh.withValues(alpha: 0.35);
-        borderColor = colors.border.withValues(alpha: 0.28);
-        iconColor = colors.textSecondary.withValues(alpha: 0.60);
-      } else {
-        bgColor = colors.surfaceHigh.withValues(alpha: 0.50);
-        borderColor = colors.border.withValues(alpha: 0.55);
-        iconColor = colors.textSecondary.withValues(alpha: 0.65);
-      }
+      bgColor = colors.primary.withValues(alpha: isDark ? 0.12 : 0.08);
+      borderColor = colors.primary.withValues(alpha: 0);
+      iconColor = colors.primary.withValues(alpha: 0.75);
     }
 
     final bool isActive = isPlaying || isBuffering;
@@ -753,8 +751,8 @@ class _VerseAudioButton extends StatelessWidget {
         ? AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
-            width: 21.5,
-            height: 21.5,
+            width: 24,
+            height: 24,
             decoration: circleDecoration,
             child: Center(
               child: AnimatedSwitcher(
@@ -779,7 +777,7 @@ class _VerseAudioButton extends StatelessWidget {
                         padding: EdgeInsets.zero,
                         child: Icon(
                           Icons.stop_rounded,
-                          size: 13.0,
+                          size: 15.0,
                           color: iconColor,
                         ),
                       ),
@@ -787,15 +785,15 @@ class _VerseAudioButton extends StatelessWidget {
             ),
           )
         : Container(
-            width: 21.5,
-            height: 21.5,
+            width: 24,
+            height: 24,
             decoration: circleDecoration,
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.only(left: 0.8),
                 child: Icon(
                   Icons.play_arrow_rounded,
-                  size: 13.0,
+                  size: 15.0,
                   color: iconColor,
                 ),
               ),

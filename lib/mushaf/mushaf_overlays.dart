@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../ui/widgets/tap_here_label.dart';
 
 /// Ultra-lightweight, zero-allocation single-pass overlay/underlay painters
 /// for Surah headers, Ayah audio indicators, and Tajweed tutorial tooltips.
@@ -34,10 +35,6 @@ class MushafOverlays {
   static const Radius _tooltipRadius = Radius.circular(4);
   static const Radius _highlightCornerRadius = Radius.circular(1.5);
 
-  static TextPainter? _cachedPainterAr;
-  static TextPainter? _cachedPainterEn;
-  static Color? _cachedPainterInk;
-
   static final Expando<_PageWordLayoutCache> _pageWordCaches =
       Expando<_PageWordLayoutCache>();
 
@@ -51,42 +48,6 @@ class MushafOverlays {
       return cache;
     }
     return cached;
-  }
-
-  static TextPainter _getTooltipTextPainter(bool isArabic, Color inkColor) {
-    if (_cachedPainterInk == inkColor) {
-      final cached = isArabic ? _cachedPainterAr : _cachedPainterEn;
-      if (cached != null) return cached;
-    } else {
-      _cachedPainterAr = null;
-      _cachedPainterEn = null;
-      _cachedPainterInk = inkColor;
-    }
-    final style = TextStyle(
-      color: inkColor,
-      fontSize: 7,
-      fontWeight: FontWeight.w600,
-      fontFamily: 'sans-serif',
-    );
-    if (isArabic) {
-      _cachedPainterAr = TextPainter(
-        text: TextSpan(text: 'اضغط هنا', style: style),
-        textAlign: TextAlign.center,
-        textDirection: TextDirection.rtl,
-      )..layout();
-      final w = (_cachedPainterAr!.width + 8).roundToDouble();
-      _cachedPainterAr!.layout(minWidth: w, maxWidth: w);
-      return _cachedPainterAr!;
-    } else {
-      _cachedPainterEn = TextPainter(
-        text: TextSpan(text: 'Tap here', style: style),
-        textAlign: TextAlign.center,
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final w = (_cachedPainterEn!.width + 8).roundToDouble();
-      _cachedPainterEn!.layout(minWidth: w, maxWidth: w);
-      return _cachedPainterEn!;
-    }
   }
 
   /// Single-pass underlay: Paints elegant modern cards behind Surah titles.
@@ -491,10 +452,7 @@ class MushafOverlays {
     final l = layout ?? page.currentLayout ?? page.readLayout();
     if (l == null) return;
 
-    final textPainter = _getTooltipTextPainter(
-      app.isArabic,
-      app.colors.onPrimary,
-    );
+    final textPainter = TapHereLabel.of(app.colors.onPrimary);
     final tooltipWidth = textPainter.width;
     final tooltipHeight = (textPainter.height + 2).roundToDouble();
 

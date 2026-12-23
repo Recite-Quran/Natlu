@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/platform_utils.dart';
 import '../../core/app_state.dart';
+import '../../l10n/l10n.dart';
 import '../design/ui_style.dart';
+import '../feature_hints.dart';
 
 enum MicBarMode { recording, maglis, normal }
 
@@ -53,13 +55,10 @@ class BottomActionBar extends StatelessWidget {
       ? MicBarMode.maglis
       : (isRecording ? MicBarMode.recording : MicBarMode.normal);
 
+  /// Buttons are plain icons at rest; one that is switched on is filled.
   Color _btnBg(bool isDark, {bool isActive = false}) => isActive
-      ? c.primary.withValues(alpha: isDark ? 0.24 : 0.16)
-      : c.surfaceHigh;
-
-  Color _btnBorder(bool isDark, {bool isActive = false}) => isActive
-      ? c.primary.withValues(alpha: isDark ? 0.75 : 0.60)
-      : c.border;
+      ? c.primary.withValues(alpha: isDark ? 0.20 : 0.13)
+      : c.primary.withValues(alpha: 0);
 
   Color _btnFg(bool isDark, {bool isActive = false}) =>
       isActive ? c.primary : c.text;
@@ -68,8 +67,21 @@ class BottomActionBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final bool isDark = app.isDarkMode;
-    final bool isAr = app.isArabic;
+    final l10n = context.l10n;
 
+    return ValueListenableBuilder<bool>(
+      valueListenable: DockLabels.instance,
+      builder: (context, labels, _) => TweenAnimationBuilder<double>(
+        tween: Tween(end: labels ? 1.0 : 0.0),
+        duration: UiMotion.slow,
+        curve: Curves.easeOutCubic,
+        builder: (context, labelT, _) => _buildDock(isDark, l10n, labelT),
+      ),
+    );
+  }
+
+  /// [labelT] runs from 0 (icons only) to 1 (a name under every button).
+  Widget _buildDock(bool isDark, AppLocalizations l10n, double labelT) {
     return SafeArea(
       top: false,
       child: RepaintBoundary(
@@ -78,23 +90,33 @@ class BottomActionBar extends StatelessWidget {
             final double maxW = constraints.maxWidth;
             final bool isNarrow = maxW < 360.0;
 
-            final double dockHeight = isNarrow ? 46.0 : 48.0;
-            const double dockRadius = 14.0;
+            final double dockHeight = (isNarrow ? 50.0 : 52.0) + 6.0 * labelT;
+            const double dockRadius = UiRadius.dock;
             const double hPad = 6.0;
-            const double borderW = 1.1;
+            const double borderW = 1.0;
             const double rightTuck = 4.0;
-            final double btnHeight = isNarrow ? 36.0 : 38.0;
+            final double btnHeight = (isNarrow ? 38.0 : 42.0) + 7.0 * labelT;
 
             const double protrusion = 4.5;
             final double recHeight = dockHeight + (protrusion * 2.0);
-            final double micWidth = isNarrow ? 58.0 : 64.0;
+            // As wide as it is tall, so the record key is a true circle.
+            final double micWidth = recHeight;
 
-            final double stdBtnWidth = isNarrow ? 38.0 : 42.0;
+            // The meeting shares the row with its own small dock, so its
+            // buttons have less room to grow.
+            final double labelRoom = mode == MicBarMode.maglis
+                ? (isNarrow ? 2.0 : 4.0)
+                : (isNarrow ? 8.0 : 12.0);
+            final double stdBtnWidth =
+                (isNarrow ? 38.0 : 42.0) + labelRoom * labelT;
             final double gap = isNarrow ? 5.0 : 6.0;
 
-            final double normalWidth =
-                math.max(0.0, math.min(maxW - 20.0, 480.0));
-            final double recordingWidth = hPad +
+            final double normalWidth = math.max(
+              0.0,
+              math.min(maxW - 20.0, 480.0),
+            );
+            final double recordingWidth =
+                hPad +
                 borderW +
                 micWidth +
                 gap +
@@ -110,12 +132,15 @@ class BottomActionBar extends StatelessWidget {
               MicBarMode.normal => normalWidth,
             };
 
-            final double miniCloseW = isNarrow ? 32.0 : 36.0;
+            final double miniCloseW =
+                (isNarrow ? 32.0 : 36.0) + (isNarrow ? 4.0 : 8.0) * labelT;
             final double miniDockWidth =
                 (hPad * 2.0) + (borderW * 2.0) + stdBtnWidth + gap + miniCloseW;
 
-            final double normalRightMargin =
-                math.max(10.0, (maxW - normalWidth) / 2.0);
+            final double normalRightMargin = math.max(
+              10.0,
+              (maxW - normalWidth) / 2.0,
+            );
             final double maxSafeMaglisRight = math.max(
               8.0,
               maxW - maglisWidth - miniDockWidth - 16.0,
@@ -127,14 +152,12 @@ class BottomActionBar extends StatelessWidget {
             final double minNormalActionWidth =
                 (stdBtnWidth * 2.0) + (gap * 2.0) + 68.0;
 
-            final Color pillBg = c.surface;
-            final Color pillBorder = isRecording
-                ? c.red.withValues(alpha: isDark ? 0.55 : 0.45)
-                : c.border;
+            final Color pillBg = isDark ? c.surfaceHigh : c.surface;
+            final Color pillBorder = UiFill.line(c, isDark);
 
             return Padding(
               padding: EdgeInsets.only(
-                bottom: 10.0 - protrusion,
+                bottom: 6.0 - protrusion,
                 right: rightMargin,
                 left: 8.0,
               ),
@@ -169,19 +192,7 @@ class BottomActionBar extends StatelessWidget {
                                   color: pillBorder,
                                   width: borderW,
                                 ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: isRecording
-                                        ? c.red.withValues(
-                                            alpha: isDark ? 0.22 : 0.14,
-                                          )
-                                        : Colors.black.withValues(
-                                            alpha: isDark ? 0.40 : 0.08,
-                                          ),
-                                    blurRadius: 14,
-                                    offset: const Offset(0, 4),
-                                  ),
-                                ],
+                                boxShadow: UiShadow.floating(isDark),
                               ),
                               child: Directionality(
                                 textDirection: TextDirection.rtl,
@@ -196,27 +207,28 @@ class BottomActionBar extends StatelessWidget {
                                         duration: UiMotion.fast,
                                         switchInCurve: Curves.easeOutCubic,
                                         switchOutCurve: Curves.easeInCubic,
-                                        layoutBuilder: (
-                                          currentChild,
-                                          previousChildren,
-                                        ) {
-                                          return Stack(
-                                            clipBehavior: Clip.hardEdge,
-                                            alignment: Alignment.centerRight,
-                                            children: [
-                                              ...previousChildren.map(
-                                                (w) => IgnorePointer(child: w),
-                                              ),
-                                              ?currentChild,
-                                            ],
-                                          );
-                                        },
+                                        layoutBuilder:
+                                            (currentChild, previousChildren) {
+                                              return Stack(
+                                                clipBehavior: Clip.hardEdge,
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                children: [
+                                                  ...previousChildren.map(
+                                                    (w) =>
+                                                        IgnorePointer(child: w),
+                                                  ),
+                                                  ?currentChild,
+                                                ],
+                                              );
+                                            },
                                         child: switch (mode) {
                                           // CASE 1: SOLO RECORDING
                                           MicBarMode.recording =>
                                             SingleChildScrollView(
                                               key: const ValueKey(
-                                                  'mode_recording'),
+                                                'mode_recording',
+                                              ),
                                               scrollDirection: Axis.horizontal,
                                               physics:
                                                   const NeverScrollableScrollPhysics(),
@@ -224,20 +236,23 @@ class BottomActionBar extends StatelessWidget {
                                                 mainAxisSize: MainAxisSize.min,
                                                 children:
                                                     _buildRecitationToolButtons(
-                                                  isDark: isDark,
-                                                  isAr: isAr,
-                                                  width: stdBtnWidth,
-                                                  height: btnHeight,
-                                                  dockHeight: dockHeight,
-                                                  gap: gap,
-                                                ),
+                                                      isDark: isDark,
+                                                      l10n: l10n,
+                                                      width: stdBtnWidth,
+                                                      height: btnHeight,
+                                                      dockHeight: dockHeight,
+                                                      labelT: labelT,
+                                                      gap: gap,
+                                                    ),
                                               ),
                                             ),
 
                                           // CASE 2: MAGLIS SESSION (shrunk like recording + small Surah selector)
                                           MicBarMode.maglis =>
                                             SingleChildScrollView(
-                                              key: const ValueKey('mode_maglis'),
+                                              key: const ValueKey(
+                                                'mode_maglis',
+                                              ),
                                               scrollDirection: Axis.horizontal,
                                               physics:
                                                   const NeverScrollableScrollPhysics(),
@@ -246,26 +261,27 @@ class BottomActionBar extends StatelessWidget {
                                                 children: [
                                                   ..._buildRecitationToolButtons(
                                                     isDark: isDark,
-                                                    isAr: isAr,
+                                                    l10n: l10n,
                                                     width: stdBtnWidth,
                                                     height: btnHeight,
                                                     dockHeight: dockHeight,
+                                                    labelT: labelT,
                                                     gap: gap,
                                                   ),
                                                   SizedBox(width: gap),
                                                   _buildActionButton(
                                                     child: _EmptyMushafIcon(
-                                                      size: 18.0,
+                                                      size: 20.0,
                                                       color: _btnFg(isDark),
                                                     ),
-                                                    tooltip: isAr
-                                                        ? 'اختيار السورة'
-                                                        : 'Select Surah',
+                                                    tooltip: l10n.dockSelectSurah,
+                                                    label: l10n.dockSurah,
                                                     isActive: false,
                                                     isDark: isDark,
                                                     width: stdBtnWidth,
                                                     height: btnHeight,
                                                     dockHeight: dockHeight,
+                                                    labelT: labelT,
                                                     onTap: onSurahTap,
                                                   ),
                                                 ],
@@ -274,67 +290,74 @@ class BottomActionBar extends StatelessWidget {
 
                                           // CASE 3: NORMAL READING
                                           MicBarMode.normal => Directionality(
-                                              textDirection: TextDirection.ltr,
-                                              child: _NonOverflowingActionRow(
-                                                key: const ValueKey(
-                                                    'mode_normal'),
-                                                minWidth: minNormalActionWidth,
-                                                child: Row(
-                                                  children: [
-                                                    _buildActionButton(
-                                                      child: Icon(
-                                                        Icons.settings_rounded,
-                                                        size: isNarrow
-                                                            ? 18.0
-                                                            : 19.0,
-                                                        color: _btnFg(isDark),
-                                                      ),
-                                                      tooltip: isAr
-                                                          ? 'الإعدادات'
-                                                          : 'Settings',
-                                                      isActive: false,
+                                            textDirection: TextDirection.ltr,
+                                            child: _NonOverflowingActionRow(
+                                              key: const ValueKey(
+                                                'mode_normal',
+                                              ),
+                                              minWidth: minNormalActionWidth,
+                                              child: Row(
+                                                children: [
+                                                  _buildActionButton(
+                                                    child: Icon(
+                                                      Icons.settings_outlined,
+                                                      size: isNarrow
+                                                          ? 20.0
+                                                          : 21.5,
+                                                      color: _btnFg(isDark),
+                                                    ),
+                                                    tooltip: l10n.dockSettings,
+                                                    label: l10n.dockSettings,
+                                                    hints: const {
+                                                      FeatureHint.download,
+                                                    },
+                                                    isActive: false,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    labelT: labelT,
+                                                    onTap: onSettingsTap,
+                                                  ),
+                                                  SizedBox(width: gap),
+                                                  _buildActionButton(
+                                                    child: MeetingLogoIcon(
+                                                      size: isNarrow
+                                                          ? 21.0
+                                                          : 22.5,
+                                                      color: _btnFg(isDark),
+                                                    ),
+                                                    tooltip: l10n.dockMeetingTooltip,
+                                                    label: l10n.dockMeeting,
+                                                    hints: const {
+                                                      FeatureHint.meeting,
+                                                    },
+                                                    isActive: false,
+                                                    isDark: isDark,
+                                                    width: stdBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                    labelT: labelT,
+                                                    onTap: () {
+                                                      HapticFeedback.selectionClick();
+                                                      onMaglisTap?.call();
+                                                    },
+                                                  ),
+                                                  SizedBox(width: gap),
+                                                  Expanded(
+                                                    child: _buildSurahPill(
                                                       isDark: isDark,
-                                                      width: stdBtnWidth,
+                                                      l10n: l10n,
+                                                      isNarrow: isNarrow,
                                                       height: btnHeight,
                                                       dockHeight: dockHeight,
-                                                      onTap: onSettingsTap,
+                                                      labelT: labelT,
                                                     ),
-                                                    SizedBox(width: gap),
-                                                    _buildActionButton(
-                                                      child: MeetingLogoIcon(
-                                                        size: isNarrow
-                                                            ? 19.0
-                                                            : 20.0,
-                                                        color: _btnFg(isDark),
-                                                      ),
-                                                      tooltip: isAr
-                                                          ? 'اجتماع القرآن'
-                                                          : 'Quran Meeting',
-                                                      isActive: false,
-                                                      isDark: isDark,
-                                                      width: stdBtnWidth,
-                                                      height: btnHeight,
-                                                      dockHeight: dockHeight,
-                                                      onTap: () {
-                                                        HapticFeedback
-                                                            .selectionClick();
-                                                        onMaglisTap?.call();
-                                                      },
-                                                    ),
-                                                    SizedBox(width: gap),
-                                                    Expanded(
-                                                      child: _buildSurahPill(
-                                                        isDark: isDark,
-                                                        isAr: isAr,
-                                                        isNarrow: isNarrow,
-                                                        height: btnHeight,
-                                                        dockHeight: dockHeight,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
+                                          ),
                                         },
                                       ),
                                     ),
@@ -352,6 +375,8 @@ class BottomActionBar extends StatelessWidget {
                                 width: micWidth,
                                 height: recHeight,
                                 isDark: isDark,
+                                labelT: labelT,
+                                l10n: l10n,
                               ),
                             ),
                           ],
@@ -364,6 +389,7 @@ class BottomActionBar extends StatelessWidget {
                         bottom: protrusion,
                         child: _buildMinimizedMeetingDock(
                           dockHeight: dockHeight,
+                          labelT: labelT,
                           dockRadius: dockRadius,
                           borderW: borderW,
                           hPad: hPad,
@@ -371,7 +397,7 @@ class BottomActionBar extends StatelessWidget {
                           meetingBtnW: stdBtnWidth,
                           closeBtnW: miniCloseW,
                           gap: gap,
-                          isAr: isAr,
+                          l10n: l10n,
                           isDark: isDark,
                           onReturn: onReturnToMeeting ?? () {},
                           onEndCall: onMaglisExitTap ?? () {},
@@ -391,114 +417,129 @@ class BottomActionBar extends StatelessWidget {
     required double width,
     required double height,
     required bool isDark,
+    required double labelT,
+    required AppLocalizations l10n,
   }) {
-    final List<Color> gradient = isRecording
-        ? [c.red, Color.lerp(c.red, Colors.black, 0.20)!]
-        : [c.primary, Color.lerp(c.primary, Colors.black, 0.22)!];
+    final Color fill = isRecording ? UiFill.stop : c.primary;
+    final Color ink = isRecording ? Colors.white : c.onPrimary;
 
-    final bool ar = AppState.instance.isArabic;
     return Tooltip(
       message: isRecording
-          ? (ar ? 'إيقاف التلاوة' : 'Stop reciting')
-          : (ar ? 'ابدأ التلاوة' : 'Recite'),
+          ? l10n.dockStopTooltip
+          : l10n.dockReciteTooltip,
       waitDuration: const Duration(milliseconds: 350),
       child: _TapScale(
         onTap: onMic,
-        child: Container(
-          width: width,
-          height: height,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(UiRadius.md),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: gradient,
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: isDark ? 0.40 : 0.65),
-              width: 1.3,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: gradient[0].withValues(alpha: isDark ? 0.38 : 0.25),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
+        child: HintGlow(
+          hints: const {FeatureHint.recite},
+          radius: UiRadius.pill,
+          // A circle to start and a rounded square to stop, the shapes every
+          // recorder uses. The rim in the bar's colour sets it apart.
+          child: AnimatedContainer(
+            duration: UiMotion.normal,
+            curve: Curves.easeOutCubic,
+            width: width,
+            height: height,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(
+                isRecording ? UiRadius.dock : height / 2,
               ),
-            ],
-          ),
-          alignment: Alignment.center,
-          child: isLoadingEngine
-              ? ValueListenableBuilder<ModelDownloadProgress>(
-                  valueListenable: AppState.instance.modelDownloadNotifier,
-                  builder: (context, dl, _) {
-                    final bool hasProgress =
-                        dl.isDownloading && dl.loadedBytes > 0;
-                    final double? progressVal =
-                        hasProgress ? dl.progress : null;
-                    final String pctText = '${dl.percent}%';
-                    final String mbText = dl.totalBytes > 0
-                        ? '${dl.loadedMB.toInt()}/${dl.totalMB.toInt()} MB'
-                        : '${dl.loadedMB.toInt()} MB';
+              gradient: UiFill.accent(fill),
+              border: Border.all(
+                color: isDark ? c.surfaceHigh : c.surface,
+                width: 3,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: fill.withValues(alpha: isDark ? 0.18 : 0.28),
+                  blurRadius: 12,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: isLoadingEngine
+                ? ValueListenableBuilder<ModelDownloadProgress>(
+                    valueListenable: AppState.instance.modelDownloadNotifier,
+                    builder: (context, dl, _) {
+                      final bool hasProgress =
+                          dl.isDownloading && dl.loadedBytes > 0;
+                      final double? progressVal = hasProgress
+                          ? dl.progress
+                          : null;
+                      final String pctText = '${dl.percent}%';
+                      final String mbText = dl.totalBytes > 0
+                          ? '${dl.loadedMB.toInt()}/${dl.totalMB.toInt()} MB'
+                          : '${dl.loadedMB.toInt()} MB';
 
-                    return FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                SizedBox(
-                                  width: 21,
-                                  height: 21,
-                                  child: CircularProgressIndicator(
-                                    value: progressVal,
-                                    strokeWidth: 2.1,
-                                    color: Colors.white,
-                                    backgroundColor:
-                                        Colors.white.withValues(alpha: 0.25),
-                                  ),
-                                ),
-                                if (hasProgress && dl.progress != null)
-                                  Text(
-                                    pctText,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 7.5,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: -0.5,
+                      return FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2.0),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  SizedBox(
+                                    width: 21,
+                                    height: 21,
+                                    child: CircularProgressIndicator(
+                                      value: progressVal,
+                                      strokeWidth: 2.1,
+                                      color: ink,
+                                      backgroundColor: ink.withValues(
+                                        alpha: 0.25,
+                                      ),
                                     ),
                                   ),
-                              ],
-                            ),
-                            if (hasProgress) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                mbText,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 8.0,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: -0.2,
-                                ),
+                                  if (hasProgress && dl.progress != null)
+                                    Text(
+                                      pctText,
+                                      style: TextStyle(
+                                        color: ink,
+                                        fontSize: 7.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: -0.5,
+                                      ),
+                                    ),
+                                ],
                               ),
+                              if (hasProgress) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  mbText,
+                                  style: TextStyle(
+                                    color: ink,
+                                    fontSize: 8.0,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                )
-              : (isRecording
-                  ? const _AudioWaveform()
-                  : const Icon(
-                      Icons.mic_rounded,
-                      color: Colors.white,
-                      size: 25.5,
-                    )),
+                      );
+                    },
+                  )
+                : _Labelled(
+                    label: isRecording
+                        ? l10n.dockStop
+                        : l10n.dockRecite,
+                    t: labelT,
+                    color: ink,
+                    child: isRecording
+                        ? const _AudioWaveform()
+                        : Icon(
+                            Icons.mic_rounded,
+                            color: ink,
+                            size: 28,
+                          ),
+                  ),
+          ),
         ),
       ),
     );
@@ -506,54 +547,63 @@ class BottomActionBar extends StatelessWidget {
 
   List<Widget> _buildRecitationToolButtons({
     required bool isDark,
-    required bool isAr,
+    required AppLocalizations l10n,
     required double width,
     required double height,
     required double dockHeight,
+    required double labelT,
     required double gap,
-  }) =>
-      [
-        _buildActionButton(
-          child: Icon(
-            isBlur ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-            size: 18.5,
-            color: _btnFg(isDark, isActive: isBlur),
-          ),
-          tooltip: isAr ? 'إخفاء الآيات' : 'Hide Verses',
-          isActive: isBlur,
-          isDark: isDark,
-          width: width,
-          height: height,
-          dockHeight: dockHeight,
-          onTap: onToggleBlur,
-        ),
-        SizedBox(width: gap),
-        _buildActionButton(
-          child: Icon(
-            isTajweed
-                ? Icons.record_voice_over_rounded
-                : Icons.record_voice_over_outlined,
-            size: 18.5,
-            color: _btnFg(isDark, isActive: isTajweed),
-          ),
-          tooltip: isAr ? 'أحكام التجويد' : 'Tajweed Rules',
-          isActive: isTajweed,
-          isDark: isDark,
-          width: width,
-          height: height,
-          dockHeight: dockHeight,
-          onTap: onToggleTajweed,
-        ),
-      ];
+  }) => [
+    _buildActionButton(
+      child: Icon(
+        isBlur ? Icons.visibility_off_rounded : Icons.visibility_outlined,
+        size: 21,
+        color: _btnFg(isDark, isActive: isBlur),
+      ),
+      tooltip: l10n.dockHideVerses,
+      label: isBlur ? l10n.dockShow : l10n.hide,
+      hints: const {FeatureHint.hideVerses},
+      isActive: isBlur,
+      isDark: isDark,
+      width: width,
+      height: height,
+      dockHeight: dockHeight,
+      labelT: labelT,
+      onTap: onToggleBlur,
+    ),
+    SizedBox(width: gap),
+    _buildActionButton(
+      child: Icon(
+        isTajweed
+            ? Icons.record_voice_over_rounded
+            : Icons.record_voice_over_outlined,
+        size: 21,
+        color: _btnFg(isDark, isActive: isTajweed),
+      ),
+      tooltip: l10n.dockTajweedTooltip,
+      label: l10n.dockTajweed,
+      hints: const {FeatureHint.tajweed},
+      isActive: isTajweed,
+      isDark: isDark,
+      width: width,
+      height: height,
+      dockHeight: dockHeight,
+      labelT: labelT,
+      onTap: onToggleTajweed,
+    ),
+  ];
 
   Widget _buildActionButton({
     required Widget child,
     required String tooltip,
+    required String label,
+    Set<FeatureHint> hints = const {},
     required bool isActive,
     required bool isDark,
     double? width,
     required double height,
     required double dockHeight,
+    required double labelT,
     required VoidCallback onTap,
   }) {
     return Tooltip(
@@ -565,19 +615,24 @@ class BottomActionBar extends StatelessWidget {
           width: width,
           height: dockHeight,
           child: Center(
-            child: Container(
-              width: width ?? double.infinity,
-              height: height,
-              decoration: BoxDecoration(
-                color: _btnBg(isDark, isActive: isActive),
-                borderRadius: BorderRadius.circular(UiRadius.xs),
-                border: Border.all(
-                  color: _btnBorder(isDark, isActive: isActive),
-                  width: isActive ? 1.2 : 1.0,
+            child: HintGlow(
+              hints: hints,
+              radius: UiRadius.dockButton,
+              child: Container(
+                width: width ?? double.infinity,
+                height: height,
+                decoration: BoxDecoration(
+                  color: _btnBg(isDark, isActive: isActive),
+                  borderRadius: BorderRadius.circular(UiRadius.dockButton),
+                ),
+                alignment: Alignment.center,
+                child: _Labelled(
+                  label: label,
+                  t: labelT,
+                  color: _btnFg(isDark, isActive: isActive),
+                  child: child,
                 ),
               ),
-              alignment: Alignment.center,
-              child: child,
             ),
           ),
         ),
@@ -587,6 +642,7 @@ class BottomActionBar extends StatelessWidget {
 
   Widget _buildMinimizedMeetingDock({
     required double dockHeight,
+    required double labelT,
     required double dockRadius,
     required double borderW,
     required double hPad,
@@ -594,14 +650,13 @@ class BottomActionBar extends StatelessWidget {
     required double meetingBtnW,
     required double closeBtnW,
     required double gap,
-    required bool isAr,
+    required AppLocalizations l10n,
     required bool isDark,
     required VoidCallback onReturn,
     required VoidCallback onEndCall,
   }) {
     final int memberCount = maglisPeerCount > 0 ? maglisPeerCount : 1;
-    final Color closeFg =
-        c.error.computeLuminance() > 0.45 ? Colors.black : Colors.white;
+    const Color closeFg = Colors.white;
 
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -612,47 +667,48 @@ class BottomActionBar extends StatelessWidget {
             height: dockHeight,
             padding: EdgeInsets.symmetric(horizontal: hPad),
             decoration: BoxDecoration(
-              color: c.surface,
+              color: isDark ? c.surfaceHigh : c.surface,
               borderRadius: BorderRadius.circular(dockRadius),
-              border: Border.all(color: c.border, width: borderW),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.08),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              border: Border.all(
+                color: UiFill.line(c, isDark),
+                width: borderW,
+              ),
+              boxShadow: UiShadow.floating(isDark),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Tooltip(
-                  message: isAr ? 'العودة إلى الاجتماع' : 'Back to meeting',
+                  message: l10n.dockBackToMeeting,
                   waitDuration: const Duration(milliseconds: 350),
                   child: _TapScale(
                     onTap: onReturn,
-                    child: Container(
-                      width: meetingBtnW,
-                      height: btnHeight,
-                      decoration: BoxDecoration(
-                        color: c.primary.withValues(
-                          alpha: isDark ? 0.20 : 0.12,
-                        ),
-                        borderRadius: BorderRadius.circular(UiRadius.xs),
-                        border: Border.all(
+                    child: HintGlow(
+                      hints: const {FeatureHint.invite},
+                      radius: UiRadius.dockButton,
+                      child: Container(
+                        width: meetingBtnW,
+                        height: btnHeight,
+                        decoration: BoxDecoration(
                           color: c.primary.withValues(
-                            alpha: isDark ? 0.50 : 0.35,
+                            alpha: isDark ? 0.20 : 0.12,
                           ),
-                          width: 1.0,
+                          borderRadius: BorderRadius.circular(UiRadius.dockButton),
+                          border: Border.all(
+                            color: c.primary.withValues(alpha: 0),
+                            width: 1.0,
+                          ),
                         ),
-                      ),
-                      alignment: Alignment.center,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 4, top: 3),
-                        child: MeetingLogoIcon(
-                          size: 18,
+                        alignment: Alignment.center,
+                        child: _Labelled(
+                          label: l10n.dockMeeting,
+                          t: labelT,
                           color: c.primary,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 4, top: 3),
+                            child: MeetingLogoIcon(size: 18, color: c.primary),
+                          ),
                         ),
                       ),
                     ),
@@ -660,7 +716,7 @@ class BottomActionBar extends StatelessWidget {
                 ),
                 SizedBox(width: gap),
                 Tooltip(
-                  message: isAr ? 'مغادرة الاجتماع' : 'Leave meeting',
+                  message: l10n.dockLeaveMeeting,
                   waitDuration: const Duration(milliseconds: 350),
                   child: _TapScale(
                     onTap: () {
@@ -671,14 +727,19 @@ class BottomActionBar extends StatelessWidget {
                       width: closeBtnW,
                       height: btnHeight,
                       decoration: BoxDecoration(
-                        color: c.error,
-                        borderRadius: BorderRadius.circular(UiRadius.xs),
+                        color: UiFill.stop,
+                        borderRadius: BorderRadius.circular(UiRadius.dockButton),
                       ),
                       alignment: Alignment.center,
-                      child: Icon(
-                        Icons.call_end_rounded,
-                        size: 17,
+                      child: _Labelled(
+                        label: l10n.leave,
+                        t: labelT,
                         color: closeFg,
+                        child: const Icon(
+                          Icons.call_end_rounded,
+                          size: 17,
+                          color: closeFg,
+                        ),
                       ),
                     ),
                   ),
@@ -691,7 +752,6 @@ class BottomActionBar extends StatelessWidget {
             left: 2,
             child: _AnimatedMemberCountBadge(
               count: memberCount,
-              isAr: isAr,
               isActivePulse: isRemoteReciting,
               c: c,
             ),
@@ -703,10 +763,11 @@ class BottomActionBar extends StatelessWidget {
 
   Widget _buildSurahPill({
     required bool isDark,
-    required bool isAr,
+    required AppLocalizations l10n,
     required bool isNarrow,
     required double height,
     required double dockHeight,
+    required double labelT,
   }) {
     final Color fgColor = _btnFg(isDark);
 
@@ -715,45 +776,101 @@ class BottomActionBar extends StatelessWidget {
       child: SizedBox(
         height: dockHeight,
         child: Center(
-          child: Container(
-            height: height,
-            padding: EdgeInsets.symmetric(horizontal: isNarrow ? 8.0 : 11.0),
-            decoration: BoxDecoration(
-              color: _btnBg(isDark),
-              borderRadius: BorderRadius.circular(UiRadius.xs),
-              border: Border.all(color: _btnBorder(isDark), width: 1.0),
-            ),
-            child: Row(
-              children: [
-                _EmptyMushafIcon(
-                  size: isNarrow ? 16.5 : 17.5,
-                  color: fgColor,
-                ),
-                SizedBox(width: isNarrow ? 5.0 : 7.0),
-                Expanded(
-                  child: Text(
-                    surahName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontFamily: UiFont.body,
-                      color: fgColor,
-                      fontSize: isNarrow ? 12.5 : (isAr ? 13.5 : 13.0),
-                      fontWeight: FontWeight.w700,
+          child: HintGlow(
+            hints: const {FeatureHint.voiceSearch, FeatureHint.readingView},
+            radius: UiRadius.dockButton,
+            child: Container(
+              height: height,
+              padding: EdgeInsets.symmetric(horizontal: isNarrow ? 8.0 : 11.0),
+              decoration: BoxDecoration(
+                color: UiFill.quiet(c, isDark),
+                borderRadius: BorderRadius.circular(UiRadius.dockButton),
+              ),
+              child: Row(
+                children: [
+                  _EmptyMushafIcon(
+                    size: isNarrow ? 16.5 : 17.5,
+                    color: fgColor,
+                  ),
+                  SizedBox(width: isNarrow ? 5.0 : 7.0),
+                  Expanded(
+                    child: _Labelled(
+                      label: l10n.dockBrowse,
+                      t: labelT,
+                      color: c.textSecondary,
+                      child: Text(
+                        surahName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: UiFont.display,
+                          fontFamilyFallback: UiFont.fallback,
+                          color: fgColor,
+                          fontSize: isNarrow ? 12.5 : (AppState.instance.lang.isRtl ? 14.0 : 13.5),
+                          fontWeight: FontWeight.w600,
+                          height: 1.87 - 0.62 * labelT,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  color: c.textSecondary,
-                  size: isNarrow ? 15.0 : 16.5,
-                ),
-              ],
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    color: c.textSecondary,
+                    size: isNarrow ? 15.0 : 16.5,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A dock icon with its name underneath; [t] folds the name away.
+class _Labelled extends StatelessWidget {
+  final String label;
+  final double t;
+  final Color color;
+  final Widget child;
+
+  const _Labelled({
+    required this.label,
+    required this.t,
+    required this.color,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (t == 0) return child;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        child,
+        ClipRect(
+          child: Align(
+            heightFactor: t,
+            child: Opacity(
+              opacity: t,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(2, 2, 2, 0),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    textScaler: TextScaler.noScaling,
+                    style: UiType.display(color, size: 10, height: 1.2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -780,10 +897,7 @@ class _NonOverflowingActionRow extends StatelessWidget {
             minWidth: minWidth,
             maxWidth: minWidth,
             alignment: Alignment.centerRight,
-            child: SizedBox(
-              width: minWidth,
-              child: child,
-            ),
+            child: SizedBox(width: minWidth, child: child),
           ),
         );
       },
@@ -875,8 +989,9 @@ class _AudioWaveformState extends State<_AudioWaveform>
     if (!AppModalRouteObserver.instance.isModalOpen) {
       _ctrl.repeat();
     }
-    AppModalRouteObserver.instance.activeModalsNotifier
-        .addListener(_onModalStateChanged);
+    AppModalRouteObserver.instance.activeModalsNotifier.addListener(
+      _onModalStateChanged,
+    );
   }
 
   void _onModalStateChanged() {
@@ -886,7 +1001,8 @@ class _AudioWaveformState extends State<_AudioWaveform>
 
   void _syncAnimationState() {
     final bool isModalOpen = AppModalRouteObserver.instance.isModalOpen;
-    final bool isCovered = !_isCurrentRoute ||
+    final bool isCovered =
+        !_isCurrentRoute ||
         isModalOpen ||
         (_secondaryAnimation != null && !_secondaryAnimation!.isDismissed);
 
@@ -921,8 +1037,9 @@ class _AudioWaveformState extends State<_AudioWaveform>
 
   @override
   void dispose() {
-    AppModalRouteObserver.instance.activeModalsNotifier
-        .removeListener(_onModalStateChanged);
+    AppModalRouteObserver.instance.activeModalsNotifier.removeListener(
+      _onModalStateChanged,
+    );
     _secondaryAnimation?.removeStatusListener(_onSecondaryStatus);
     _secondaryAnimation = null;
     _ctrl.dispose();
@@ -981,10 +1098,7 @@ class _TapScale extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
 
-  const _TapScale({
-    required this.child,
-    required this.onTap,
-  });
+  const _TapScale({required this.child, required this.onTap});
 
   @override
   State<_TapScale> createState() => _TapScaleState();
@@ -1013,6 +1127,7 @@ class _TapScaleState extends State<_TapScale> {
         _down.value = false;
         if (wasDown && _downPos != null) {
           if ((event.position - _downPos!).distance <= 36.0) {
+            DockLabels.instance.tapped();
             widget.onTap();
           }
         }
@@ -1040,13 +1155,11 @@ class _TapScaleState extends State<_TapScale> {
 
 class _AnimatedMemberCountBadge extends StatefulWidget {
   final int count;
-  final bool isAr;
   final bool isActivePulse;
   final ThemeColors c;
 
   const _AnimatedMemberCountBadge({
     required this.count,
-    required this.isAr,
     required this.isActivePulse,
     required this.c,
   });
@@ -1072,13 +1185,17 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
     );
     _settleScale = TweenSequence<double>([
       TweenSequenceItem(
-        tween: Tween(begin: 1.0, end: 1.12)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        tween: Tween(
+          begin: 1.0,
+          end: 1.12,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
         weight: 45,
       ),
       TweenSequenceItem(
-        tween: Tween(begin: 1.12, end: 1.0)
-            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        tween: Tween(
+          begin: 1.12,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
         weight: 55,
       ),
     ]).animate(_joinCtrl);
@@ -1092,7 +1209,8 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
 
       HapticFeedback.lightImpact();
 
-      final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      final reduceMotion =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
       if (!reduceMotion) {
         _joinCtrl.forward(from: 0.0);
       }
@@ -1108,9 +1226,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
   @override
   Widget build(BuildContext context) {
     final c = widget.c;
-    final String label = widget.isAr
-        ? QuranTypography.toArabicDigits(widget.count)
-        : '${widget.count}';
+    final String label = context.l10n.digits(widget.count);
 
     return ScaleTransition(
       scale: _settleScale,
@@ -1137,6 +1253,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
             key: ValueKey(label),
             style: TextStyle(
               fontFamily: UiFont.display,
+                          fontFamilyFallback: UiFont.fallback,
               fontSize: 9.5,
               fontWeight: FontWeight.w800,
               height: 1.0,

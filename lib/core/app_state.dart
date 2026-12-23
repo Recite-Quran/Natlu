@@ -7,7 +7,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'dart:ui' as ui;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show
         MatchingStrictness,
@@ -21,10 +20,9 @@ import 'package:quran_tarteel/quran_tarteel.dart'
         WordEvaluationVerdict;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/app_language.dart';
+export '../l10n/app_language.dart';
 export 'quran_coordinate.dart';
-
-// Supported UI languages.
-enum AppLanguage { ar, en }
 
 // Application Mode: Word Checker vs Tajweed
 enum AppMode { wordChecker, tajweed }
@@ -98,8 +96,7 @@ class ModelDownloadProgressTracker {
 /// Data payload for modern floating slide-up banners across the app.
 class AppBannerInfo {
   final String id;
-  final String messageAr;
-  final String messageEn;
+  final L10nText message;
   final IconData icon;
   final Color Function(ThemeColors c, bool isDark)? customColor;
   final bool isWarning;
@@ -107,8 +104,7 @@ class AppBannerInfo {
 
   const AppBannerInfo({
     required this.id,
-    required this.messageAr,
-    required this.messageEn,
+    required this.message,
     required this.icon,
     this.customColor,
     this.isWarning = false,
@@ -118,9 +114,7 @@ class AppBannerInfo {
 
 class AppState extends ChangeNotifier {
   AppState._() {
-    // Initialize default language from the device's OS setting.
-    final deviceLang = ui.PlatformDispatcher.instance.locale.languageCode;
-    _lang = (deviceLang == 'ar') ? AppLanguage.ar : AppLanguage.en;
+    _lang = AppLanguage.ofDevice;
     languageNotifier = ValueNotifier<AppLanguage>(_lang);
     themeNotifier = ValueNotifier<AppTheme>(_theme);
   }
@@ -157,80 +151,57 @@ class AppState extends ChangeNotifier {
       ValueNotifier<ModelDownloadProgress>(const ModelDownloadProgress());
 
   void showSdkErrorBanner(TajweedError error) {
-    final String arMsg;
-    final String enMsg;
-    final IconData icon;
-
-    switch (error.code) {
-      case TajweedErrorCode.needsConnection:
-      case TajweedErrorCode.networkNotPermitted:
-        icon = Icons.wifi_off_rounded;
-        if (error.cause?.needs == TajweedErrorCause.needsLease) {
-          arMsg = 'يرجى الاتصال بالإنترنت لإتمام تشغيل التعرف الصوتي';
-          enMsg = 'Connect briefly to the internet to verify voice recognition';
-        } else {
-          arMsg = 'يرجى الاتصال بالإنترنت لتنزيل نموذج التلاوة لأول مرة';
-          enMsg = 'Connect to the internet to download the Quran speech model';
-        }
-        break;
-      case TajweedErrorCode.downloadFailed:
-      case TajweedErrorCode.modelUnavailable:
-      case TajweedErrorCode.checksumMismatch:
-      case TajweedErrorCode.modelInvalid:
-      case TajweedErrorCode.signatureInvalid:
-      case TajweedErrorCode.modelMissing:
-      case TajweedErrorCode.modelIncompatible:
-        icon = Icons.cloud_off_rounded;
-        arMsg = 'تعذر تنزيل نموذج التلاوة • تحقق من الشبكة وحاول ثانية';
-        enMsg = 'Could not download speech model • Check connection and retry';
-        break;
-      case TajweedErrorCode.microphoneDenied:
-      case TajweedErrorCode.microphoneUnavailable:
-      case TajweedErrorCode.interrupted:
-        icon = Icons.mic_off_rounded;
-        arMsg =
-            'تعذر الوصول إلى الميكروفون • تحقق من الأذونات أو التطبيقات الأخرى';
-        enMsg = 'Microphone unavailable • Check permission or other audio apps';
-        break;
-      case TajweedErrorCode.sharingUnavailable:
-        icon = Icons.cloud_off_rounded;
-        arMsg = 'ميزة مشاركة التلاوة غير متاحة مؤقتاً';
-        enMsg = 'Recitation sharing is temporarily unavailable';
-        break;
-      case TajweedErrorCode.storageFull:
-      case TajweedErrorCode.storageFailed:
-        icon = Icons.storage_rounded;
-        arMsg = 'المساحة التخزينية غير كافية لتثبيت نموذج التلاوة';
-        enMsg = 'Not enough device storage for the speech model';
-        break;
-      case TajweedErrorCode.invalidKey:
-      case TajweedErrorCode.serverRejected:
-        icon = Icons.vpn_key_off_rounded;
-        arMsg = 'تعذر تشغيل التعرف الصوتي على هذا الجهاز';
-        enMsg = 'Voice recognition could not be verified on this device';
-        break;
-      case TajweedErrorCode.sdkTooOld:
-        icon = Icons.system_update_rounded;
-        arMsg = 'يرجى تحديث التطبيق لاستخدام نموذج التلاوة';
-        enMsg = 'Please update the app to run the speech model';
-        break;
-      case TajweedErrorCode.runtimeUnsupported:
-        icon = Icons.devices_other_rounded;
-        arMsg = 'ميزة التعرف الصوتي غير مدعومة في هذا المتصفح أو الجهاز';
-        enMsg = 'Voice recognition is not supported on this device or browser';
-        break;
-      default:
-        icon = Icons.error_outline_rounded;
-        arMsg = 'تعذر تشغيل محرك التلاوة • يرجى المحاولة مرة أخرى';
-        enMsg = 'Could not start speech engine • Please try again';
-        break;
-    }
+    final (IconData icon, L10nText message) = switch (error.code) {
+      TajweedErrorCode.needsConnection ||
+      TajweedErrorCode.networkNotPermitted => (
+        Icons.wifi_off_rounded,
+        error.cause?.needs == TajweedErrorCause.needsLease
+            ? (l) => l.errorNeedsVerification
+            : (l) => l.errorNeedsModel,
+      ),
+      TajweedErrorCode.downloadFailed ||
+      TajweedErrorCode.modelUnavailable ||
+      TajweedErrorCode.checksumMismatch ||
+      TajweedErrorCode.modelInvalid ||
+      TajweedErrorCode.signatureInvalid ||
+      TajweedErrorCode.modelMissing ||
+      TajweedErrorCode.modelIncompatible => (
+        Icons.cloud_off_rounded,
+        (l) => l.errorModelDownload,
+      ),
+      TajweedErrorCode.microphoneDenied ||
+      TajweedErrorCode.microphoneUnavailable ||
+      TajweedErrorCode.interrupted => (
+        Icons.mic_off_rounded,
+        (l) => l.errorMicUnavailable,
+      ),
+      TajweedErrorCode.sharingUnavailable => (
+        Icons.cloud_off_rounded,
+        (l) => l.errorSharing,
+      ),
+      TajweedErrorCode.storageFull || TajweedErrorCode.storageFailed => (
+        Icons.storage_rounded,
+        (l) => l.errorStorage,
+      ),
+      TajweedErrorCode.invalidKey || TajweedErrorCode.serverRejected => (
+        Icons.vpn_key_off_rounded,
+        (l) => l.errorDeviceNotVerified,
+      ),
+      TajweedErrorCode.sdkTooOld => (
+        Icons.system_update_rounded,
+        (l) => l.errorUpdateApp,
+      ),
+      TajweedErrorCode.runtimeUnsupported => (
+        Icons.devices_other_rounded,
+        (l) => l.errorUnsupported,
+      ),
+      _ => (Icons.error_outline_rounded, (l) => l.errorEngineStart),
+    };
 
     showBanner(
       AppBannerInfo(
         id: 'sdk_error_${error.code}',
-        messageAr: arMsg,
-        messageEn: enMsg,
+        message: message,
         icon: icon,
         isWarning: true,
         customDuration: const Duration(milliseconds: 4200),
@@ -240,41 +211,36 @@ class AppState extends ChangeNotifier {
 
   void showEngineSetupErrorBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'engine_setup_error',
-        messageAr: 'تعذر تهيئة محرك التلاوة • يرجى المحاولة مرة أخرى',
-        messageEn: 'Could not initialize speech engine • Please retry',
+        message: (l) => l.errorRecitationStart,
         icon: Icons.error_outline_rounded,
         isWarning: true,
-        customDuration: Duration(milliseconds: 3600),
+        customDuration: const Duration(milliseconds: 3600),
       ),
     );
   }
 
   void showAppFilesErrorBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'app_files_error',
-        messageAr: 'تعذرت قراءة ملفات التطبيق • أغلق التطبيق وافتحه من جديد',
-        messageEn: 'App files could not be read • Close and reopen the app',
+        message: (l) => l.errorAppFiles,
         icon: Icons.error_outline_rounded,
         isWarning: true,
-        customDuration: Duration(milliseconds: 5000),
+        customDuration: const Duration(milliseconds: 5000),
       ),
     );
   }
 
   void showMicErrorBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'mic_capture_error',
-        messageAr:
-            'تعذر تشغيل الميكروفون • تحقق من الأذونات أو التطبيقات الأخرى',
-        messageEn:
-            'Microphone failed to start • Check permissions or other audio apps',
+        message: (l) => l.errorMicStart,
         icon: Icons.mic_off_rounded,
         isWarning: true,
-        customDuration: Duration(milliseconds: 3600),
+        customDuration: const Duration(milliseconds: 3600),
       ),
     );
   }
@@ -293,14 +259,27 @@ class AppState extends ChangeNotifier {
 
   late AppLanguage _lang;
   AppLanguage get lang => _lang;
-  bool get isArabic => _lang == AppLanguage.ar;
 
-  void toggleLanguage() async {
-    _lang = _lang == AppLanguage.ar ? AppLanguage.en : AppLanguage.ar;
+  /// The reader picked a language, so the device's no longer decides.
+  bool _hasChosenLanguage = false;
+
+  void setLanguage(AppLanguage language) async {
+    _hasChosenLanguage = true;
+    _showLanguage(language);
+    final prefs = await _getPrefs();
+    await prefs.setString('lang', language.name);
+  }
+
+  /// The language of the device changed while the app is open.
+  void onDeviceLanguageChanged() {
+    if (!_hasChosenLanguage) _showLanguage(AppLanguage.ofDevice);
+  }
+
+  void _showLanguage(AppLanguage language) {
+    if (_lang == language) return;
+    _lang = language;
     languageNotifier.value = _lang;
     notifyListeners();
-    final prefs = await _getPrefs();
-    await prefs.setString('lang', _lang.name);
   }
 
   // ── Mode ───────────────────────────────────────────────────────────────────
@@ -379,7 +358,6 @@ class AppState extends ChangeNotifier {
   final ValueNotifier<bool> mushafModeNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<int> currentMushafPage = ValueNotifier<int>(1);
   bool wasInVerseListBeforeMaglis = false;
-  bool hasSeenMaglisExplanation = false;
 
   void enterMaglisSession([int? mappedPage]) {
     if (!isMushafMode) {
@@ -427,6 +405,7 @@ class AppState extends ChangeNotifier {
     '2.5x',
     '3.0x',
   ];
+
   int autoScrollSpeed = 2; // 2 = 1.0x (index in new array)
   final ValueNotifier<int> autoScrollSpeedNotifier = ValueNotifier<int>(2);
   bool hasChosenAutoScrollSpeed = false;
@@ -632,35 +611,25 @@ class AppState extends ChangeNotifier {
   void triggerAudioError([
     AudioFailureReason reason = AudioFailureReason.networkOffline,
   ]) {
-    final String arMsg;
-    final String enMsg;
-    final IconData icon;
-    switch (reason) {
-      case AudioFailureReason.serverUnavailable:
-        icon = Icons.cloud_off_rounded;
-        arMsg = 'تعذر الوصول إلى خادم التلاوة • يرجى المحاولة لاحقاً';
-        enMsg = 'Audio server temporarily unavailable • Please try again later';
-        break;
-      case AudioFailureReason.rateLimited:
-        icon = Icons.hourglass_top_rounded;
-        arMsg = 'تم تجاوز حد الطلبات المؤقت • يرجى الانتظار قليلاً';
-        enMsg = 'Rate limit reached • Please wait a moment and try again';
-        break;
-      case AudioFailureReason.networkOffline:
-      case AudioFailureReason.unknown:
-        icon = Icons.wifi_off_rounded;
-        arMsg =
-            'يتطلب تشغيل التلاوة اتصالاً بالإنترنت • تحقق من الشبكة وحاول ثانية';
-        enMsg =
-            'Audio playback requires internet • Check connection and try again';
-        break;
-    }
+    final (IconData icon, L10nText message) = switch (reason) {
+      AudioFailureReason.serverUnavailable => (
+        Icons.cloud_off_rounded,
+        (l) => l.errorAudioServer,
+      ),
+      AudioFailureReason.rateLimited => (
+        Icons.hourglass_top_rounded,
+        (l) => l.errorAudioLimit,
+      ),
+      AudioFailureReason.networkOffline || AudioFailureReason.unknown => (
+        Icons.wifi_off_rounded,
+        (l) => l.errorAudioOffline,
+      ),
+    };
 
     showBanner(
       AppBannerInfo(
         id: 'audio_error',
-        messageAr: arMsg,
-        messageEn: enMsg,
+        message: message,
         icon: icon,
         isWarning: true,
         customDuration: const Duration(milliseconds: 3600),
@@ -671,10 +640,9 @@ class AppState extends ChangeNotifier {
   /// Dispatches the modern Ayah Not Found banner (replacing old SnackBar).
   void showAyahNotFoundBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'ayah_not_found',
-        messageAr: 'لم يتم العثور على أي آية • حاول مرة أخرى',
-        messageEn: 'No Ayah found • Please try again',
+        message: (l) => l.verseNotFound,
         icon: Icons.search_off_rounded,
         isWarning: true,
       ),
@@ -684,10 +652,9 @@ class AppState extends ChangeNotifier {
   /// Dispatches the modern Settings Reset banner (replacing old SnackBar).
   void showSettingsResetBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'settings_reset',
-        messageAr: 'تمت إعادة ضبط الإعدادات بنجاح',
-        messageEn: 'Settings reset successfully',
+        message: (l) => l.settingsResetDone,
         icon: Icons.check_circle_outline_rounded,
         isWarning: false,
       ),
@@ -697,10 +664,9 @@ class AppState extends ChangeNotifier {
   /// Dispatches the modern Maglis peer joined banner.
   void showMaglisPeerJoinedBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'maglis_peer_joined',
-        messageAr: 'انضم مشارك جديد إلى الاجتماع',
-        messageEn: 'A participant joined the Meeting',
+        message: (l) => l.meetingPeerJoined,
         icon: Icons.person_rounded,
         isWarning: false,
       ),
@@ -710,10 +676,9 @@ class AppState extends ChangeNotifier {
   /// Dispatches the modern Maglis peer left banner.
   void showMaglisPeerLeftBanner() {
     showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'maglis_peer_left',
-        messageAr: 'غادر أحد المشاركين الاجتماع',
-        messageEn: 'A participant left the Meeting',
+        message: (l) => l.meetingPeerLeft,
         icon: Icons.logout_rounded,
         isWarning: false,
       ),
@@ -723,182 +688,148 @@ class AppState extends ChangeNotifier {
   // ── Colors ─────────────────────────────────────────────────────────────────
 
   /// Returns the active color palette based on the current theme.
-  ThemeColors get colors {
-    switch (_theme) {
-      case AppTheme.white:
-        return _whiteColors;
-      case AppTheme.sepia:
-        return _sepiaColors;
-      case AppTheme.black:
-        return _blackColors;
-    }
-  }
+  ThemeColors get colors => colorsOf(_theme);
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // WHITE THEME — Warm Natural Linen (Zero Glare, Eye-Comfortable)
-  // Warm ivory foundation (#FAF8F5), soft clean surfaces, gentle borders,
-  // deep charcoal typography (#1E293B) to avoid harsh optical glare.
-  // ──────────────────────────────────────────────────────────────────────────
+  /// The palette of any theme, for previews of a theme that is not active.
+  static ThemeColors colorsOf(AppTheme theme) => switch (theme) {
+    AppTheme.white => _whiteColors,
+    AppTheme.sepia => _sepiaColors,
+    AppTheme.black => _blackColors,
+  };
+
+  // Every text colour below keeps at least 4.5:1 on its own surfaces (amber,
+  // which marks whole words, at least 3.7:1). Pages are never pure white or
+  // pure black: both tire the eye over a long reading.
+
+  /// Light: matte ivory paper, soft graphite ink and a denim accent. The accent is never
+  /// green, because green marks a word that was recited correctly.
   static const ThemeColors _whiteColors = ThemeColors(
-    bg: Color(0xFFFAF8F5), // Warm natural linen paper (minimizes blue light)
-    surface: Color(0xFFFFFFFF), // Clean white card surface
-    surfaceHigh: Color(0xFFF4F0E8), // Soft warm elevation layer 1
-    surfaceVariant: Color(0xFFEBE5D8), // Soft warm elevation layer 2
-    glassSurface: Color(0xEEFAF8F5), // 93% frosted linen overlay
-    border: Color(0xFFE8E2D5), // Gentle warm border
-    cardBorder: Color(0xFFE8E2D5),
-    primary: Color(0xFF047857), // Deep calm emerald green
-    onPrimary: Color(0xFFFFFFFF), // Crisp white on primary
-    secondary: Color(0xFF0D9488), // Calming Teal
-    gold: Color(0xFFB45309), // Warm antique gold
-    green: Color(
-      0xFF15803D,
-    ), // Soothing Botanical Green (true green, 5.4:1 contrast on linen, zero glare)
-    red: Color(
-      0xFFDC2626,
-    ), // Warm terracotta crimson coral (refined, 5.8:1 contrast, non-alarming)
-    muted: Color(0xFF64748B), // Slate-500 neutral muted
-    currentWord: Color(0xFF0D9488), // Calming teal active word highlight
-    wordHighlight: Color(0xFF0D9488), // Calming teal active word highlight
-    text: Color(
-      0xFF1E293B,
-    ), // Slate-800 deep charcoal (13:1 eye-gentle contrast)
-    textSecondary: Color(0xFF475569), // Slate-600 secondary text
-    tashkeel: Color(
-      0xFF64748B,
-    ), // Slate-500 neutral muted (5.2:1 contrast for diacritics/waqf)
-    tajweed: TajweedPalette(
-      madd: Color(0xFFE11D48), // Crimson Rose for Madd
-      iqlab: Color(0xFFD97706), // Warm Amber for Iqlab small meem
-      waqf: Color(0xFF16A34A), // Botanical Green for stop marks
-      tanwin: Color(0xFF9333EA), // Royal Amethyst for Tanwin
-      harakah: Color(0xFF2563EB), // Sapphire Blue for short vowels
-      dabt: Color(0xFF0D9488), // Calm Teal for Dabt/reading signs
-    ),
-    ayahOutline: Color(0x2EB45309), // Soft warm amber outline (~18% alpha)
-    ambientGlow: Color(0x18047857), // Ambient soft emerald glow
-    success: Color(0xFF15803D), // Soothing botanical green success
-    warning: Color(
-      0xFFD97706,
-    ), // Eye-comforting warm antique amber (high legibility on linen, zero orange glare)
-    error: Color(0xFFDC2626), // Terracotta crimson error
-    info: Color(0xFF2563EB), // Calming sapphire info
-    cyan: Color(0xFF0D9488), // Calm teal
-    indigo: Color(0xFF4338CA), // Royal Indigo
-    emerald: Color(0xFF047857), // Deep emerald
-  );
-
-  // ──────────────────────────────────────────────────────────────────────────
-  // SEPIA THEME — Warm Parchment Reading Paper
-  // Familiar to Kindle / Apple Books / WhatsApp readers: sandy paper, ink-brown
-  // typography and a deep teal accent. Softer than white at night, warmer than
-  // OLED black in daylight.
-  // ──────────────────────────────────────────────────────────────────────────
-  static const ThemeColors _sepiaColors = ThemeColors(
-    bg: Color(0xFFF2ECDF), // Soft warm paper (low-saturation parchment)
-    surface: Color(0xFFFAF6EC), // Raised page surface
-    surfaceHigh: Color(0xFFEAE3D3), // Elevation layer 1
-    surfaceVariant: Color(0xFFE0D8C5), // Elevation layer 2
-    glassSurface: Color(0xEEF2ECDF), // Frosted paper overlay
-    border: Color(0xFFD6CBB4), // Soft ink-wash border
-    cardBorder: Color(0xFFD6CBB4),
-    primary: Color(0xFF0F766E), // Deep reading teal
+    bg: Color(0xFFF5F4F0),
+    surface: Color(0xFFFDFCFA),
+    surfaceHigh: Color(0xFFEBE9E3),
+    surfaceVariant: Color(0xFFDFDCD4),
+    glassSurface: Color(0xEEF5F4F0),
+    border: Color(0xFFDCD9D0),
+    cardBorder: Color(0xFFDCD9D0),
+    primary: Color(0xFF335C86),
     onPrimary: Color(0xFFFFFFFF),
-    secondary: Color(0xFFB45309), // Burnt amber
-    gold: Color(0xFF92400E), // Antique ink gold
-    green: Color(0xFF15803D), // Botanical green
-    red: Color(0xFFB91C1C), // Ink crimson
-    muted: Color(0xFF7A6749), // Faded sepia ink
-    currentWord: Color(0xFF0F766E), // Teal reading cursor
-    wordHighlight: Color(0xFF0F766E),
-    text: Color(0xFF33281B), // Dark coffee ink (11:1 contrast)
-    textSecondary: Color(0xFF5C4A34), // Medium sepia ink
-    tashkeel: Color(0xFF7A6749), // Faded diacritic ink
+    secondary: Color(0xFF0B7285),
+    gold: Color(0xFF9A6410),
+    green: Color(0xFF1B7A43),
+    red: Color(0xFFB83A42),
+    muted: Color(0xFF64676A),
+    currentWord: Color(0xFF0B7285),
+    wordHighlight: Color(0xFF0B7285),
+    text: Color(0xFF26292D),
+    textSecondary: Color(0xFF4E5358),
+    tashkeel: Color(0xFF64676A),
+    ayahOutline: Color(0x2E9A6410),
+    ambientGlow: Color(0x18335C86),
+    success: Color(0xFF1B7A43),
+    warning: Color(0xFFA36000),
+    error: Color(0xFFB83A42),
+    info: Color(0xFF2C62B8),
+    cyan: Color(0xFF0B7285),
+    indigo: Color(0xFF4A4FA8),
+    emerald: Color(0xFF335C86),
     tajweed: TajweedPalette(
-      madd: Color(0xFFBE123C),
-      iqlab: Color(0xFFB45309),
-      waqf: Color(0xFF15803D),
-      tanwin: Color(0xFF7E22CE),
-      harakah: Color(0xFF1D4ED8),
-      dabt: Color(0xFF0F766E),
+      madd: Color(0xFFC92A4E),
+      iqlab: Color(0xFFB26A00),
+      waqf: Color(0xFF1B7A43),
+      tanwin: Color(0xFF7D3FB0),
+      harakah: Color(0xFF2C62B8),
+      dabt: Color(0xFF0B7285),
     ),
-    ayahOutline: Color(0x2E92400E),
-    ambientGlow: Color(0x180F766E),
-    success: Color(0xFF15803D),
-    warning: Color(0xFFB45309),
-    error: Color(0xFFB91C1C),
-    info: Color(0xFF1D4ED8),
-    cyan: Color(0xFF0E7490),
-    indigo: Color(0xFF4338CA),
-    emerald: Color(0xFF047857),
   );
 
-  // ──────────────────────────────────────────────────────────────────────────
-  // BLACK THEME — Deep OLED True Black (Tahajjud Eye Comfort)
-  // True black foundation (#000000) for OLED battery, paired with soft
-  // moonlit pearl text (#E2E8F0) to eliminate night glare & eye fatigue.
-  // Highlighting colors optimized for eye comfort, high legibility, and zero halation.
-  // ──────────────────────────────────────────────────────────────────────────
-  static const ThemeColors _blackColors = ThemeColors(
-    bg: Color(0xFF000000), // Pure OLED True Black
-    surface: Color(0xFF0D0F14), // Ultra-deep charcoal surface
-    surfaceHigh: Color(0xFF151922), // Elevation layer 1
-    surfaceVariant: Color(0xFF1C222E), // Elevation layer 2
-    glassSurface: Color(0xE005070A), // 88% OLED glassmorphism
-    border: Color(0xFF202736), // Subtle boundary
-    cardBorder: Color(0xFF202736),
-    primary: Color(0xFF10B981), // Serene Emerald
-    onPrimary: Color(0xFF000000),
-    secondary: Color(0xFF38BDF8), // Celestial Sky Azure
-    gold: Color(0xFFEAB308), // Luminous Amber Gold
-    green: Color(
-      0xFF10B981,
-    ), // Tranquil Botanical Emerald (soothing, eye-comfortable, zero halation)
-    red: Color(
-      0xFFF87171,
-    ), // Warm Terracotta Crimson (softened, clear mistake detection, zero glare)
-    muted: Color(0xFF64748B), // Slate-500 neutral muted
-    currentWord: Color(
-      0xFF38BDF8,
-    ), // Celestial Sky Azure active word highlight (distinct focal beacon, glare-free)
-    wordHighlight: Color(
-      0xFF38BDF8,
-    ), // Celestial Sky Azure active word highlight (distinct focal beacon, glare-free)
-    text: Color(0xFFE2E8F0), // Moonlit pearl (halation-free)
-    textSecondary: Color(0xFF94A3B8), // Slate-400
-    tashkeel: Color(
-      0xFF94A3B8,
-    ), // Slate-400 steel mist (5.8:1 contrast for diacritics/waqf)
+  /// Sepia: warm parchment, coffee ink and a leather accent.
+  static const ThemeColors _sepiaColors = ThemeColors(
+    bg: Color(0xFFF0E7D6),
+    surface: Color(0xFFF8F1E4),
+    surfaceHigh: Color(0xFFE7DCC8),
+    surfaceVariant: Color(0xFFDBCEB6),
+    glassSurface: Color(0xEEF0E7D6),
+    border: Color(0xFFD8CBB3),
+    cardBorder: Color(0xFFD8CBB3),
+    primary: Color(0xFF74492B),
+    onPrimary: Color(0xFFFFFFFF),
+    secondary: Color(0xFF8C5A16),
+    gold: Color(0xFF8C5A16),
+    green: Color(0xFF356A2C),
+    red: Color(0xFFAF3A2C),
+    muted: Color(0xFF6B573C),
+    currentWord: Color(0xFF1C6A78),
+    wordHighlight: Color(0xFF1C6A78),
+    text: Color(0xFF3B2D1F),
+    textSecondary: Color(0xFF584732),
+    tashkeel: Color(0xFF6B573C),
+    ayahOutline: Color(0x2E8C5A16),
+    ambientGlow: Color(0x1874492B),
+    success: Color(0xFF356A2C),
+    warning: Color(0xFF9C5606),
+    error: Color(0xFFAF3A2C),
+    info: Color(0xFF34599C),
+    cyan: Color(0xFF1C6A78),
+    indigo: Color(0xFF4F4A94),
+    emerald: Color(0xFF74492B),
     tajweed: TajweedPalette(
-      madd: Color(0xFFFB7185), // Luminous Rose for Madd
-      iqlab: Color(0xFFFBBF24), // Amber Gold for Iqlab small meem
-      waqf: Color(0xFF34D399), // Emerald Mint for stop marks
-      tanwin: Color(0xFFC084FC), // Luminous Violet for Tanwin
-      harakah: Color(0xFF60A5FA), // Sky Blue for short vowels
-      dabt: Color(0xFF2DD4BF), // Bright Teal for Dabt/reading signs
+      madd: Color(0xFFAF2F45),
+      iqlab: Color(0xFFA85F08),
+      waqf: Color(0xFF3A7030),
+      tanwin: Color(0xFF753A94),
+      harakah: Color(0xFF34599C),
+      dabt: Color(0xFF1C6A78),
     ),
-    ayahOutline: Color(0x35EAB308), // Soft amber outline
-    ambientGlow: Color(0x2510B981), // Gentle emerald glow
-    success: Color(0xFF10B981), // Calming emerald green success
-    warning: Color(
-      0xFFF59E0B,
-    ), // Warm candlelight honey amber (pure warm amber, zero glare)
-    error: Color(0xFFF87171), // Warm Terracotta Crimson error
-    info: Color(0xFF38BDF8),
-    cyan: Color(0xFF06B6D4),
-    indigo: Color(0xFF818CF8),
-    emerald: Color(0xFF10B981),
+  );
+
+  /// Dark: neutral charcoal instead of pure black, with softened white text, so
+  /// letters do not glow against the page.
+  static const ThemeColors _blackColors = ThemeColors(
+    bg: Color(0xFF161819),
+    surface: Color(0xFF1C1F21),
+    surfaceHigh: Color(0xFF232628),
+    surfaceVariant: Color(0xFF303437),
+    glassSurface: Color(0xE0161819),
+    border: Color(0xFF34383B),
+    cardBorder: Color(0xFF34383B),
+    primary: Color(0xFFA3BBD6),
+    onPrimary: Color(0xFF14263A),
+    secondary: Color(0xFF82BCD4),
+    gold: Color(0xFFD8B56E),
+    green: Color(0xFF74C294),
+    red: Color(0xFFE8948C),
+    muted: Color(0xFF969B9E),
+    currentWord: Color(0xFF82BCD4),
+    wordHighlight: Color(0xFF82BCD4),
+    text: Color(0xFFD6D8D7),
+    textSecondary: Color(0xFFB2B6B8),
+    tashkeel: Color(0xFF969B9E),
+    ayahOutline: Color(0x35E0B65C),
+    ambientGlow: Color(0x25A3BBD6),
+    success: Color(0xFF74C294),
+    warning: Color(0xFFE3B063),
+    error: Color(0xFFE8948C),
+    info: Color(0xFF86B4F2),
+    cyan: Color(0xFF82BCD4),
+    indigo: Color(0xFFA3A8F0),
+    emerald: Color(0xFFA3BBD6),
+    tajweed: TajweedPalette(
+      madd: Color(0xFFF08A9B),
+      iqlab: Color(0xFFEDB04E),
+      waqf: Color(0xFF62CB8D),
+      tanwin: Color(0xFFC79BEB),
+      harakah: Color(0xFF86B4F2),
+      dabt: Color(0xFF5FCFC4),
+    ),
   );
 
   Future<void> load() async {
     try {
       final prefs = await _getPrefs();
 
-      if (prefs.containsKey('lang')) {
-        _lang = prefs.getString('lang') == 'en'
-            ? AppLanguage.en
-            : AppLanguage.ar;
-      }
+      final chosen = AppLanguage.byCode(prefs.getString('lang'));
+      _hasChosenLanguage = chosen != null;
+      _lang = chosen ?? AppLanguage.ofDevice;
       if (prefs.containsKey('theme')) {
         final themeStr = prefs.getString('theme');
         try {
@@ -948,11 +879,7 @@ class AppState extends ChangeNotifier {
       autoScrollSpeed = prefs.getInt('autoScrollSpeed') ?? 2;
       autoScrollSpeedNotifier.value = autoScrollSpeed;
       hasChosenAutoScrollSpeed = prefs.getBool('has_chosen_speed') ?? false;
-      hasSeenMaglisExplanation =
-          prefs.getBool('has_seen_maglis_explanation') ?? false;
-      if (prefs.containsKey('fontSize')) {
-        fontSizeNotifier.value = prefs.getDouble('fontSize') ?? 28.0;
-      }
+      fontSizeNotifier.value = prefs.getDouble('fontSize') ?? 28.0;
 
       if (prefs.getBool('tajweed_has_custom_config') == true) {
         _tajweedConfig = TajweedConfig(
@@ -1313,244 +1240,4 @@ abstract final class QuranMetadata {
     }
     return null;
   }
-
-  static const List<String> surahNamesAr = [
-    'الفاتحة',
-    'البقرة',
-    'آل عمران',
-    'النساء',
-    'المائدة',
-    'الأنعام',
-    'الأعراف',
-    'الأنفال',
-    'التوبة',
-    'يونس',
-    'هود',
-    'يوسف',
-    'الرعد',
-    'إبراهيم',
-    'الحجر',
-    'النحل',
-    'الإسراء',
-    'الكهف',
-    'مريم',
-    'طه',
-    'الأنبياء',
-    'الحج',
-    'المؤمنون',
-    'النور',
-    'الفرقان',
-    'الشعراء',
-    'النمل',
-    'القصص',
-    'العنكبوت',
-    'الروم',
-    'لقمان',
-    'السجدة',
-    'الأحزاب',
-    'سبأ',
-    'فاطر',
-    'يس',
-    'الصافات',
-    'ص',
-    'الزمر',
-    'غافر',
-    'فصلت',
-    'الشورى',
-    'الزخرف',
-    'الدخان',
-    'الجاثية',
-    'الأحقاف',
-    'محمد',
-    'الفتح',
-    'الحجرات',
-    'ق',
-    'الذاريات',
-    'الطور',
-    'النجم',
-    'القمر',
-    'الرحمن',
-    'الواقعة',
-    'الحديد',
-    'المجادلة',
-    'الحشر',
-    'الممتحنة',
-    'الصف',
-    'الجمعة',
-    'المنافقون',
-    'التغابن',
-    'الطلاق',
-    'التحريم',
-    'الملك',
-    'القلم',
-    'الحاقة',
-    'المعارج',
-    'نوح',
-    'الجن',
-    'المزمل',
-    'المدثر',
-    'القيامة',
-    'الإنسان',
-    'المرسلات',
-    'النبأ',
-    'النازعات',
-    'عبس',
-    'التكوير',
-    'الانفطار',
-    'المطففين',
-    'الانشقاق',
-    'البروج',
-    'الطارق',
-    'الأعلى',
-    'الغاشية',
-    'الفجر',
-    'البلد',
-    'الشمس',
-    'الليل',
-    'الضحى',
-    'الشرح',
-    'التين',
-    'العلق',
-    'القدر',
-    'البينة',
-    'الزلزلة',
-    'العاديات',
-    'القارعة',
-    'التكاثر',
-    'العصر',
-    'الهمزة',
-    'الفيل',
-    'قريش',
-    'الماعون',
-    'الكوثر',
-    'الكافرون',
-    'النصر',
-    'المسد',
-    'الإخلاص',
-    'الفلق',
-    'الناس',
-  ];
-
-  static const List<String> surahNamesEn = [
-    'Al-Fatihah',
-    'Al-Baqarah',
-    'Ali \'Imran',
-    'An-Nisa',
-    'Al-Ma\'idah',
-    'Al-An\'am',
-    'Al-A\'raf',
-    'Al-Anfal',
-    'At-Tawbah',
-    'Yunus',
-    'Hud',
-    'Yusuf',
-    'Ar-Ra\'d',
-    'Ibrahim',
-    'Al-Hijr',
-    'An-Nahl',
-    'Al-Isra',
-    'Al-Kahf',
-    'Maryam',
-    'Ta-Ha',
-    'Al-Anbiya',
-    'Al-Hajj',
-    'Al-Mu\'minun',
-    'An-Nur',
-    'Al-Furqan',
-    'Ash-Shu\'ara',
-    'An-Naml',
-    'Al-Qasas',
-    'Al-\'Ankabut',
-    'Ar-Rum',
-    'Luqman',
-    'As-Sajdah',
-    'Al-Ahzab',
-    'Saba',
-    'Fatir',
-    'Ya-Sin',
-    'As-Saffat',
-    'Sad',
-    'Az-Zumar',
-    'Ghafir',
-    'Fussilat',
-    'Ash-Shura',
-    'Az-Zukhruf',
-    'Ad-Dukhan',
-    'Al-Jathiyah',
-    'Al-Ahqaf',
-    'Muhammad',
-    'Al-Fath',
-    'Al-Hujurat',
-    'Qaf',
-    'Adh-Dhariyat',
-    'At-Tur',
-    'An-Najm',
-    'Al-Qamar',
-    'Ar-Rahman',
-    'Al-Waqi\'ah',
-    'Al-Hadid',
-    'Al-Mujadila',
-    'Al-Hashr',
-    'Al-Mumtahanah',
-    'As-Saff',
-    'Al-Jumu\'ah',
-    'Al-Munafiqun',
-    'At-Taghabun',
-    'At-Talaq',
-    'At-Tahrim',
-    'Al-Mulk',
-    'Al-Qalam',
-    'Al-Haqqah',
-    'Al-Ma\'arij',
-    'Nuh',
-    'Al-Jinn',
-    'Al-Muzzammil',
-    'Al-Muddaththir',
-    'Al-Qiyamah',
-    'Al-Insan',
-    'Al-Mursalat',
-    'An-Naba',
-    'An-Nazi\'at',
-    '\'Abasa',
-    'At-Takwir',
-    'Al-Infitar',
-    'Al-Mutaffifin',
-    'Al-Inshiqaq',
-    'Al-Buruj',
-    'At-Tariq',
-    'Al-A\'la',
-    'Al-Ghashiyah',
-    'Al-Fajr',
-    'Al-Balad',
-    'Ash-Shams',
-    'Al-Layl',
-    'Ad-Duha',
-    'Ash-Sharh',
-    'At-Tin',
-    'Al-\'Alaq',
-    'Al-Qadr',
-    'Al-Bayyinah',
-    'Az-Zalzalah',
-    'Al-\'Adiyat',
-    'Al-Qari\'ah',
-    'At-Takathur',
-    'Al-\'Asr',
-    'Al-Humazah',
-    'Al-Fil',
-    'Quraysh',
-    'Al-Ma\'un',
-    'Al-Kawthar',
-    'Al-Kafirun',
-    'An-Nasr',
-    'Al-Masad',
-    'Al-Ikhlas',
-    'Al-Falaq',
-    'An-Nas',
-  ];
-
-  static String getSurahNameArabic(int surah) =>
-      (surah >= 1 && surah <= 114) ? surahNamesAr[surah - 1] : '';
-
-  static String getSurahNameEnglish(int surah) =>
-      (surah >= 1 && surah <= 114) ? surahNamesEn[surah - 1] : '';
 }

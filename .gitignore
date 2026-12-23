@@ -127,3 +127,5 @@ offline_engine/
 quranlab*.json
 quranlab-sdk.checked
 
+# Written by Flutter from lib/l10n/*.arb on `flutter pub get` and every build
+lib/l10n/generated/

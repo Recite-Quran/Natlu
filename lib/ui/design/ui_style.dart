@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 
@@ -5,29 +7,43 @@ import '../../core/app_state.dart';
 // NATLU UI DESIGN SYSTEM — TOKENS, TYPOGRAPHY, SHARED WIDGETS
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Font families used across the app.
-///
-/// `display` (Almarai) is used for titles, buttons and numbers — the clean,
-/// friendly look of Zoom / WhatsApp. `body` (Cairo) is used for long-form
-/// Arabic copy where Cairo reads best.
+/// Latin letters come from Plus Jakarta Sans, Arabic ones from Almarai, and
+/// scripts neither has (Russian, Hindi, Bengali) from the device.
 abstract final class UiFont {
-  static const String display = 'almarai';
-  static const String body = 'cairo';
+  static const String display = 'jakarta';
+  static const List<String> fallback = ['almarai'];
+}
+
+/// Black or white, whichever reads better on a coloured fill.
+abstract final class UiStyleInk {
+  static Color on(Color fill) => fill.computeLuminance() > 0.35
+      ? const Color(0xFF231700)
+      : Colors.white;
 }
 
 /// The one corner-radius scale for the whole app.
 abstract final class UiRadius {
-  static const double hair = 4;
-  static const double xs = 8;
+  static const double xs = 10;
   static const double sm = 12;
-  static const double md = 16;
-  static const double lg = 20;
-  static const double sheet = 28;
+  static const double md = 14;
+  static const double lg = 16;
+  static const double dialog = 20;
+  static const double sheet = 22;
+
+  /// Only for what is really round or a thin track.
   static const double pill = 999;
 
-  // Legacy aliases kept so existing call sites read naturally.
-  static const double button = md;
+  /// Buttons, fields, and the notes that float above the bottom bar.
+  static const double button = 14;
   static const double card = lg;
+
+  /// The bottom bar, and the buttons nested inside it.
+  static const double dock = 20;
+  static const double dockButton = 14;
+
+  static const OutlinedBorder buttonShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(button)),
+  );
 }
 
 /// Shared motion tokens — one duration set for the whole app.
@@ -38,8 +54,8 @@ abstract final class UiMotion {
   static const Duration slow = Duration(milliseconds: 300);
 
   /// Sheet enter / exit — the app's signature surface animation.
-  static const Duration sheetIn = Duration(milliseconds: 220);
-  static const Duration sheetOut = Duration(milliseconds: 160);
+  static const Duration sheetIn = Duration(milliseconds: 280);
+  static const Duration sheetOut = Duration(milliseconds: 190);
 
   static const Curve curve = Cubic(0.05, 0.7, 0.1, 1.0); // emphasized decelerate
 
@@ -55,7 +71,7 @@ abstract final class UiType {
   static TextStyle _display(
     Color color, {
     required double size,
-    FontWeight weight = FontWeight.w700,
+    FontWeight weight = FontWeight.w600,
     double height = 1.25,
     double letterSpacing = 0,
     List<FontFeature>? fontFeatures,
@@ -63,6 +79,7 @@ abstract final class UiType {
       TextStyle(
         color: color,
         fontFamily: UiFont.display,
+        fontFamilyFallback: UiFont.fallback,
         fontSize: size,
         fontWeight: weight,
         height: height,
@@ -73,7 +90,7 @@ abstract final class UiType {
   static TextStyle display(
     Color color, {
     required double size,
-    FontWeight weight = FontWeight.w700,
+    FontWeight weight = FontWeight.w600,
     double height = 1.25,
     double letterSpacing = 0,
     List<FontFeature>? fontFeatures,
@@ -87,56 +104,52 @@ abstract final class UiType {
         fontFeatures: fontFeatures,
       );
 
-  static TextStyle hero(Color color, {bool isAr = false}) => _display(
+  /// Joined letters, as in Arabic, must keep their natural spacing.
+  static double _spacing(double latin) =>
+      AppState.instance.lang.direction == TextDirection.rtl ? 0 : latin;
+
+  static TextStyle hero(Color color) => _display(
         color,
         size: 26,
-        weight: FontWeight.w800,
+        weight: FontWeight.w700,
         height: 1.2,
-        letterSpacing: isAr ? 0 : -0.5,
+        letterSpacing: _spacing(-0.5),
       );
 
-  static TextStyle title(Color color, {bool isAr = false, double size = 19}) =>
+  static TextStyle title(Color color, {double size = 19}) =>
       _display(
         color,
         size: size,
-        weight: FontWeight.w700,
+        weight: FontWeight.w600,
         height: 1.25,
-        letterSpacing: isAr ? 0 : -0.25,
-      );
-
-  static TextStyle section(Color color, {bool isAr = false}) => _display(
-        color,
-        size: 12,
-        weight: FontWeight.w700,
-        height: 1.2,
-        letterSpacing: isAr ? 0 : 0.5,
+        letterSpacing: _spacing(-0.25),
       );
 
   static TextStyle button(Color color, {double size = 14.5}) => _display(
         color,
         size: size,
-        weight: FontWeight.w700,
+        weight: FontWeight.w600,
         height: 1.2,
-        letterSpacing: -0.1,
       );
 
-  static TextStyle rowTitle(Color color, {bool isAr = false}) => _display(
+  static TextStyle rowTitle(Color color) => _display(
         color,
         size: 15,
-        weight: FontWeight.w700,
+        weight: FontWeight.w600,
         height: 1.3,
-        letterSpacing: isAr ? 0 : -0.1,
+        letterSpacing: _spacing(-0.1),
       );
 
   static TextStyle body(
     Color color, {
     double size = 15,
-    FontWeight weight = FontWeight.w500,
+    FontWeight weight = FontWeight.w400,
     double height = 1.55,
   }) =>
       TextStyle(
         color: color,
-        fontFamily: UiFont.body,
+        fontFamily: UiFont.display,
+        fontFamilyFallback: UiFont.fallback,
         fontSize: size,
         fontWeight: weight,
         height: height,
@@ -145,12 +158,13 @@ abstract final class UiType {
   static TextStyle caption(
     Color color, {
     double size = 13,
-    FontWeight weight = FontWeight.w500,
+    FontWeight weight = FontWeight.w400,
     double height = 1.45,
   }) =>
       TextStyle(
         color: color,
-        fontFamily: UiFont.body,
+        fontFamily: UiFont.display,
+        fontFamilyFallback: UiFont.fallback,
         fontSize: size,
         fontWeight: weight,
         height: height,
@@ -159,7 +173,7 @@ abstract final class UiType {
   static TextStyle number(
     Color color, {
     double size = 16,
-    FontWeight weight = FontWeight.w800,
+    FontWeight weight = FontWeight.w700,
     double letterSpacing = 1.2,
   }) =>
       _display(
@@ -168,13 +182,6 @@ abstract final class UiType {
         weight: weight,
         height: 1.1,
         letterSpacing: letterSpacing,
-      );
-
-  static TextStyle chip(Color color, {double size = 12}) => _display(
-        color,
-        size: size,
-        weight: FontWeight.w700,
-        height: 1.2,
       );
 }
 
@@ -270,120 +277,164 @@ class _MeetingLogoPainter extends CustomPainter {
       old.color != color || old.lensColor != lensColor;
 }
 
-class UiIconBadge extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final double size;
-  final double iconSize;
-  final bool circle;
-
-  const UiIconBadge({
-    super.key,
-    required this.icon,
-    required this.color,
-    this.size = 40,
-    this.iconSize = 20,
-    this.circle = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = AppState.instance.isDarkMode;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: isDark ? 0.18 : 0.11),
-        shape: circle ? BoxShape.circle : BoxShape.rectangle,
-        borderRadius: circle ? null : BorderRadius.circular(size * 0.32),
-      ),
-      alignment: Alignment.center,
-      child: Icon(icon, color: color, size: iconSize),
-    );
-  }
-}
-
-/// Muted section heading above a group of rows.
-class UiSectionTitle extends StatelessWidget {
+/// Number in a circle, like the verse marks of a Mushaf; solid for the one in
+/// use.
+class UiNumber extends StatelessWidget {
   final String text;
-  final EdgeInsetsGeometry padding;
+  final bool filled;
+  final double size;
 
-  const UiSectionTitle(
-    this.text, {
-    super.key,
-    this.padding = const EdgeInsetsDirectional.fromSTEB(4, 8, 4, 8),
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final app = AppState.instance;
-    return Padding(
-      padding: padding,
-      child: Text(
-        text,
-        style: UiType.section(app.colors.textSecondary, isAr: app.isArabic),
-      ),
-    );
-  }
-}
-
-/// Grouped list container — WhatsApp / Telegram settings style.
-class UiGroup extends StatelessWidget {
-  final List<Widget> children;
-  final EdgeInsetsGeometry margin;
-
-  const UiGroup({
-    super.key,
-    required this.children,
-    this.margin = EdgeInsets.zero,
-  });
+  const UiNumber(this.text, {super.key, this.filled = false, this.size = 38});
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
-    final isDark = app.isDarkMode;
     return Container(
-      margin: margin,
+      width: size,
+      height: size,
+      alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.05) : c.surface,
-        borderRadius: BorderRadius.circular(UiRadius.card),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : c.border.withValues(alpha: 0.55),
-          width: 1,
-        ),
+        shape: BoxShape.circle,
+        color: filled ? c.primary : null,
+        border: filled
+            ? null
+            : Border.all(color: c.muted.withValues(alpha: 0.4), width: 1.2),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (int i = 0; i < children.length; i++) ...[
-            if (i > 0) UiGroupDivider(c: c),
-            children[i],
-          ],
-        ],
+      child: Text(
+        text,
+        maxLines: 1,
+        textScaler: TextScaler.noScaling,
+        style: UiType.number(
+          filled ? c.onPrimary : c.textSecondary,
+          size: size * 0.36,
+          weight: FontWeight.w600,
+          letterSpacing: 0,
+        ),
       ),
     );
   }
 }
 
-/// Hairline divider aligned with row text.
-class UiGroupDivider extends StatelessWidget {
-  final ThemeColors c;
+/// The calm surface behind the pictures of the introduction: a soft wash of the
+/// accent under a faint girih pattern.
+class UiBackdrop extends StatelessWidget {
+  final Widget child;
+  final BorderRadius borderRadius;
 
-  const UiGroupDivider({super.key, required this.c});
+  const UiBackdrop({
+    super.key,
+    required this.child,
+    this.borderRadius = BorderRadius.zero,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final isDark = AppState.instance.isDarkMode;
+    final c = AppState.instance.colors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color.alphaBlend(c.primary.withValues(alpha: 0.20), c.bg),
+            Color.alphaBlend(c.primary.withValues(alpha: 0.07), c.bg),
+          ],
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: CustomPaint(
+          painter: _GirihPainter(c.primary.withValues(alpha: 0.10)),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Eight-pointed stars, two squares each, joined point to point.
+class _GirihPainter extends CustomPainter {
+  final Color color;
+
+  const _GirihPainter(this.color);
+
+  static const double _cell = 76;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = color;
+    final path = Path();
+    const double r = _cell / 2;
+    const double half = r * math.sqrt1_2;
+    for (double y = size.height % _cell / 2 - r; y < size.height + r; y += _cell) {
+      for (double x = size.width % _cell / 2 - r; x < size.width + r; x += _cell) {
+        path
+          ..addRect(Rect.fromLTRB(x - half, y - half, x + half, y + half))
+          ..addPolygon([
+            Offset(x, y - r),
+            Offset(x + r, y),
+            Offset(x, y + r),
+            Offset(x - r, y),
+          ], true);
+      }
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_GirihPainter old) => old.color != color;
+}
+
+/// Checkbox mark; the whole row around it is the touch target.
+class UiCheck extends StatelessWidget {
+  final bool checked;
+
+  const UiCheck(this.checked, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppState.instance.colors;
+    return AnimatedContainer(
+      duration: UiMotion.fast,
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        color: checked ? c.primary : c.primary.withValues(alpha: 0),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: checked ? c.primary : c.muted.withValues(alpha: 0.6),
+          width: 1.8,
+        ),
+      ),
+      alignment: Alignment.center,
+      child: checked
+          ? Icon(Icons.check_rounded, size: 17, color: c.onPrimary)
+          : null,
+    );
+  }
+}
+
+/// Hairline between rows, starting where the row text starts.
+class UiDivider extends StatelessWidget {
+  final double indent;
+  final double endIndent;
+
+  const UiDivider({super.key, this.indent = 0, this.endIndent = 0});
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppState.instance;
     return Container(
       height: 1,
-      margin: const EdgeInsetsDirectional.only(start: 68, end: 16),
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.06)
-          : c.border.withValues(alpha: 0.50),
+      margin: EdgeInsetsDirectional.only(start: indent, end: endIndent),
+      color: app.isDarkMode
+          ? Colors.white.withValues(alpha: 0.08)
+          : app.colors.border.withValues(alpha: 0.7),
     );
   }
 }
@@ -396,13 +447,30 @@ class UiChevron extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
+    // Material's directional icons (chevron_*, arrow_back/forward) already
+    // mirror themselves in RTL. Never swap them by language as well: the two
+    // flips cancel out and the arrow points the wrong way in Arabic.
     return Icon(
-      app.isArabic ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+      Icons.chevron_right_rounded,
       size: 20,
-      color: color ?? app.colors.muted.withValues(alpha: 0.75),
+      color: color ??
+          AppState.instance.colors.muted.withValues(alpha: 0.75),
     );
   }
+}
+
+/// Mirrors its child in RTL, for directional glyphs Material does not flip
+/// itself (such as `arrow_outward`).
+class UiMirrorInRtl extends StatelessWidget {
+  final Widget child;
+
+  const UiMirrorInRtl({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) => Transform.flip(
+        flipX: Directionality.of(context) == TextDirection.rtl,
+        child: child,
+      );
 }
 
 
@@ -411,30 +479,66 @@ class UiChevron extends StatelessWidget {
 // ══════════════════════════════════════════════════════════════════════════════
 
 abstract final class UiShadow {
-  static List<BoxShadow> card(bool isDark) => [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.05),
-          blurRadius: 12,
-          offset: const Offset(0, 4),
-        ),
-      ];
+  /// Two layers, a tight one and a wide one: softer than a single dark blur.
+  static List<BoxShadow> floating(bool isDark) => [
+    BoxShadow(
+      color: _ink.withValues(alpha: isDark ? 0.40 : 0.10),
+      blurRadius: 18,
+      offset: const Offset(0, 5),
+    ),
+    BoxShadow(
+      color: _ink.withValues(alpha: isDark ? 0.30 : 0.05),
+      blurRadius: 5,
+      offset: const Offset(0, 1),
+    ),
+  ];
 
+  static List<BoxShadow> card(bool isDark) => [
+    BoxShadow(
+      color: _ink.withValues(alpha: isDark ? 0.24 : 0.05),
+      blurRadius: 14,
+      offset: const Offset(0, 4),
+    ),
+  ];
 
   static List<BoxShadow> upward(bool isDark) => [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.14),
-          blurRadius: 16,
-          offset: const Offset(0, -5),
-        ),
-      ];
+    BoxShadow(
+      color: _ink.withValues(alpha: isDark ? 0.45 : 0.14),
+      blurRadius: 28,
+      offset: const Offset(0, -6),
+    ),
+  ];
 
-  static List<BoxShadow> glow(Color color, {double alpha = 0.22}) => [
-        BoxShadow(
-          color: color.withValues(alpha: alpha),
-          blurRadius: 16,
-          offset: const Offset(0, 8),
-        ),
-      ];
+  static const Color _ink = Color(0xFF0B0D0E);
+}
+
+/// Fills shared by sheets, their cards and their fields.
+abstract final class UiFill {
+  static Color sheet(ThemeColors c, bool isDark) =>
+      isDark ? c.surfaceHigh : c.bg;
+
+  /// A card or a field on top of [sheet].
+  static Color card(ThemeColors c, bool isDark) =>
+      isDark ? Colors.white.withValues(alpha: 0.05) : c.surface;
+
+  /// A control that is not switched on, or the track behind one that is.
+  static Color quiet(ThemeColors c, bool isDark) =>
+      isDark ? Colors.white.withValues(alpha: 0.07) : c.surfaceHigh;
+
+  /// The main action. Barely a gradient: just enough light on the top edge to
+  /// make it look pressable.
+  static LinearGradient accent(Color base) => LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color.lerp(base, Colors.white, 0.07)!, base],
+  );
+
+  /// Stop reciting, leave a meeting. White ink on every theme.
+  static const Color stop = Color(0xFFB5434A);
+
+  static Color line(ThemeColors c, bool isDark) => isDark
+      ? Colors.white.withValues(alpha: 0.07)
+      : c.border.withValues(alpha: 0.7);
 }
 
 class UiPressable extends StatefulWidget {

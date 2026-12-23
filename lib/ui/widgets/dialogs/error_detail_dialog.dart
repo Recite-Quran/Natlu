@@ -5,7 +5,10 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import '../../../mushaf/mushaf_provider.dart';
 import '../../../audio/quran_audio_service.dart';
 import '../../../core/app_state.dart';
+import '../../../l10n/l10n.dart';
+import '../../../verse_list/verse_row.dart';
 import '../../design/ui_style.dart';
+import '../quran_words.dart';
 import 'dialog_base.dart';
 
 class ErrorDetailDialog extends StatelessWidget {
@@ -47,51 +50,100 @@ class ErrorDetailDialog extends StatelessWidget {
     });
   }
 
+  bool get _hasPosition => surah != null && ayah != null && wordIndex != null;
+
   @override
   Widget build(BuildContext context) {
     return AppBottomSheet(
       maxHeightFactor: 0.82,
-      headerBuilder: (context, c, isAr, isDark) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        child: Row(
-          children: [
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: _buildWordDisplay(c),
+      headerBuilder: (context, c, isDark) =>
+          AppSheetHeader(title: context.l10n.notesTitle),
+      builder: (context, c, isDark) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // The word and its sound stay in view while the notes scroll.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 16, 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: _buildWordDisplay(c),
+                  ),
+                ),
+                if (_hasPosition) ...[
+                  const SizedBox(width: 12),
+                  _buildListenButton(c, context.l10n),
+                ],
+              ],
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: UiFill.card(c, isDark),
+                  borderRadius: BorderRadius.circular(UiRadius.card),
+                  border: Border.all(color: UiFill.line(c, isDark)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final (i, error) in errors.indexed) ...[
+                      if (i > 0) const UiDivider(indent: 16, endIndent: 16),
+                      _ErrorNote(error),
+                    ],
+                  ],
+                ),
               ),
             ),
-            const SizedBox(width: 8),
-            if (surah != null && ayah != null && wordIndex != null)
-              Flexible(child: _buildWordAudioPlayerButton(c, isAr, isDark)),
-            const SizedBox(width: 4),
-            IconButton(
-              tooltip: isAr ? 'إغلاق' : 'Close',
-              visualDensity: VisualDensity.compact,
-              style: IconButton.styleFrom(
-                backgroundColor: isDark
-                    ? Colors.white.withValues(alpha: 0.07)
-                    : c.surfaceHigh,
-                foregroundColor: c.textSecondary,
-                shape: const CircleBorder(),
-                minimumSize: const Size(40, 40),
-                padding: EdgeInsets.zero,
-              ),
-              onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Icons.close_rounded, size: 19),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
-      builder: (context, c, isAr, isDark) => SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 16, 12, 30),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: _buildErrorCardsLayout(c, isAr, isDark),
-        ),
-      ),
+    );
+  }
+
+  Widget _buildListenButton(ThemeColors c, AppLocalizations l10n) {
+    final audio = QuranAudioService.instance;
+    return ListenableBuilder(
+      listenable: audio.progressListenable,
+      builder: (context, _) {
+        final bool isPlaying =
+            audio.isPlaying &&
+            audio.activeSurah == surah &&
+            audio.activeAyah == ayah &&
+            audio.activeWordIndex == wordIndex;
+        return TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: c.primary,
+            backgroundColor: c.primary.withValues(alpha: 0.12),
+            minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            shape: UiRadius.buttonShape,
+          ),
+          icon: Icon(
+            isPlaying ? Icons.pause_rounded : Icons.volume_up_rounded,
+            size: 20,
+            color: c.primary,
+          ),
+          label: Text(
+            isPlaying
+                ? l10n.notesPause
+                : l10n.notesListen,
+            style: UiType.button(c.primary, size: 14),
+          ),
+          onPressed: () => isPlaying
+              ? audio.pause()
+              : audio.playWord(
+                  surah: surah!,
+                  ayah: ayah!,
+                  wordIndex: wordIndex!,
+                ),
+        );
+      },
     );
   }
 
@@ -107,7 +159,6 @@ class ErrorDetailDialog extends StatelessWidget {
                 (w.word - 1) == wordIndex) {
               return FittedBox(
                 fit: BoxFit.scaleDown,
-                alignment: AlignmentDirectional.centerStart,
                 child: QvpWordWidget(
                   page: page,
                   word: w,
@@ -119,6 +170,21 @@ class ErrorDetailDialog extends StatelessWidget {
           }
         }
       }
+      // The list view has no page to draw from, but it has the Mushaf font.
+      if (wordIndex! >= 0 &&
+          wordIndex! < VerseRow.getWordsForAyah(surah!, ayah!).length) {
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: QuranWords(
+            surah!,
+            ayah!,
+            start: wordIndex!,
+            count: 1,
+            size: 32,
+            color: c.text,
+          ),
+        );
+      }
     }
 
     return Text(
@@ -126,178 +192,26 @@ class ErrorDetailDialog extends StatelessWidget {
       textDirection: TextDirection.rtl,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        fontFamily: UiFont.body,
-        fontSize: 28,
+        fontFamily: UiFont.display,
+        fontFamilyFallback: UiFont.fallback,
+        fontSize: 26,
         color: c.text,
         height: 1.25,
         fontWeight: FontWeight.bold,
       ),
     );
   }
+}
 
-  Widget _buildWordAudioPlayerButton(ThemeColors c, bool isAr, bool isDark) {
-    final audio = QuranAudioService.instance;
-    return ListenableBuilder(
-      listenable: audio.progressListenable,
-      builder: (context, _) {
-        final bool isPlaying = audio.isPlaying &&
-            audio.activeSurah == surah &&
-            audio.activeAyah == ayah &&
-            audio.activeWordIndex == wordIndex;
+/// One correction: what it is, how to fix it, and the proof.
+class _ErrorNote extends StatelessWidget {
+  final ReciterError e;
 
-        final Color fgColor = isPlaying
-            ? c.onPrimary
-            : (isDark ? c.text : c.primary);
+  const _ErrorNote(this.e);
 
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(UiRadius.md),
-            onTap: () {
-              if (isPlaying) {
-                QuranAudioService.instance.pause();
-              } else {
-                QuranAudioService.instance.playWord(
-                  surah: surah!,
-                  ayah: ayah!,
-                  wordIndex: wordIndex!,
-                );
-              }
-            },
-            child: AnimatedContainer(
-              duration: UiMotion.fast,
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-              decoration: BoxDecoration(
-                color: isPlaying
-                    ? c.primary
-                    : c.primary.withValues(alpha: isDark ? 0.16 : 0.10),
-                borderRadius: BorderRadius.circular(UiRadius.md),
-                border: Border.all(
-                  color: isPlaying
-                      ? c.primary
-                      : c.primary.withValues(alpha: isDark ? 0.40 : 0.35),
-                  width: 1.2,
-                ),
-                boxShadow: isPlaying
-                    ? [
-                        BoxShadow(
-                          color: c.primary.withValues(alpha: 0.35),
-                          blurRadius: 12,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    isPlaying ? Icons.pause_rounded : Icons.volume_up_rounded,
-                    size: 18,
-                    color: fgColor,
-                  ),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Text(
-                        isPlaying
-                            ? (isAr ? 'إيقاف' : 'Pause')
-                            : (isAr ? 'استمع للقارئ' : 'Listen'),
-                        maxLines: 1,
-                        style: UiType.button(fgColor, size: 12.5),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  List<Widget> _buildErrorCardsLayout(
-    ThemeColors c,
-    bool isAr,
-    bool isDark,
-  ) {
-    if (errors.length == 1) {
-      return [_buildErrorCard(errors[0], c, isAr, isDark, isCompact: false)];
-    }
-
-    final List<Widget> rows = [];
-    int i = 0;
-    while (i < errors.length) {
-      if (i + 1 < errors.length) {
-        rows.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _buildErrorCard(
-                    errors[i],
-                    c,
-                    isAr,
-                    isDark,
-                    isCompact: true,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _buildErrorCard(
-                    errors[i + 1],
-                    c,
-                    isAr,
-                    isDark,
-                    isCompact: true,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        i += 2;
-      } else {
-        rows.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _buildErrorCard(
-              errors[i],
-              c,
-              isAr,
-              isDark,
-              isCompact: false,
-            ),
-          ),
-        );
-        i += 1;
-      }
-    }
-    return rows;
-  }
-
-  Widget _buildErrorCard(
-    ReciterError e,
-    ThemeColors c,
-    bool isAr,
-    bool isDark, {
-    required bool isCompact,
-  }) {
-    final expected =
-        e.expectedPh.isEmpty ? '—' : _cleanPhonetic(e.expectedPh, isAr);
-    final predicted =
-        e.predictedPh.isEmpty ? '—' : _cleanPhonetic(e.predictedPh, isAr);
-    final bool isDurationErr =
-        e.expectedDuration != null && e.actualDuration != null;
-
+  /// Name and advice of this correction.
+  (String, String) _describe(AppLocalizations l10n) {
     String title;
-    Color accent;
     String advice = '';
 
     if (e.errorType == ErrorCategory.tajweed) {
@@ -305,661 +219,203 @@ class ErrorDetailDialog extends StatelessWidget {
       String ruleName;
       if (rule != null) {
         ruleName = switch (rule.ruleType) {
-          TajweedRuleType.maddNormal => isAr ? 'المد الطبيعي' : 'Normal Madd',
+          TajweedRuleType.maddNormal => l10n.noteMaddNormal,
           TajweedRuleType.maddMonfasel =>
-            isAr ? 'المد المنفصل' : 'Monfasel Madd',
-          TajweedRuleType.maddMottasel => isAr ? 'المد المتصل' : 'Mottasel Madd',
+            l10n.noteMaddMonfasel,
+          TajweedRuleType.maddMottasel =>
+            l10n.noteMaddMottasel,
           TajweedRuleType.maddMottaselPause =>
-            isAr ? 'المد المتصل وقفا' : 'Mottasel Madd at Pause',
-          TajweedRuleType.maddAared => isAr ? 'المد العارض للسكون' : 'Aared Madd',
-          TajweedRuleType.maddLazem => isAr ? 'المد اللازم' : 'Lazem Madd',
-          TajweedRuleType.maddLeen => isAr ? 'مد اللين' : 'Leen Madd',
-          TajweedRuleType.ghunnah => switch (
-                rule is MushaddadGhunnahRule ? rule.ghunnaExpected : 0) {
-              2 => isAr ? 'غنة النون أو الميم المشددتين' : 'Ghunnah (Mushaddad)',
-              3 => isAr ? 'غنة الإخفاء أو الإقلاب' : 'Ghunnah (Ikhfaa / Iqlab)',
-              4 => isAr ? 'غنة الإدغام بغنة' : 'Ghunnah (Idgham bi-Ghunnah)',
-              _ => isAr ? 'غنة (حركتان)' : 'Ghunnah',
-            },
-          TajweedRuleType.shaddah => isAr ? 'الشدة' : 'Shaddah',
+            l10n.noteMaddMottaselPause,
+          TajweedRuleType.maddAared =>
+            l10n.noteMaddAared,
+          TajweedRuleType.maddLazem => l10n.noteMaddLazem,
+          TajweedRuleType.maddLeen => l10n.noteMaddLeen,
+          TajweedRuleType.ghunnah => switch (rule is MushaddadGhunnahRule
+              ? rule.ghunnaExpected
+              : 0) {
+            2 => l10n.noteGhunnahMushaddad,
+            3 => l10n.noteGhunnahIkhfaa,
+            4 => l10n.noteGhunnahIdgham,
+            _ => l10n.noteGhunnah,
+          },
+          TajweedRuleType.shaddah => l10n.noteShaddah,
           TajweedRuleType.qalqalah =>
             rule is QalqalahRule && rule.level == 2
-                ? (isAr ? 'قلقلة كبرى' : 'Major Qalqalah')
-                : (isAr ? 'قلقلة صغرى' : 'Minor Qalqalah'),
+                ? l10n.noteQalqalahMajor
+                : l10n.noteQalqalahMinor,
           TajweedRuleType.plainLetter =>
-            isAr ? 'حرف بدون مد (التمطيط)' : 'Unruled Letter (Overheld)',
+            l10n.notePlainLetter,
         };
       } else {
-        ruleName = isAr ? 'حكم تجويد' : 'Tajweed Rule';
+        ruleName = l10n.noteTajweed;
       }
       title = ruleName;
-      accent = c.primary;
 
       if (rule?.ruleType == TajweedRuleType.shaddah) {
-        advice = isAr
-            ? 'اضغط على مخرج الحرف المشدد'
-            : 'Hold the consonant firmly without abrupt release.';
+        advice = l10n.adviceShaddah;
       } else if (rule?.ruleType == TajweedRuleType.ghunnah) {
-        final int ghClass =
-            rule is MushaddadGhunnahRule ? rule.ghunnaExpected : 2;
+        final int ghClass = rule is MushaddadGhunnahRule
+            ? rule.ghunnaExpected
+            : 2;
         advice = switch (ghClass) {
-          3 => isAr
-              ? 'أعطِ غنة الإخفاء أو الإقلاب زمن حركتين كاملتين مع إخفاء النون'
-              : 'Hold the nasal Ghunnah for 2 full beats without full closure.',
-          4 => isAr
-              ? 'أدغم الحرف مع الغنة بمقدار حركتين كاملتين'
-              : 'Merge with a full 2-beat nasal Ghunnah.',
-          _ => isAr
-              ? 'أعطِ الغنة زمن حركتين كاملتين دون استعجال'
-              : 'Give the Ghunnah a full 2-beat nasal resonance.',
+          3 =>
+            l10n.adviceGhunnahIkhfaa,
+          4 =>
+            l10n.adviceGhunnahIdgham,
+          _ =>
+            l10n.adviceGhunnah,
         };
       } else if (rule?.ruleType == TajweedRuleType.qalqalah) {
-        advice = isAr
-            ? 'أظهر نبرة القلقلة باهتزاز واضح عند سكون الحرف دون زيادة مد'
-            : 'Release a crisp bouncing echo (Qalqalah) on the silent stop without adding a vowel.';
+        advice = l10n.adviceQalqalah;
       } else if (rule?.ruleType == TajweedRuleType.plainLetter) {
-        advice = isAr
-            ? 'لا تمطط الحرف أو الحركة لعدم وجود مد هنا'
-            : 'Do not overhold this letter or short vowel; it has no elongation rule.';
+        advice = l10n.advicePlainLetter;
       } else if (e.durationStatus == TajweedDurationStatus.underheld) {
-        final beats = rule?.goldenLen ?? 2;
-        final beatsText =
-            isAr ? QuranTypography.toArabicDigits(beats) : '$beats';
-        advice = isAr
-            ? 'أطل زمن مد الصوت بمقدار $beatsText ${beats <= 2 ? 'حركتين' : 'حركات'}'
-            : 'Hold the vowel elongation for the full $beatsText beats.';
+        advice = l10n.digits(l10n.adviceHoldLonger(rule?.goldenLen ?? 2));
       } else {
-        advice = isAr
-            ? 'لا تبالغ في مد الصوت'
-            : 'Avoid over-extending the vowel past the allowed length.';
+        advice = l10n.adviceHoldShorter;
       }
     } else if (e.errorType == ErrorCategory.tashkeel) {
-      title = isAr ? 'خطأ في التشكيل' : 'Vowel Mark';
-      accent = c.info;
-      advice = isAr
-          ? 'احرص على ضبط الحركة الصحيحة (فتحة، ضمة، كسرة)'
-          : 'Pay attention to the correct vowel mark (Fatha, Damma, Kasra).';
+      title = l10n.noteVowelMark;
+      advice = l10n.adviceVowelMark;
     } else {
       if (e.speechErrorType == SpeechErrorType.insert) {
-        title = isAr ? 'إضافة حرف زائد' : 'Extra Letter';
+        title = l10n.noteExtraLetter;
       } else if (e.speechErrorType == SpeechErrorType.delete) {
-        title = isAr ? 'حرف ساقط' : 'Omitted Letter';
+        title = l10n.noteMissingLetter;
       } else {
-        title = isAr ? 'خطأ في النطق' : 'Pronunciation';
+        title = l10n.notePronunciation;
       }
-      accent = c.red;
-      advice = isAr
-          ? 'انطق الحرف بوضوح من مخرجه الصحيح'
-          : 'Articulate the letter clearly from its correct point of articulation.';
+      advice = l10n.advicePronunciation;
     }
 
-    final Color cardBackground = isDark
-        ? Colors.white.withValues(alpha: 0.04)
-        : c.surfaceHigh.withValues(alpha: 0.65);
+    return (title, advice);
+  }
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: cardBackground,
-        borderRadius: BorderRadius.circular(UiRadius.lg),
-        border: Border.all(
-          color: accent.withValues(alpha: isDark ? 0.18 : 0.12),
-          width: 1,
-        ),
-      ),
+  @override
+  Widget build(BuildContext context) {
+    final c = AppState.instance.colors;
+    final l10n = context.l10n;
+    final (title, advice) = _describe(l10n);
+    final String expected = _cleanPhonetic(e.expectedPh, l10n);
+    final String predicted = _cleanPhonetic(e.predictedPh, l10n);
+    final bool hasDuration =
+        e.expectedDuration != null && e.actualDuration != null;
+    final bool isTajweed = hasDuration || e.errorType == ErrorCategory.tajweed;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: isCompact ? 10 : 16,
-              vertical: isCompact ? 9 : 12,
-            ),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: isDark ? 0.12 : 0.07),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(UiRadius.lg)),
-            ),
-            child: Row(
-              children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: UiType.title(c.text, size: 17),
+                ),
+              ),
+              if (isTajweed && expected.isNotEmpty)
                 Container(
-                  width: isCompact ? 18 : 22,
-                  height: isCompact ? 18 : 22,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: isDark ? 0.22 : 0.14),
-                    borderRadius: BorderRadius.circular(isCompact ? 6 : 7),
-                  ),
+                  constraints: const BoxConstraints(minWidth: 40),
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   alignment: Alignment.center,
-                  child: Icon(
-                    Icons.auto_awesome_rounded,
-                    color: accent,
-                    size: isCompact ? 11 : 13,
+                  decoration: BoxDecoration(
+                    color: c.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(UiRadius.xs),
                   ),
-                ),
-                SizedBox(width: isCompact ? 7 : 9),
-                Expanded(
                   child: Text(
-                    title,
+                    expected,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: UiType.title(
-                      accent,
-                      isAr: isAr,
-                      size: isCompact ? 13 : 15.5,
-                    ),
+                    textScaler: TextScaler.noScaling,
+                    style: UiType.display(c.primary, size: 18),
                   ),
                 ),
-              ],
-            ),
+            ],
           ),
-          Padding(
-            padding: EdgeInsets.all(isCompact ? 9 : 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (isDurationErr || e.errorType == ErrorCategory.tajweed) ...[
-                  if (expected != '—' && expected.isNotEmpty) ...[
-                    _buildLetterShowcaseBox(
-                      expected,
-                      accent,
-                      c,
-                      isAr,
-                      isDark,
-                      isCompact: isCompact,
-                    ),
-                    SizedBox(height: isCompact ? 8 : 14),
-                  ],
-                ] else ...[
-                  if (expected != '—' || predicted != '—') ...[
-                    _buildPhoneticComparison(
-                      expected,
-                      predicted,
-                      c,
-                      isAr,
-                      isDark,
-                      isCompact: isCompact,
-                    ),
-                    SizedBox(height: isCompact ? 8 : 14),
-                  ],
+          if (advice.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(advice, style: UiType.body(c.textSecondary, size: 15)),
+          ],
+          if (hasDuration)
+            _DurationBar(
+              expected: e.expectedDuration!,
+              actual: e.actualDuration!,
+              status: e.durationStatus,
+            )
+          else if (!isTajweed && (expected.isNotEmpty || predicted.isNotEmpty))
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Row(
+                children: [
+                  _reading(l10n.notesYours, predicted, c.red),
+                  const SizedBox(width: 10),
+                  _reading(l10n.notesCorrect, expected, c.green),
                 ],
-                if (isDurationErr) ...[
-                  _buildDurationVisualizer(
-                    e.expectedDuration!,
-                    e.actualDuration!,
-                    accent,
-                    c,
-                    isAr,
-                    durationStatus: e.durationStatus,
-                    isDark: isDark,
-                    isCompact: isCompact,
-                  ),
-                  if (advice.isNotEmpty) SizedBox(height: isCompact ? 8 : 14),
-                ],
-                if (advice.isNotEmpty) ...[
-                  Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isCompact ? 8 : 14,
-                      vertical: isCompact ? 7 : 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? c.surfaceVariant.withValues(alpha: 0.50)
-                          : c.surfaceHigh.withValues(alpha: 0.70),
-                      borderRadius: BorderRadius.circular(UiRadius.xs),
-                      border: Border.all(
-                        color: accent.withValues(alpha: 0.20),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.lightbulb_outline_rounded,
-                          size: isCompact ? 14 : 18,
-                          color: accent,
-                        ),
-                        SizedBox(width: isCompact ? 6 : 10),
-                        Expanded(
-                          child: Text(
-                            advice,
-                            maxLines: isCompact ? 3 : null,
-                            overflow: TextOverflow.ellipsis,
-                            style: UiType.caption(
-                              c.text,
-                              size: isCompact ? 11 : 13.5,
-                              weight: FontWeight.w600,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+              ),
             ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildDurationVisualizer(
-    double expected,
-    double actual,
-    Color accent,
-    ThemeColors c,
-    bool isAr, {
-    TajweedDurationStatus? durationStatus,
-    required bool isDark,
-    required bool isCompact,
-  }) {
-    final double rawRatio =
-        expected > 0 ? (actual / expected).clamp(0.0, 1.0) : 0.0;
-    final double visibleWidthFactor = rawRatio.clamp(0.05, 1.0);
+  static TextStyle _letters(Color color) => TextStyle(
+    fontFamily: UiFont.display,
+    fontFamilyFallback: UiFont.fallback,
+    fontSize: 28,
+    height: 1.4,
+    fontWeight: FontWeight.w700,
+    color: color,
+  );
 
-    final bool isUnderheld =
-        durationStatus == TajweedDurationStatus.underheld ||
-            (durationStatus == null && actual < expected);
-    final bool isOverheld = durationStatus == TajweedDurationStatus.overheld ||
-        (durationStatus == null && actual > expected);
-
-    final String statusLabel = isUnderheld
-        ? (isAr ? 'نقص' : 'Underheld')
-        : isOverheld
-            ? (isAr ? 'زيادة' : 'Overheld')
-            : (isAr ? 'صحيح' : 'Valid');
-
-    final Color statusColor = isUnderheld
-        ? c.red
-        : isOverheld
-            ? (isDark ? c.gold : c.warning)
-            : c.primary;
-
-    final String actualText = isAr
-        ? '${QuranTypography.toArabicDigits(actual.toStringAsFixed(2))} ث'
-        : '${actual.toStringAsFixed(2)}s';
-    final String expectedText = isAr
-        ? '/ ${QuranTypography.toArabicDigits(expected.toStringAsFixed(2))} ث'
-        : '/ ${expected.toStringAsFixed(2)}s';
-
-    return Container(
-      padding: EdgeInsets.all(isCompact ? 8 : 14),
+  Widget _reading(String label, String letters, Color color) => Expanded(
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: isDark
-            ? c.surfaceVariant.withValues(alpha: 0.45)
-            : c.surfaceHigh.withValues(alpha: 0.65),
+        color: color.withValues(alpha: 0.09),
         borderRadius: BorderRadius.circular(UiRadius.sm),
-        border: Border.all(
-          color: isDark
-              ? c.border.withValues(alpha: 0.35)
-              : c.border.withValues(alpha: 0.60),
-          width: 1,
-        ),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                flex: 3,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.timer_outlined,
-                        size: isCompact ? 12 : 16,
-                        color: c.muted,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        isAr ? 'المدة:' : 'Duration:',
-                        maxLines: 1,
-                        style: UiType.chip(
-                          c.textSecondary,
-                          size: isCompact ? 9.5 : 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Flexible(
-                flex: 2,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isCompact ? 5 : 10,
-                      vertical: isCompact ? 2 : 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: isDark ? 0.16 : 0.12),
-                      borderRadius: BorderRadius.circular(UiRadius.hair),
-                      border: Border.all(
-                        color:
-                            statusColor.withValues(alpha: isDark ? 0.35 : 0.28),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Text(
-                      statusLabel,
-                      maxLines: 1,
-                      style: UiType.chip(
-                        statusColor,
-                        size: isCompact ? 8.5 : 11,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: isCompact ? 5 : 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Text(
-                  actualText,
-                  overflow: TextOverflow.ellipsis,
-                  style: UiType.number(
-                    statusColor,
-                    size: isCompact ? 11.5 : 15,
-                    letterSpacing: 0,
-                  ),
-                ),
-              ),
-              Flexible(
-                child: Text(
-                  expectedText,
-                  overflow: TextOverflow.ellipsis,
-                  style: UiType.number(
-                    c.muted,
-                    size: isCompact ? 10 : 13.5,
-                    weight: FontWeight.w600,
-                    letterSpacing: 0,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: isCompact ? 5 : 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(UiRadius.hair),
-            child: SizedBox(
-              height: isCompact ? 5.5 : 7,
-              child: Stack(
-                alignment: AlignmentDirectional.centerStart,
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? c.border.withValues(alpha: 0.35)
-                          : c.border.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(UiRadius.hair),
-                    ),
-                  ),
-                  FractionallySizedBox(
-                    widthFactor: visibleWidthFactor,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        borderRadius: BorderRadius.circular(UiRadius.hair),
-                        boxShadow: [
-                          BoxShadow(
-                            color: statusColor.withValues(alpha: 0.35),
-                            blurRadius: 4,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          SizedBox(height: isCompact ? 5 : 8),
-          Text(
-            isUnderheld
-                ? (isAr ? 'نقص: أطِل المد ↑' : 'Underheld: Hold longer ↑')
-                : isOverheld
-                    ? (isAr ? 'زيادة: لا تبالغ ↓' : 'Overheld: Avoid excess ↓')
-                    : (isAr ? 'المدة صحيحة ✓' : 'Duration is valid ✓'),
-            overflow: TextOverflow.ellipsis,
-            style: UiType.caption(
-              statusColor,
-              size: isCompact ? 9.5 : 12,
-              weight: FontWeight.w600,
+          Text(label, style: UiType.caption(color, weight: FontWeight.w600)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              letters.isEmpty ? '—' : letters,
+              textDirection: TextDirection.rtl,
+              style: _letters(color),
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildLetterShowcaseBox(
-    String expected,
-    Color accent,
-    ThemeColors c,
-    bool isAr,
-    bool isDark, {
-    required bool isCompact,
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(
-        vertical: isCompact ? 7 : 12,
-        horizontal: isCompact ? 8 : 16,
-      ),
-      decoration: BoxDecoration(
-        color: isDark
-            ? c.surfaceVariant.withValues(alpha: 0.45)
-            : c.surfaceHigh.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(UiRadius.sm),
-        border: Border.all(
-          color: isDark
-              ? c.border.withValues(alpha: 0.35)
-              : c.border.withValues(alpha: 0.60),
-          width: 1,
-        ),
-      ),
-      alignment: Alignment.center,
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (!isCompact) ...[
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  isAr ? 'حرف' : 'Letter',
-                  style: UiType.chip(accent, size: 13),
-                ),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  expected,
-                  textDirection: TextDirection.rtl,
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: isCompact ? 21 : 26,
-                    fontWeight: FontWeight.bold,
-                    height: 1.15,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPhoneticComparison(
-    String expected,
-    String predicted,
-    ThemeColors c,
-    bool isAr,
-    bool isDark, {
-    required bool isCompact,
-  }) {
-    final Color correctGreen = c.primary;
-    final Color errorRed = c.red;
-    final String displayPredicted =
-        (predicted.isEmpty || predicted == '—') ? '—' : predicted;
-
-    final Widget yoursBox = Expanded(
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          vertical: isCompact ? 6 : 10,
-          horizontal: isCompact ? 3 : 12,
-        ),
-        decoration: BoxDecoration(
-          color: errorRed.withValues(alpha: isDark ? 0.12 : 0.08),
-          borderRadius: BorderRadius.circular(UiRadius.xs),
-          border: Border.all(
-            color: errorRed.withValues(alpha: 0.30),
-            width: 1,
-          ),
-        ),
-        child: Column(
-          children: [
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                isAr ? 'نطقك' : 'Yours',
-                style: UiType.chip(errorRed, size: isCompact ? 10 : 12),
-              ),
-            ),
-            SizedBox(height: isCompact ? 3 : 6),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                displayPredicted,
-                textDirection: TextDirection.rtl,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: isCompact ? 16 : 22,
-                  fontWeight: FontWeight.bold,
-                  height: 1.2,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    final Widget arrowWidget = Padding(
-      padding: EdgeInsets.symmetric(horizontal: isCompact ? 3 : 14),
-      child: Icon(
-        isAr ? Icons.arrow_back_rounded : Icons.arrow_forward_rounded,
-        color: c.muted,
-        size: isCompact ? 15 : 22,
-      ),
-    );
-
-    final Widget correctBox = Expanded(
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          vertical: isCompact ? 6 : 10,
-          horizontal: isCompact ? 3 : 12,
-        ),
-        decoration: BoxDecoration(
-          color: correctGreen.withValues(alpha: isDark ? 0.12 : 0.08),
-          borderRadius: BorderRadius.circular(UiRadius.xs),
-          border: Border.all(
-            color: correctGreen.withValues(alpha: 0.35),
-            width: 1,
-          ),
-        ),
-        child: Column(
-          children: [
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                isAr ? 'الصواب' : 'Correct',
-                style: UiType.chip(correctGreen, size: isCompact ? 10 : 12),
-              ),
-            ),
-            SizedBox(height: isCompact ? 3 : 6),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                expected,
-                textDirection: TextDirection.rtl,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: isCompact ? 16 : 22,
-                  fontWeight: FontWeight.bold,
-                  height: 1.2,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    return Container(
-      padding: EdgeInsets.all(isCompact ? 6 : 12),
-      decoration: BoxDecoration(
-        color: isDark
-            ? c.surfaceVariant.withValues(alpha: 0.40)
-            : c.surfaceHigh.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(UiRadius.sm),
-        border: Border.all(
-          color: isDark
-              ? c.border.withValues(alpha: 0.35)
-              : c.border.withValues(alpha: 0.60),
-          width: 1,
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [yoursBox, arrowWidget, correctBox],
-      ),
-    );
-  }
+    ),
+  );
 
   static final RegExp _repeatedLetterRegex = RegExp(r'([\u0621-\u064A])\1+');
-  static final RegExp _repeatedClusterRegex =
-      RegExp(r'([\u0621-\u064A][\u064B-\u065F]?)(?:\1)+');
+  static final RegExp _repeatedClusterRegex = RegExp(
+    r'([\u0621-\u064A][\u064B-\u065F]?)(?:\1)+',
+  );
 
-  static String _cleanPhonetic(String input, [bool isAr = true]) {
+  static String _cleanPhonetic(String input, AppLocalizations l10n) {
     if (input.isEmpty) return input;
     final s = input.trim();
 
     switch (s) {
       case 'a':
-        return isAr ? 'فتحة' : 'Fathah';
+        return l10n.soundFathah;
       case 'i':
-        return isAr ? 'كسرة' : 'Kasrah';
+        return l10n.soundKasrah;
       case 'u':
-        return isAr ? 'ضمة' : 'Dammah';
+        return l10n.soundDammah;
       case 'aa':
-        return isAr ? 'ا' : 'Alif';
+        return l10n.soundAlif;
       case 'ii':
-        return isAr ? 'ي' : 'Yaa';
+        return l10n.soundYaa;
       case 'uu':
-        return isAr ? 'و' : 'Waaw';
+        return l10n.soundWaaw;
       case 'ں':
-        return isAr ? 'غنة' : 'Ghunnah';
+        return l10n.soundGhunnah;
     }
 
     if (s.length == 2) {
@@ -1012,6 +468,139 @@ class ErrorDetailDialog extends StatelessWidget {
   }
 }
 
+/// How long the sound was held, with a mark where it should have ended.
+class _DurationBar extends StatelessWidget {
+  final double expected;
+  final double actual;
+  final TajweedDurationStatus? status;
+
+  const _DurationBar({
+    required this.expected,
+    required this.actual,
+    required this.status,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppState.instance.colors;
+    final l10n = context.l10n;
+    String seconds(double value) =>
+        l10n.seconds(l10n.digits(value.toStringAsFixed(2)));
+    final bool isShort =
+        status == TajweedDurationStatus.underheld ||
+        (status == null && actual < expected);
+    final bool isLong =
+        status == TajweedDurationStatus.overheld ||
+        (status == null && actual > expected);
+    final Color color = isShort
+        ? c.red
+        : isLong
+        ? c.warning
+        : c.green;
+    final String verdict = isShort
+        ? l10n.notesTooShort
+        : isLong
+        ? l10n.notesTooLong
+        : l10n.notesHeldRight;
+    // Room after the longer of the two, so the mark never touches the edge.
+    final double full = math.max(math.max(expected, actual), 0.01) * 1.12;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: actual / full),
+            duration: const Duration(milliseconds: 600),
+            curve: Curves.easeOutCubic,
+            builder: (context, fill, _) => SizedBox(
+              height: 20,
+              child: CustomPaint(
+                painter: _DurationPainter(
+                  fill: fill,
+                  mark: expected / full,
+                  color: color,
+                  goal: c.muted.withValues(alpha: 0.32),
+                  track: c.muted.withValues(alpha: 0.13),
+                  ink: c.text,
+                  isRtl: Directionality.of(context) == TextDirection.rtl,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '$verdict · ${seconds(actual)}',
+                  style: UiType.display(color, size: 14),
+                ),
+              ),
+              Text(
+                l10n.notesTarget(seconds(expected)),
+                style: UiType.caption(c.textSecondary),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DurationPainter extends CustomPainter {
+  final double fill;
+  final double mark;
+  final Color color;
+  final Color goal;
+  final Color track;
+  final Color ink;
+  final bool isRtl;
+
+  const _DurationPainter({
+    required this.fill,
+    required this.mark,
+    required this.color,
+    required this.goal,
+    required this.track,
+    required this.ink,
+    required this.isRtl,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (isRtl) {
+      canvas.translate(size.width, 0);
+      canvas.scale(-1, 1);
+    }
+    const double thick = 8;
+    final double top = (size.height - thick) / 2;
+    void bar(double share, Color color) => canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, top, size.width * share, thick),
+        const Radius.circular(thick / 2),
+      ),
+      Paint()..color = color,
+    );
+    bar(1, track);
+    bar(mark, goal);
+    bar(fill, color);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width * mark - 1.5, 0, 3, size.height),
+        const Radius.circular(1.5),
+      ),
+      Paint()..color = ink,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DurationPainter old) =>
+      old.fill != fill || old.mark != mark || old.color != color;
+}
+
 class QvpWordWidget extends StatelessWidget {
   final QvpPage page;
   final QvpWordInfo word;
@@ -1041,11 +630,7 @@ class QvpWordWidget extends StatelessWidget {
       height: height,
       width: targetWidth,
       child: CustomPaint(
-        painter: _QvpWordPainter(
-          page: page,
-          word: word,
-          color: color,
-        ),
+        painter: _QvpWordPainter(page: page, word: word, color: color),
       ),
     );
   }

@@ -268,7 +268,3 @@ class MaglisCrypto {
 /// Converts Eastern Arabic digits in [input] to 0-9.
 String normalizeArabicDigits(String input) =>
     QuranTypography.toWesternDigits(input);
-
-/// Formats a 5-digit room code according to locale.
-String formatMaglisCode(String code, {required bool isArabic}) =>
-    QuranTypography.formatDigits(code, isArabic: isArabic);

@@ -8,20 +8,21 @@ import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:in_app_update/in_app_update.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/quran_audio_service.dart';
 import '../core/app_audio_processor.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/maglis_link_service.dart';
-import '../core/onboarding_coach.dart';
 import '../core/platform_utils.dart';
 import '../engine/recitation_engine.dart';
+import '../l10n/l10n.dart';
 import '../maglis/maglis.dart';
 import '../mushaf/mushaf_view.dart';
 import '../mushaf/web/mushaf_web_storage.dart'
     if (dart.library.js_interop) '../mushaf/web/mushaf_web_storage_web.dart';
+import '../ui/feature_hints.dart';
+import '../ui/onboarding_screen.dart';
 import '../ui/design/ui_style.dart';
 import '../ui/tracking_screen.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
@@ -101,7 +102,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   /// The user pressed Stop and nothing else since: the last words of the take
   /// may still be on their way.
   bool _isFinishingTake = false;
-  String _initStatus = 'Starting…';
+  L10nText _initStatus = (l) => l.splashStarting;
   bool _isToggling = false; // Prevents double-tap hardware crashes
   bool _isStartingRecording = false;
   bool _recordCancelRequested = false;
@@ -326,6 +327,10 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   }
 
   @override
+  void didChangeLocales(List<Locale>? locales) =>
+      AppState.instance.onDeviceLanguageChanged();
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       unawaited(QuranAudioService.instance.stop());
@@ -436,12 +441,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _maglisBroadcaster!.judge(e, isFinishing: _isFinishingTake);
 
     if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
-        AppState.instance.currentMode == AppMode.tajweed &&
-        !OnboardingCoach.instance.isSeen(CoachTipId.yellowTajweedWord)) {
-      OnboardingCoach.instance.requestMainTip(
-        CoachTipId.yellowTajweedWord,
-        replaceOpeningTour: true,
-      );
+        AppState.instance.currentMode == AppMode.tajweed) {
+      unawaited(FeatureHints.instance.offer(HintPlace.yellowWord));
     }
   }
 
@@ -628,7 +629,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     try {
       // ASR engine initialization is deferred until cached pre-warm or user action
       // so silent Mushaf reading stays instant without forcing a first-run download.
-      if (mounted) setState(() => _initStatus = 'Loading Quran database…');
+      if (mounted) {
+        setState(
+          () => _initStatus = (l) => l.splashLoadingMushaf,
+        );
+      }
       MushafProvider.instance.preloadData();
       final initialSurah = AppState.instance.lastSurah;
       final initialAyah = AppState.instance.lastAyah;
@@ -683,35 +688,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         if (PlatformCapabilities.isWeb) {
           return; // Zero intro / popup interruptions on Web
         }
-        final prefs = await SharedPreferences.getInstance();
-        final hasChosenTheme = prefs.getBool('has_chosen_theme') ?? false;
-        if (!hasChosenTheme && mounted) {
-          await DialogService.showThemeSelection(
-            context,
-            onThemeSelected: () {
-              unawaited(prefs.setBool('has_chosen_theme', true));
-              Navigator.of(context).pop();
-            },
-          );
-          if (mounted) {
-            await Future<void>.delayed(const Duration(milliseconds: 250));
-            await _checkAndShowAppGuide();
-          }
-        } else {
-          await _checkAndShowAppGuide();
-        }
+        await OnboardingScreen.showIfNeeded(context);
       });
     } catch (e) {
       _log('INIT', '❌ Error: $e');
-      if (mounted) setState(() => _initStatus = 'Error: $e');
-    }
-  }
-
-  Future<void> _checkAndShowAppGuide() async {
-    final prefs = await SharedPreferences.getInstance();
-    final hasSeen = prefs.getBool('has_seen_app_guide_v1') ?? false;
-    if (!hasSeen && mounted) {
-      unawaited(DialogService.showAppGuide(context));
+      if (mounted) setState(() => _initStatus = (l) => l.splashError('$e'));
     }
   }
 
@@ -838,12 +819,8 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           AppState.instance.showBanner(
             AppBannerInfo(
               id: 'maglis_silent_mic',
-              messageAr: isEarpiece
-                  ? 'الميكروفون صامت في وضع سماعة الأذن — بدّل لمكبر الصوت لتتبع التلاوة'
-                  : 'لا يصل صوت للميكروفون — تحقق من كتم السماعة أو بدّل لمكبر الصوت',
-              messageEn: isEarpiece
-                  ? 'Mic is silenced in earpiece mode — switch to loudspeaker for tracking'
-                  : 'No microphone audio detected — check headset mute or switch to loudspeaker',
+              message: (l) =>
+                  isEarpiece ? l.meetingMicEarpiece : l.meetingMicSilent,
               icon: Icons.mic_off_rounded,
               isWarning: true,
               customDuration: const Duration(milliseconds: 5000),
@@ -1123,12 +1100,11 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       MaglisPlatform.setSpeaker(true);
     }
     AppState.instance.showBanner(
-      const AppBannerInfo(
+      AppBannerInfo(
         id: 'maglis_reciter_changed',
-        messageAr: 'انتقلت التلاوة للمشارك الآخر • استمع وتابع معه',
-        messageEn: 'Recitation passed to peer • Listen and follow along',
+        message: (l) => l.meetingReciterChanged,
         icon: Icons.record_voice_over_rounded,
-        customDuration: Duration(seconds: 3),
+        customDuration: const Duration(seconds: 3),
       ),
     );
   }
@@ -1292,7 +1268,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   /// Branded splash screen with the Natlu mark, ayah and loading status.
   Widget _loadingScreen() {
     final ThemeColors c = AppState.instance.colors;
-    final bool isAr = AppState.instance.isArabic;
+    final l10n = context.l10n;
     if (kIsWeb) {
       return Scaffold(backgroundColor: c.bg, body: const SizedBox.expand());
     }
@@ -1320,12 +1296,12 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
               ),
               const SizedBox(height: 18),
               Text(
-                isAr ? 'نتلو القرآن' : 'Natlu Quran',
-                style: UiType.hero(c.text, isAr: isAr).copyWith(fontSize: 24),
+                l10n.appName,
+                style: UiType.hero(c.text).copyWith(fontSize: 24),
               ),
               const SizedBox(height: 6),
               Text(
-                isAr ? 'اقرأ · استمع · اجتمع' : 'Read · Listen · Meet',
+                l10n.splashTagline,
                 style: UiType.caption(c.muted, size: 13),
               ),
               const SizedBox(height: 30),
@@ -1361,7 +1337,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
                     const SizedBox(width: 10),
                     Flexible(
                       child: Text(
-                        _initStatus,
+                        _initStatus(l10n),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,

@@ -40,19 +40,12 @@ abstract final class QuranTypography {
     return buffer.toString();
   }
 
-  static String toWesternDigits(String input) {
-    String result = input;
-    for (int i = 0; i < 10; i++) {
-      result = result.replaceAll(_easternDigits[i], '$i');
-    }
-    return result;
-  }
-
-  static String formatDigits(String input, {required bool isArabic}) {
-    if (input.isEmpty) return input;
-    final normalized = toWesternDigits(input);
-    return isArabic ? toArabicDigits(normalized) : normalized;
-  }
+  /// The digits of every keyboard the app's readers use: ٣ ۳ ३ ৩ → 3.
+  static String toWesternDigits(String input) =>
+      input.replaceAllMapped(RegExp('[٠-٩۰-۹०-९০-৯]'), (m) {
+        final int code = m[0]!.codeUnitAt(0);
+        return '${(code & 0xF) - (code < 0x0900 ? 0 : 6)}';
+      });
 }
 
 /// Compact 32-bit integer packing for Quran word and ayah coordinates.

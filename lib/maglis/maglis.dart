@@ -20,4 +20,4 @@ export 'maglis_packet.dart' show MaglisCursor, QuranWordId;
 export 'network/maglis_platform.dart' show MaglisPlatform;
 export 'network/maglis_relay_fleet.dart' show MaglisJoinResult;
 export 'network/maglis_signal.dart'
-    show formatMaglisCode, normalizeArabicDigits;
+    show normalizeArabicDigits;

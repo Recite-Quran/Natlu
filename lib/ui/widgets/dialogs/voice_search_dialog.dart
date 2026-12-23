@@ -5,7 +5,9 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:quran_tarteel/quran_tarteel.dart'
     show AyahSearchMatch, VoiceSearchResult;
 import '../../../core/app_state.dart';
+import '../../../l10n/l10n.dart';
 import '../../design/ui_style.dart';
+import '../quran_words.dart';
 import 'dialog_base.dart';
 
 class VoiceSearchDialog extends StatefulWidget {
@@ -80,7 +82,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
     _pulseCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 2400),
     );
 
     _activeGraceSeconds = _calculateGraceSeconds(
@@ -88,16 +90,20 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     );
     _countdownSeconds = ValueNotifier<int>(_activeGraceSeconds);
 
-    _countdownCtrl = AnimationController(
-      vsync: this,
-      duration: Duration(seconds: _activeGraceSeconds),
-    )
-      ..addListener(_syncCountdownSeconds)
-      ..addStatusListener((status) {
-        if (status == AnimationStatus.completed) {
-          _autoNavigateToTopMatch();
-        }
-      });
+    _countdownCtrl =
+        AnimationController(
+            vsync: this,
+            duration: Duration(seconds: _activeGraceSeconds),
+            // This is time to choose, not decoration: it must last as long
+            // when the device removes animations.
+            animationBehavior: AnimationBehavior.preserve,
+          )
+          ..addListener(_syncCountdownSeconds)
+          ..addStatusListener((status) {
+            if (status == AnimationStatus.completed) {
+              _autoNavigateToTopMatch();
+            }
+          });
 
     _currentResult = widget.searchResultNotifier?.value;
     widget.searchResultNotifier?.addListener(_onSearchResultChanged);
@@ -123,7 +129,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     final bool isLoading = widget.isLoading?.value ?? false;
     final bool shouldRun = !_reduceMotion && !_isCountdownPaused && !isLoading;
     if (shouldRun) {
-      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
+      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat();
     } else if (_pulseCtrl.isAnimating) {
       _pulseCtrl.stop();
     }
@@ -138,9 +144,10 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
   void _syncCountdownSeconds() {
     final int secRemaining =
-        ((1.0 - _countdownCtrl.value) * _activeGraceSeconds)
-            .ceil()
-            .clamp(1, _activeGraceSeconds);
+        ((1.0 - _countdownCtrl.value) * _activeGraceSeconds).ceil().clamp(
+          1,
+          _activeGraceSeconds,
+        );
     if (_countdownSeconds.value != secRemaining) {
       _countdownSeconds.value = secRemaining;
     }
@@ -269,546 +276,280 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final size = MediaQuery.sizeOf(context);
-
-    return ListenableBuilder(
-      listenable: app.themeAndLanguageListenable,
-      builder: (context, _) {
-        final c = app.colors;
-        final isAr = app.isArabic;
-        final isDark = app.isDarkMode;
-
-        return CallbackShortcuts(
-          bindings: <ShortcutActivator, VoidCallback>{
-            const SingleActivator(LogicalKeyboardKey.escape): _cancelSearch,
-          },
-          child: Focus(
-            autofocus: true,
-            child: RepaintBoundary(
-              child: Dialog(
-                backgroundColor: Colors.transparent,
-                elevation: 0,
-                insetPadding: DialogTokens.dialogInsetPadding,
-                child: Container(
-                  constraints: BoxConstraints(
-                    maxWidth: 460,
-                    maxHeight: size.height * 0.82,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.surface,
-                    borderRadius:
-                        BorderRadius.circular(DialogTokens.dialogRadius),
-                    border: isDark
-                        ? Border.all(
-                            color: Colors.white.withValues(alpha: 0.07),
-                            width: 1,
-                          )
-                        : null,
-                    boxShadow: DialogTokens.dialogShadow(isDark),
-                  ),
-                  child: Directionality(
-                    textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 14, horizontal: 18),
-                      child: widget.isLoading != null
-                          ? ValueListenableBuilder<bool>(
-                              valueListenable: widget.isLoading!,
-                              builder: (_, loading, _) => loading
-                                  ? _buildLoadingState(c, isAr)
-                                  : _buildContent(c, isAr),
-                            )
-                          : _buildContent(c, isAr),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): _cancelSearch,
       },
+      child: Focus(
+        autofocus: true,
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            AppState.instance.themeAndLanguageListenable,
+            widget.isLoading,
+          ]),
+          builder: (context, _) {
+            final c = AppState.instance.colors;
+            final l10n = context.l10n;
+            if (widget.isLoading?.value ?? false) {
+              return _buildListening(c, l10n, isLoading: true);
+            }
+            final candidates = _currentResult?.candidates ?? const [];
+            return candidates.isEmpty
+                ? _buildListening(c, l10n, isLoading: false)
+                : _buildMatches(candidates, c, l10n);
+          },
+        ),
+      ),
     );
   }
 
-  Widget _buildLoadingState(ThemeColors c, bool isAr) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+  Widget _buildListening(ThemeColors c, AppLocalizations l10n, {required bool isLoading}) {
+    final bool isShort = DialogTokens.isShort(context);
+    return AppDialog(
+      title: l10n.voiceSearchTitle,
+      subtitle: l10n.voiceSearchBody,
+      content: Column(
         children: [
-          AppDialogHeroIcon(
-            icon: Icons.graphic_eq_rounded,
-            color: c.primary,
-            iconSize: 26,
-            padding: 13,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            isAr ? 'جاري تجهيز البحث الصوتي...' : 'Preparing voice search...',
-            textAlign: TextAlign.center,
-            style: UiType.title(c.text, isAr: isAr, size: 16.5),
-          ),
-          const SizedBox(height: 14),
-          SizedBox(
-            width: 140,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(UiRadius.hair),
-              child: LinearProgressIndicator(
-                minHeight: 4,
-                backgroundColor: c.primary.withValues(alpha: 0.12),
-                valueColor: AlwaysStoppedAnimation<Color>(c.primary),
+          RepaintBoundary(
+            child: SizedBox(
+              height: isShort ? 112 : 210,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: _RipplePainter(
+                  _pulseCtrl,
+                  c,
+                  isStill: isLoading || _reduceMotion,
+                ),
+                child: Center(
+                  child: SizedBox(
+                    width: 60,
+                    height: 44,
+                    child: isLoading
+                        ? Center(
+                            child: CircularProgressIndicator(
+                              color: c.onPrimary,
+                              strokeWidth: 3,
+                            ),
+                          )
+                        : CustomPaint(
+                            painter: _VoiceWaveBarsPainter(
+                              count: 5,
+                              baseHeight: 10,
+                              maxHeight: 40,
+                              animation: _pulseCtrl,
+                              color: c.onPrimary,
+                            ),
+                          ),
+                  ),
+                ),
               ),
             ),
           ),
+          if (!isShort || isLoading)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                isLoading
+                    ? l10n.voiceSearchPreparing
+                    : l10n.voiceSearchListening,
+                textAlign: TextAlign.center,
+                style: UiType.title(c.text, size: 17),
+              ),
+            ),
         ],
       ),
-    );
-  }
-
-  Widget _buildContent(ThemeColors c, bool isAr) {
-    final bool hasCandidates =
-        _currentResult != null && _currentResult!.candidates.isNotEmpty;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!hasCandidates) ...[
-          const SizedBox(height: 4),
-          Flexible(
-            child: SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
-              child: _buildHeroListening(c, isAr),
-            ),
-          ),
-          const SizedBox(height: 6),
-        ] else ...[
-          _buildCompactHeader(c, isAr),
-          const SizedBox(height: 8),
-          _buildCountdownGraceBanner(c, isAr),
-          const SizedBox(height: 8),
-          _buildCandidatesList(c, isAr),
-          const SizedBox(height: 4),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildHeroListening(ThemeColors c, bool isAr) {
-    final isDark = AppState.instance.isDarkMode;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          isAr ? 'ابحث بصوتك' : 'Search by voice',
-          textAlign: TextAlign.center,
-          style: UiType.title(c.text, isAr: isAr, size: isAr ? 21 : 19),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          isAr
-              ? 'اتلُ أي آية وسننتقل إليها فوراً'
-              : 'Recite any verse and we will jump straight to it',
-          textAlign: TextAlign.center,
-          style: UiType.caption(c.textSecondary, size: 13),
-        ),
-        const SizedBox(height: 24),
-        RepaintBoundary(
-          child: SizedBox(
-            width: 128,
-            height: 128,
-            child: Center(
-              child: AnimatedBuilder(
-                animation: _pulseCtrl,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Container(
-                      width: 88,
-                      height: 88,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c.primary.withValues(alpha: 0.09),
-                      ),
-                    ),
-                    Container(
-                      width: 70,
-                      height: 70,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            c.primary,
-                            Color.lerp(c.primary, c.secondary, 0.65)!,
-                          ],
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: c.primary.withValues(
-                              alpha: isDark ? 0.34 : 0.24,
-                            ),
-                            blurRadius: 16,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: Icon(
-                        Icons.mic_rounded,
-                        color: c.onPrimary,
-                        size: 32,
-                      ),
-                    ),
-                  ],
-                ),
-                builder: (_, staticCenter) {
-                  final val = _pulseCtrl.value;
-                  return Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Container(
-                        width: 96 + (val * 26),
-                        height: 96 + (val * 26),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: c.primary.withValues(
-                              alpha: 0.22 * (1.0 - val),
-                            ),
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                      staticCenter!,
-                    ],
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        _buildWaveBars(count: 7, baseHeight: 8, maxHeight: 26, c: c),
-        const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.05)
-                : c.surfaceHigh,
-            borderRadius: BorderRadius.circular(UiRadius.pill),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  color: c.primary,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  isAr ? 'في انتظار تلاوتك...' : 'Listening...',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: UiType.chip(c.primary, size: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
-          onPressed: _cancelSearch,
-          style: FilledButton.styleFrom(
-            backgroundColor: c.primary,
-            foregroundColor: c.onPrimary,
-            elevation: 0,
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(UiRadius.pill),
-            ),
-          ),
-          icon: Icon(Icons.stop_rounded, size: 18, color: c.onPrimary),
-          label: Text(
-            isAr ? 'إيقاف البحث' : 'Stop search',
-            maxLines: 1,
-            style: UiType.button(c.onPrimary, size: 14),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCompactHeader(ThemeColors c, bool isAr) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            isAr ? 'الآيات المتطابقة' : 'Matching verses',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: UiType.title(c.text, isAr: isAr, size: 16),
-          ),
-        ),
-        _buildWaveBars(count: 4, baseHeight: 5, maxHeight: 13, c: c),
-      ],
-    );
-  }
-
-  Widget _buildWaveBars({
-    required int count,
-    required double baseHeight,
-    required double maxHeight,
-    required ThemeColors c,
-  }) {
-    final double width = count * 7.0;
-    return RepaintBoundary(
-      child: SizedBox(
-        width: width,
-        height: maxHeight,
-        child: CustomPaint(
-          painter: _VoiceWaveBarsPainter(
-            count: count,
-            baseHeight: baseHeight,
-            maxHeight: maxHeight,
-            animation: _pulseCtrl,
-            color: c.primary.withValues(alpha: 0.7),
-          ),
-        ),
+      customActions: AppTextButton(
+        label: l10n.voiceSearchStop,
+        isDestructive: true,
+        onPressed: _cancelSearch,
       ),
     );
   }
 
-  Widget _buildCountdownGraceBanner(ThemeColors c, bool isAr) {
-    final isDark = AppState.instance.isDarkMode;
-    final Color pausedInk = _isCountdownPaused ? c.onPrimary : c.textSecondary;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: _isCountdownPaused
-            ? (isDark ? Colors.white.withValues(alpha: 0.05) : c.surfaceHigh)
-            : c.primary.withValues(alpha: isDark ? 0.13 : 0.08),
-        borderRadius: BorderRadius.circular(UiRadius.md),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+  Widget _buildMatches(
+    List<AyahSearchMatch> candidates,
+    ThemeColors c,
+    AppLocalizations l10n,
+  ) {
+    return AppDialog(
+      pinned: true,
+      title: l10n.voiceSearchMatches,
+      trailing: _buildHoldButton(c, l10n),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: ValueListenableBuilder<int>(
+              valueListenable: _countdownSeconds,
+              builder: (_, seconds, _) => Text(
+                _isCountdownPaused
+                    ? l10n.voiceSearchChoose
+                    : l10n.digits(l10n.voiceSearchCountdown(seconds)),
+                style: UiType.body(c.textSecondary, size: 14.5),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Flexible(
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: candidates.length,
+              // The best match is a card of its own; lines part the others.
+              separatorBuilder: (_, i) => i == 0
+                  ? const SizedBox(height: 4)
+                  : const UiDivider(indent: 24, endIndent: 24),
+              itemBuilder: (_, i) =>
+                  _buildMatch(candidates[i], isTop: i == 0, c: c, l10n: l10n),
+            ),
+          ),
+        ],
+      ),
+      customActions: AppTextButton(
+        label: l10n.cancel,
+        onPressed: _cancelSearch,
+      ),
+    );
+  }
+
+  /// The time left as a ring; a tap holds the list open.
+  Widget _buildHoldButton(ThemeColors c, AppLocalizations l10n) {
+    return TextButton.icon(
+      onPressed: _togglePauseCountdown,
+      style: TextButton.styleFrom(foregroundColor: c.primary),
+      icon: SizedBox.square(
+        dimension: 26,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            AnimatedBuilder(
+              animation: _countdownCtrl,
+              builder: (_, _) => CircularProgressIndicator(
+                value: 1.0 - _countdownCtrl.value,
+                strokeWidth: 2.6,
+                color: c.primary,
+                backgroundColor: c.primary.withValues(alpha: 0.18),
+              ),
+            ),
+            Icon(
+              _isCountdownPaused
+                  ? Icons.play_arrow_rounded
+                  : Icons.pause_rounded,
+              size: 15,
+              color: c.primary,
+            ),
+          ],
+        ),
+      ),
+      label: Text(
+        _isCountdownPaused
+            ? l10n.resume
+            : l10n.voiceSearchHold,
+        style: UiType.button(c.primary, size: 14),
+      ),
+    );
+  }
+
+  Widget _buildMatch(
+    AyahSearchMatch match, {
+    required bool isTop,
+    required ThemeColors c,
+    required AppLocalizations l10n,
+  }) {
+    final name = l10n.surahName(match.surah);
+    final title = name.isNotEmpty ? name : '${match.surah}';
+    final verse = l10n.digits(l10n.verseNumber(match.ayah));
+    final label = UiType.caption(
+      isTop ? c.primary : c.textSecondary,
+      size: 13.5,
+      weight: FontWeight.w600,
+    );
+    final radius = BorderRadius.circular(UiRadius.md);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Material(
+        color: isTop ? c.primary.withValues(alpha: 0.10) : Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: () => _selectCandidate(match.surah, match.ayah),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(
-                  _isCountdownPaused
-                      ? Icons.pause_circle_outline_rounded
-                      : Icons.timer_outlined,
-                  size: 15,
-                  color: _isCountdownPaused ? c.muted : c.primary,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: _isCountdownPaused
-                      ? Text(
-                          isAr ? 'موقوف' : 'Paused',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: UiType.chip(c.textSecondary, size: 12),
-                        )
-                      : ValueListenableBuilder<int>(
-                          valueListenable: _countdownSeconds,
-                          builder: (_, secRemaining, _) => Text(
-                            isAr
-                                ? 'الانتقال تلقائياً خلال ${QuranTypography.toArabicDigits(secRemaining)} ث'
-                                : 'Jumping automatically in ${secRemaining}s',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: UiType.chip(c.primary, size: 12),
-                          ),
-                        ),
-                ),
-                const SizedBox(width: 8),
-                Material(
-                  color: _isCountdownPaused ? c.green : c.surface,
-                  borderRadius: BorderRadius.circular(UiRadius.pill),
-                  child: InkWell(
-                    onTap: _togglePauseCountdown,
-                    borderRadius: BorderRadius.circular(UiRadius.pill),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 5,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _isCountdownPaused
-                                ? Icons.play_arrow_rounded
-                                : Icons.pause_rounded,
-                            size: 14,
-                            color: pausedInk,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _isCountdownPaused
-                                ? (isAr ? 'استئناف' : 'Resume')
-                                : (isAr ? 'إيقاف' : 'Hold'),
-                            style: UiType.chip(pausedInk, size: 11.5),
-                          ),
-                        ],
+                Row(
+                  children: [
+                    // A long name gives way; the verse number never does.
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: label,
                       ),
                     ),
-                  ),
+                    Text(' · $verse', maxLines: 1, style: label),
+                    if (isTop && !DialogTokens.isTight(context)) ...[
+                      const Spacer(),
+                      Text(
+                        l10n.voiceSearchBest,
+                        style: UiType.caption(c.primary, size: 13),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                QuranWords(
+                  match.surah,
+                  match.ayah,
+                  size: 24,
+                  color: c.text,
+                  maxLines: 1,
                 ),
               ],
             ),
           ),
-          AnimatedBuilder(
-            animation: _countdownCtrl,
-            builder: (_, _) {
-              return LinearProgressIndicator(
-                value: (1.0 - _countdownCtrl.value).clamp(0.0, 1.0),
-                minHeight: 2.5,
-                backgroundColor: _isCountdownPaused
-                    ? c.border.withValues(alpha: 0.20)
-                    : c.primary.withValues(alpha: 0.12),
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  _isCountdownPaused ? c.muted : c.primary,
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCandidatesList(ThemeColors c, bool isAr) {
-    final candidates = _currentResult!.candidates;
-
-    return Flexible(
-      child: ListView.separated(
-        physics: const BouncingScrollPhysics(),
-        shrinkWrap: true,
-        itemCount: candidates.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final match = candidates[index];
-          return _buildCandidateCard(
-            context,
-            match: match,
-            isTop: index == 0,
-            c: c,
-            isAr: isAr,
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildCandidateCard(
-    BuildContext context, {
-    required AyahSearchMatch match,
-    required bool isTop,
-    required ThemeColors c,
-    required bool isAr,
-  }) {
-    final isDark = AppState.instance.isDarkMode;
-    final rawTitle = isAr
-        ? QuranMetadata.getSurahNameArabic(match.surah)
-        : QuranMetadata.getSurahNameEnglish(match.surah);
-    final surahTitle = rawTitle.isNotEmpty ? rawTitle : '${match.surah}';
-
-    return Material(
-      color: isTop
-          ? c.primary.withValues(alpha: isDark ? 0.13 : 0.07)
-          : (isDark
-              ? Colors.white.withValues(alpha: 0.04)
-              : c.surfaceHigh.withValues(alpha: 0.65)),
-      borderRadius: BorderRadius.circular(UiRadius.md),
-      child: InkWell(
-        onTap: () => _selectCandidate(match.surah, match.ayah),
-        borderRadius: BorderRadius.circular(UiRadius.md),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(UiRadius.md),
-            border: isTop
-                ? Border.all(color: c.primary.withValues(alpha: 0.35), width: 1.2)
-                : Border.all(
-                    color: c.border.withValues(alpha: isDark ? 0.25 : 0.35),
-                  ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  if (isTop) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.primary,
-                        borderRadius: BorderRadius.circular(UiRadius.pill),
-                      ),
-                      child: Text(
-                        isAr ? 'الأقرب' : 'Best match',
-                        maxLines: 1,
-                        style: UiType.chip(c.onPrimary, size: 10),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  Expanded(
-                    child: Directionality(
-                      textDirection:
-                          isAr ? TextDirection.rtl : TextDirection.ltr,
-                      child: Text(
-                        surahTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: UiType.rowTitle(
-                          isTop ? c.primary : c.text,
-                          isAr: isAr,
-                        ).copyWith(fontSize: 14),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                    decoration: BoxDecoration(
-                      color: c.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(UiRadius.pill),
-                    ),
-                    child: Text(
-                      isAr
-                          ? 'آية ${QuranTypography.toArabicDigits(match.ayah)}'
-                          : 'Ayah ${match.ayah}',
-                      maxLines: 1,
-                      style: UiType.chip(c.primary, size: 10.5),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
         ),
       ),
     );
   }
+}
+
+/// Solid disc with sound waves spreading out of it.
+class _RipplePainter extends CustomPainter {
+  final Animation<double> animation;
+  final ThemeColors colors;
+  final bool isStill;
+
+  _RipplePainter(this.animation, this.colors, {required this.isStill})
+    : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    const double core = 46;
+    final double reach = size.height / 2 - core;
+    for (int i = 0; i < 3; i++) {
+      final double t = isStill ? (i + 1) / 3 : (animation.value + i / 3) % 1;
+      canvas.drawCircle(
+        center,
+        core + reach * t,
+        Paint()..color = colors.primary.withValues(alpha: 0.14 * (1 - t)),
+      );
+    }
+    canvas.drawCircle(
+      center,
+      core,
+      Paint()..color = colors.primary,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RipplePainter old) =>
+      old.colors != colors || old.isStill != isStill;
 }
 
 class _VoiceWaveBarsPainter extends CustomPainter {
@@ -833,8 +574,8 @@ class _VoiceWaveBarsPainter extends CustomPainter {
     _barPaint.color = color;
     final double animationValue = animation.value;
 
-    const double barWidth = 3.0;
-    const double margin = 2.0;
+    const double barWidth = 5.0;
+    const double margin = 2.5;
     const double step = barWidth + (margin * 2);
     final double totalWidth = count * step;
     double startX = (size.width - totalWidth) / 2 + margin;
@@ -842,10 +583,11 @@ class _VoiceWaveBarsPainter extends CustomPainter {
     const rrectRadius = Radius.circular(UiRadius.pill);
 
     for (int i = 0; i < count; i++) {
-      final double h = (baseHeight +
-              (maxHeight - baseHeight) *
-                  math.sin((animationValue * math.pi) + (i * 0.7)).abs())
-          .clamp(baseHeight, maxHeight);
+      final double h =
+          (baseHeight +
+                  (maxHeight - baseHeight) *
+                      math.sin((animationValue * math.pi) + (i * 0.7)).abs())
+              .clamp(baseHeight, maxHeight);
 
       final rect = RRect.fromRectAndRadius(
         Rect.fromLTWH(startX, centerY - (h / 2), barWidth, h),

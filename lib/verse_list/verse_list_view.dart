@@ -9,6 +9,7 @@ import '../core/highlighting_controller.dart';
 import '../audio/quran_audio_service.dart';
 import '../audio/quran_timing_service.dart';
 import '../core/app_state.dart';
+import '../l10n/l10n.dart';
 import '../ui/design/ui_style.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import '../mushaf/mushaf_provider.dart';
@@ -71,9 +72,20 @@ class VerseListViewState extends State<VerseListView>
   @override
   void initState() {
     super.initState();
-    VerseRow.ensureWordsLoaded().then((_) {
-      if (mounted) setState(() {});
-    });
+    if (!VerseRow.wordsLoaded) {
+      VerseRow.ensureWordsLoaded().then((_) {
+        if (!mounted) return;
+        setState(() {});
+        // Rows only get their real heights now, so align to the ayah again.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _ensureAyahVisibleSmart(
+            widget.controller.activeAyah.value ?? AppState.instance.lastAyah,
+            isManualTap: true,
+          );
+        });
+      });
+    }
     _autoScrollTicker = createTicker(_onAutoScrollTick);
     _lastSurah = widget.controller.targetSurah;
     _lastAyah =
@@ -483,8 +495,6 @@ class VerseListViewState extends State<VerseListView>
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final c = app.colors;
     final top = MediaQuery.paddingOf(context).top;
     final displayVerses = _displayVerses;
     final bool isFullscreenMode = widget.isRecording || _isAutoScrolling;
@@ -522,7 +532,11 @@ class VerseListViewState extends State<VerseListView>
                   }
 
                   if (i == displayVerses.length + 1) {
-                    return _buildEndOfSurahSection(c, app);
+                    return SurahEndNavigation(
+                      surah: widget.controller.targetSurah,
+                      onOpenSurah: _navigateToSurah,
+                      onScrollToTop: _scrollToTop,
+                    );
                   }
 
                   final v = displayVerses[i - 1];
@@ -556,158 +570,117 @@ class VerseListViewState extends State<VerseListView>
         ),
       );
   }
+}
 
-  // ── End of Surah Navigation Section ────────────────────────────────────────
-  Widget _buildEndOfSurahSection(ThemeColors c, AppState app) {
-    final int currentSurah = widget.controller.targetSurah;
-    final bool hasPrev = currentSurah > QuranMetadata.minSurah;
-    final bool hasNext = currentSurah < QuranMetadata.maxSurah;
-    final bool isAr = app.isArabic;
+/// Previous surah, back to top and next surah, at the end of the verse list.
+class SurahEndNavigation extends StatelessWidget {
+  final int surah;
+  final ValueChanged<int> onOpenSurah;
+  final VoidCallback onScrollToTop;
+
+  const SurahEndNavigation({
+    super.key,
+    required this.surah,
+    required this.onOpenSurah,
+    required this.onScrollToTop,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppState.instance;
+    final c = app.colors;
+    final bool hasPrev = surah > QuranMetadata.minSurah;
+    final bool hasNext = surah < QuranMetadata.maxSurah;
+    final l10n = context.l10n;
     final bool isDark = app.isDarkMode;
 
     final Color cardBg = isDark
         ? c.surfaceHigh.withValues(alpha: 0.75)
-        : Colors.white.withValues(alpha: 0.92);
+        : c.surface;
 
     return Padding(
-      padding: const EdgeInsets.only(top: 24.0, bottom: 8.0),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
       child: Center(
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 290),
+          constraints: const BoxConstraints(maxWidth: 320),
           decoration: BoxDecoration(
             color: cardBg,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(UiRadius.button),
             border: Border.all(
-              color: (isDark ? Colors.white : Colors.black)
-                  .withValues(alpha: isDark ? 0.12 : 0.08),
-              width: 1.0,
+              color: UiFill.line(c, isDark),
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.06),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
+            boxShadow: UiShadow.card(isDark),
+          ),
+          // Follows the reading direction: the next surah is on the left in
+          // Arabic and on the right in English. Chevrons mirror themselves.
+          child: Row(
+            children: [
+              Expanded(
+                child: _buildSurahNavButton(
+                  icon: Icons.chevron_left_rounded,
+                  label: l10n.previousSurah,
+                  isEnabled: hasPrev,
+                  c: c,
+                  onTap: () => onOpenSurah(surah - 1),
+                ),
+              ),
+              _navDivider(isDark),
+              Expanded(
+                child: _buildSurahNavButton(
+                  icon: Icons.arrow_upward_rounded,
+                  label: l10n.scrollToTop,
+                  isEnabled: true,
+                  c: c,
+                  onTap: onScrollToTop,
+                ),
+              ),
+              _navDivider(isDark),
+              Expanded(
+                child: _buildSurahNavButton(
+                  icon: Icons.chevron_right_rounded,
+                  label: l10n.nextSurah,
+                  isEnabled: hasNext,
+                  iconFirst: false,
+                  c: c,
+                  onTap: () => onOpenSurah(surah + 1),
+                ),
               ),
             ],
-          ),
-          child: Directionality(
-            textDirection: TextDirection.ltr,
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildSurahNavButton(
-                    icon: Icons.chevron_left_rounded,
-                    label: isAr ? 'التالية' : 'Next',
-                    isEnabled: hasNext,
-                    iconOnLeft: true,
-                    c: c,
-                    isDark: isDark,
-                    onTap: () => _navigateToSurah(currentSurah + 1),
-                  ),
-                ),
-                Container(
-                  width: 1,
-                  height: 14,
-                  color: (isDark ? Colors.white : Colors.black)
-                      .withValues(alpha: isDark ? 0.14 : 0.08),
-                ),
-                Expanded(
-                  child: _buildSurahNavButton(
-                    icon: Icons.arrow_upward_rounded,
-                    label: isAr ? 'للأعلى' : 'Top',
-                    isEnabled: true,
-                    iconOnLeft: true,
-                    c: c,
-                    isDark: isDark,
-                    onTap: _scrollToTop,
-                  ),
-                ),
-                Container(
-                  width: 1,
-                  height: 14,
-                  color: (isDark ? Colors.white : Colors.black)
-                      .withValues(alpha: isDark ? 0.14 : 0.08),
-                ),
-                Expanded(
-                  child: _buildSurahNavButton(
-                    icon: Icons.chevron_right_rounded,
-                    label: isAr ? 'السابقة' : 'Previous',
-                    isEnabled: hasPrev,
-                    iconOnLeft: false,
-                    c: c,
-                    isDark: isDark,
-                    onTap: () => _navigateToSurah(currentSurah - 1),
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
     );
   }
 
+  Widget _navDivider(bool isDark) => Container(
+        width: 1,
+        height: 16,
+        color: (isDark ? Colors.white : Colors.black)
+            .withValues(alpha: isDark ? 0.14 : 0.08),
+      );
+
   Widget _buildSurahNavButton({
     required IconData icon,
     required String label,
     required bool isEnabled,
-    required bool iconOnLeft,
+    bool iconFirst = true,
     required ThemeColors c,
-    required bool isDark,
     required VoidCallback onTap,
   }) {
-    final Color textColor =
-        !isEnabled ? c.muted.withValues(alpha: 0.35) : c.text;
-    final Color iconColor =
-        !isEnabled ? c.muted.withValues(alpha: 0.35) : c.textSecondary;
-
-    final Widget iconWidget = Icon(icon, size: 15, color: iconColor);
-    final Widget textWidget = Text(
-      label,
-      style: TextStyle(
-        fontFamily: null,
-        fontSize: 11.0,
-        fontWeight: FontWeight.w600,
-        color: textColor,
-        height: 1.0,
+    final Color color = isEnabled ? c.text : c.muted.withValues(alpha: 0.35);
+    final parts = [
+      Icon(icon, size: 18, color: isEnabled ? c.textSecondary : color),
+      const SizedBox(width: 3),
+      Text(label, style: UiType.display(color, size: 13)),
+    ];
+    final Widget content = SizedBox(
+      height: 44,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(children: iconFirst ? parts : parts.reversed.toList()),
       ),
     );
-
-    final Widget content = Container(
-      height: 32,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: iconOnLeft
-              ? [
-                  iconWidget,
-                  const SizedBox(width: 3),
-                  textWidget,
-                ]
-              : [
-                  textWidget,
-                  const SizedBox(width: 3),
-                  iconWidget,
-                ],
-        ),
-      ),
-    );
-
-    if (!isEnabled) {
-      return Opacity(opacity: 0.35, child: content);
-    }
-
-    return UiPressable(
-      onTap: onTap,
-      scale: 0.92,
-      child: content,
-    );
+    if (!isEnabled) return content;
+    return UiPressable(onTap: onTap, scale: 0.92, child: content);
   }
 }

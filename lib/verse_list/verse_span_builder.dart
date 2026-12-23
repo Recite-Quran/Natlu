@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../core/highlighting_controller.dart';
 import '../core/app_state.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
+import '../ui/design/ui_style.dart';
+import '../ui/widgets/tap_here_label.dart';
 
 /// Pure helper for generating high-performance, styled [InlineSpan] lists for Quranic verses.
 /// Handles zero-GPU blur hiding for unrecited words, and word gesture binding.
@@ -255,43 +257,7 @@ class VerseSpanBuilder {
 
 class TajweedTooltipPainter extends CustomPainter {
   static final Paint _bgPaint = Paint()..style = PaintingStyle.fill;
-  static TextPainter? _cachedAr;
-  static TextPainter? _cachedEn;
-  static const TextStyle _tooltipStyle = TextStyle(
-    color: Colors.white,
-    fontSize:
-        7, // Too small causes pixel-bleed; 7 is the absolute minimum for legibility
-    fontWeight: FontWeight
-        .w600, // Bold is too thick at this size and causes letters to smudge
-    fontFamily: 'sans-serif',
-  );
   static const Radius _rrectRadius = Radius.circular(4);
-
-  static TextPainter _getTooltipTextPainter(bool isArabic) {
-    if (isArabic) {
-      if (_cachedAr == null) {
-        _cachedAr = TextPainter(
-          text: const TextSpan(text: 'اضغط هنا', style: _tooltipStyle),
-          textAlign: TextAlign.center,
-          textDirection: TextDirection.rtl,
-        )..layout();
-        final w = (_cachedAr!.width + 8).roundToDouble();
-        _cachedAr!.layout(minWidth: w, maxWidth: w);
-      }
-      return _cachedAr!;
-    } else {
-      if (_cachedEn == null) {
-        _cachedEn = TextPainter(
-          text: const TextSpan(text: 'Tap here', style: _tooltipStyle),
-          textAlign: TextAlign.center,
-          textDirection: TextDirection.ltr,
-        )..layout();
-        final w = (_cachedEn!.width + 8).roundToDouble();
-        _cachedEn!.layout(minWidth: w, maxWidth: w);
-      }
-      return _cachedEn!;
-    }
-  }
 
   final List<String> words;
   final int ayah;
@@ -302,7 +268,7 @@ class TajweedTooltipPainter extends CustomPainter {
   final Rect? Function(int wordIndex, double width)? getWordRect;
   final int revision;
   final bool hasClickedTajweed;
-  final bool isArabic;
+  final AppLanguage lang;
   final Color goldColor;
 
   TajweedTooltipPainter({
@@ -315,7 +281,7 @@ class TajweedTooltipPainter extends CustomPainter {
     this.getWordRect,
     this.revision = 0,
   })  : hasClickedTajweed = app.hasClickedTajweedWord,
-        isArabic = app.isArabic,
+        lang = app.lang,
         goldColor = app.colors.gold;
 
   @override
@@ -371,7 +337,7 @@ class TajweedTooltipPainter extends CustomPainter {
 
     if (targetRect == null) return;
 
-    final textPainter = _getTooltipTextPainter(isArabic);
+    final textPainter = TapHereLabel.of(UiStyleInk.on(goldColor));
     _bgPaint.color = goldColor;
 
     final centerX =
@@ -401,7 +367,7 @@ class TajweedTooltipPainter extends CustomPainter {
   bool shouldRepaint(covariant TajweedTooltipPainter oldDelegate) {
     return oldDelegate.revision != revision ||
         oldDelegate.hasClickedTajweed != hasClickedTajweed ||
-        oldDelegate.isArabic != isArabic ||
+        oldDelegate.lang != lang ||
         oldDelegate.goldColor != goldColor ||
         oldDelegate.ayah != ayah ||
         oldDelegate.words.length != words.length;

@@ -1,55 +1,48 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../../core/app_state.dart';
-import '../../../core/onboarding_coach.dart';
+import '../../../core/surah_names.dart';
+import '../../../l10n/l10n.dart';
+import '../../../mushaf/mushaf_provider.dart';
 import '../../design/ui_style.dart';
+import '../../feature_hints.dart';
 import 'dialog_base.dart';
-import '../first_run_hints.dart';
-
-class SurahUiEntry {
-  final int number;
-  final String surahName;
-  final String surahNameEn;
-
-  const SurahUiEntry({
-    required this.number,
-    required this.surahName,
-    required this.surahNameEn,
-  });
-}
 
 class SurahListTile extends StatelessWidget {
   final int surahNumber;
-  final SurahUiEntry surahMeta;
   final bool isSelected;
   final bool isLast;
   final VoidCallback onTap;
-  final bool isArabic;
   final ThemeColors colors;
-  final String arabicDigits;
   final double height;
 
   const SurahListTile({
     super.key,
     required this.surahNumber,
-    required this.surahMeta,
     required this.isSelected,
     this.isLast = false,
     required this.onTap,
-    required this.isArabic,
     required this.colors,
-    required this.arabicDigits,
     this.height = 67.0,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = colors;
-    final isDark = AppState.instance.isDarkMode;
+    final l10n = context.l10n;
+    final bool isRtl = l10n.language.isRtl;
+    final int ayahs = QuranMetadata.getAyahCount(surahNumber);
+    final int? page = MushafProvider.instance.getPageForAyah(surahNumber, 1);
+    // Those who read the Arabic name look for the page; others for that name.
+    final String end = !isRtl
+        ? SurahNames.arabic(surahNumber)
+        : page == null
+        ? ''
+        : l10n.digits(l10n.pageNumber(page));
 
     return Material(
-      color: isSelected
-          ? c.primary.withValues(alpha: isDark ? 0.14 : 0.08)
-          : Colors.transparent,
+      color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
@@ -57,74 +50,64 @@ class SurahListTile extends StatelessWidget {
           child: Column(
             children: [
               Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                child: Container(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected ? c.primary.withValues(alpha: 0.10) : null,
+                    borderRadius: BorderRadius.circular(UiRadius.md),
+                  ),
                   child: Row(
                     children: [
-                      Container(
-                        width: 38.0,
-                        height: 38.0,
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? c.primary
-                              : c.primary
-                                  .withValues(alpha: isDark ? 0.16 : 0.09),
-                          shape: BoxShape.circle,
-                        ),
-                        alignment: Alignment.center,
-                        child: isSelected
-                            ? Icon(Icons.check_rounded,
-                                color: c.onPrimary, size: 18.0)
-                            : FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  isArabic ? arabicDigits : '$surahNumber',
-                                  style: UiType.number(
-                                    c.primary,
-                                    size: isArabic ? 12.5 : 12,
-                                    letterSpacing: 0,
-                                  ),
-                                ),
-                              ),
+                      UiNumber(
+                        l10n.digits(surahNumber),
+                        filled: isSelected,
                       ),
-                      const SizedBox(width: 12.0),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              surahMeta.surahName,
-                              textDirection: TextDirection.rtl,
+                              l10n.surahName(surahNumber),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: UiType.rowTitle(
+                              style: UiType.title(
                                 isSelected ? c.primary : c.text,
-                                isAr: true,
+                                size: 16.5,
                               ),
                             ),
-                            const SizedBox(height: 1.5),
+                            const SizedBox(height: 2),
                             Text(
-                              surahMeta.surahNameEn,
+                              l10n.digits(l10n.versesCount(ayahs)),
                               maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: UiType.caption(c.textSecondary, size: 12),
+                              style: UiType.caption(
+                                c.textSecondary,
+                                size: 12.5,
+                              ),
                             ),
                           ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        end,
+                        maxLines: 1,
+                        style: UiType.body(
+                          c.textSecondary,
+                          size: isRtl ? 13 : 15,
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-              if (!isLast)
-                Container(
-                  height: 1,
-                  margin: const EdgeInsetsDirectional.only(start: 66, end: 16),
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.05)
-                      : c.border.withValues(alpha: 0.45),
-                ),
+              if (!isLast && !isSelected)
+                const UiDivider(indent: 72, endIndent: 18),
             ],
           ),
         ),
@@ -156,25 +139,20 @@ class SurahBrowser extends StatefulWidget {
 class _SurahBrowserState extends State<SurahBrowser> {
   static const double _baseItemExtent = 67.0;
 
-  static final List<SurahUiEntry> _allSurahs = List.generate(
+  static final List<int> _allIndices = List<int>.generate(
     114,
-    (i) => SurahUiEntry(
-      number: i + 1,
-      surahName: QuranMetadata.getSurahNameArabic(i + 1),
-      surahNameEn: QuranMetadata.getSurahNameEnglish(i + 1),
-    ),
+    (i) => i,
     growable: false,
   );
 
-  static final List<int> _allIndices =
-      List<int>.generate(114, (i) => i, growable: false);
-
-  static final List<String> _arabicDigits = List<String>.generate(
-      114, (i) => QuranTypography.toArabicDigits(i + 1),
-      growable: false);
-
-  static List<String>? _cachedNormalizedAr;
-  static List<String>? _cachedLowerEn;
+  /// The names ready to compare: Arabic without marks, English in lower case.
+  static final List<(String, String)> _searchNames = [
+    for (int surah = 1; surah <= 114; surah++)
+      (
+        _normalizeArabicFast(SurahNames.arabic(surah)),
+        SurahNames.english(surah).toLowerCase(),
+      ),
+  ];
 
   final ValueNotifier<String> _queryNotifier = ValueNotifier('');
   final TextEditingController _searchCtrl = TextEditingController();
@@ -188,8 +166,9 @@ class _SurahBrowserState extends State<SurahBrowser> {
   void initState() {
     super.initState();
     final int targetIdx = widget.initialScrollIndex.clamp(0, 113);
-    final double initialOffset =
-        (targetIdx > 0 ? (targetIdx - 1) * _baseItemExtent : 0.0);
+    final double initialOffset = (targetIdx > 0
+        ? (targetIdx - 1) * _baseItemExtent
+        : 0.0);
     _scrollCtrl = ScrollController(initialScrollOffset: initialOffset);
   }
 
@@ -208,31 +187,17 @@ class _SurahBrowserState extends State<SurahBrowser> {
     }
   }
 
-  void _ensureSearchCache() {
-    if (_cachedNormalizedAr == null ||
-        _cachedNormalizedAr!.length != _allSurahs.length) {
-      final norm = List<String>.filled(_allSurahs.length, '');
-      final lower = List<String>.filled(_allSurahs.length, '');
-      for (int i = 0; i < _allSurahs.length; i++) {
-        norm[i] = _normalizeArabicFast(_allSurahs[i].surahName);
-        lower[i] = _allSurahs[i].surahNameEn.toLowerCase();
-      }
-      _cachedNormalizedAr = norm;
-      _cachedLowerEn = lower;
-    }
-  }
-
   List<int> _filteredIndices(String trimmedQuery) {
-    _ensureSearchCache();
     final normQuery = _normalizeArabicFast(trimmedQuery);
     final lowerQuery = trimmedQuery.toLowerCase();
+    final number = QuranTypography.toWesternDigits(trimmedQuery);
     final filtered = <int>[];
-    for (int i = 0; i < _allSurahs.length; i++) {
+    for (int i = 0; i < _searchNames.length; i++) {
       final sNum = i + 1;
-      if (_cachedNormalizedAr![i].contains(normQuery) ||
-          _cachedLowerEn![i].contains(lowerQuery) ||
-          '$sNum'.contains(trimmedQuery) ||
-          _arabicDigits[i].contains(trimmedQuery)) {
+      final (arabic, english) = _searchNames[i];
+      if (arabic.contains(normQuery) ||
+          english.contains(lowerQuery) ||
+          '$sNum'.contains(number)) {
         filtered.add(i);
       }
     }
@@ -254,10 +219,17 @@ class _SurahBrowserState extends State<SurahBrowser> {
           sb.write('ا');
           break;
         case 0x0629:
+        case 0x06BE: // ھ ہ ۃ of Urdu
+        case 0x06C1:
+        case 0x06C3:
           sb.write('ه');
           break;
         case 0x0649:
+        case 0x06CC: // ی of Persian and Urdu
           sb.write('ي');
+          break;
+        case 0x06A9: // ک of Persian and Urdu
+          sb.write('ك');
           break;
         default:
           sb.writeCharCode(code);
@@ -277,10 +249,12 @@ class _SurahBrowserState extends State<SurahBrowser> {
   Widget _buildBody(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
-    final isAr = app.isArabic;
+    final l10n = context.l10n;
     final isDark = app.isDarkMode;
-    final double textScale =
-        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+    final double textScale = MediaQuery.textScalerOf(
+      context,
+    ).scale(1.0).clamp(1.0, 1.5);
+    final bool isTight = DialogTokens.isTight(context);
     final double rowExtent = _baseItemExtent + (textScale - 1.0) * 26.0;
 
     return Column(
@@ -295,15 +269,19 @@ class _SurahBrowserState extends State<SurahBrowser> {
                 Icons.format_list_bulleted_rounded,
                 Icons.auto_stories_rounded,
               ],
-              labels: isAr
-                  ? const ['قائمة الآيات', 'المصحف']
-                  : const ['List view', 'Mushaf'],
+              labels: [l10n.surahListView, l10n.surahMushafView],
               selected: app.isMushafMode ? 1 : 0,
               c: c,
               onSelected: (i) {
                 final enableMushaf = (i == 1);
                 if (app.isMushafMode != enableMushaf) {
+                  unawaited(
+                    FeatureHints.instance.used(FeatureHint.readingView),
+                  );
                   app.setMushafMode(enableMushaf);
+                  if (!enableMushaf) {
+                    FeatureHints.instance.suggest(FeatureHint.autoScroll);
+                  }
                   setState(() {});
                 }
               },
@@ -315,13 +293,12 @@ class _SurahBrowserState extends State<SurahBrowser> {
             children: [
               Expanded(
                 child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : c.surfaceHigh,
-                    borderRadius: BorderRadius.circular(UiRadius.md),
+                    color: UiFill.card(c, isDark),
+                    borderRadius: BorderRadius.circular(UiRadius.button),
+                    border: Border.all(color: UiFill.line(c, isDark)),
                   ),
                   child: Row(
                     children: [
@@ -338,15 +315,16 @@ class _SurahBrowserState extends State<SurahBrowser> {
                           ),
                           cursorColor: c.primary,
                           decoration: InputDecoration(
-                            hintText: isAr
-                                ? 'ابحث باسم السورة أو رقمها'
-                                : 'Search by name or number',
+                            hintText: l10n.surahSearchHint,
                             hintStyle: UiType.body(c.textSecondary, size: 13.5),
                             border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
                             filled: false,
                             isDense: true,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 12),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 12,
+                            ),
                           ),
                         ),
                       ),
@@ -371,17 +349,20 @@ class _SurahBrowserState extends State<SurahBrowser> {
               const SizedBox(width: 8),
               AppScaleButton(
                 onTap: () {
-                  OnboardingCoach.instance
-                      .markSeen(CoachTipId.surahVoiceSearch);
+                  unawaited(
+                    FeatureHints.instance.used(FeatureHint.voiceSearch),
+                  );
+                  unawaited(
+                    FeatureHints.instance.used(FeatureHint.searchBySpeaking),
+                  );
                   widget.onVoiceSearchToggle();
                 },
                 child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 13),
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   decoration: BoxDecoration(
-                    color: c.primary,
-                    borderRadius: BorderRadius.circular(UiRadius.md),
-                    boxShadow: UiShadow.glow(c.primary, alpha: 0.22),
+                    gradient: UiFill.accent(c.primary),
+                    borderRadius: BorderRadius.circular(UiRadius.button),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -390,7 +371,9 @@ class _SurahBrowserState extends State<SurahBrowser> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          isAr ? 'البحث الصوتي' : 'Voice Search',
+                          isTight
+                              ? l10n.voiceSearchShort
+                              : l10n.voiceSearch,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: UiType.button(c.onPrimary, size: 12.5),
@@ -403,11 +386,8 @@ class _SurahBrowserState extends State<SurahBrowser> {
             ],
           ),
         ),
-        const ContextualInlineTip(
-          tipId: CoachTipId.surahVoiceSearch,
-          icon: Icons.mic_rounded,
-          textAr: 'ابحث بصوتك بأي آية للانتقال إلى سورتها فوراً.',
-          textEn: 'Tap the mic to say any verse and jump straight to its surah.',
+        const InlineHint(
+          FeatureHint.searchBySpeaking,
           padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
         ),
         Flexible(
@@ -425,24 +405,16 @@ class _SurahBrowserState extends State<SurahBrowser> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        UiIconBadge(
-                          icon: Icons.search_off_rounded,
-                          color: c.primary,
-                          size: 54,
-                          iconSize: 24,
-                          circle: true,
-                        ),
-                        const SizedBox(height: 12),
+                        Icon(Icons.search_off_rounded, size: 40, color: c.muted),
+                        const SizedBox(height: 14),
                         Text(
-                          isAr ? 'لم يتم العثور على سور' : 'No surahs found',
+                          l10n.surahNotFound,
                           textAlign: TextAlign.center,
-                          style: UiType.rowTitle(c.textSecondary, isAr: isAr),
+                          style: UiType.rowTitle(c.textSecondary),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          isAr
-                              ? 'جرّب اسماً آخر أو استخدم البحث الصوتي'
-                              : 'Try another name or use voice search',
+                          l10n.surahNotFoundTip,
                           textAlign: TextAlign.center,
                           style: UiType.caption(c.textSecondary, size: 12.5),
                         ),
@@ -463,18 +435,20 @@ class _SurahBrowserState extends State<SurahBrowser> {
                   final int idx = items[i];
                   final int sNum = idx + 1;
                   final bool isSel = widget.current == sNum;
-                  final SurahUiEntry surahMeta = _allSurahs[idx];
 
                   return SurahListTile(
                     surahNumber: sNum,
-                    surahMeta: surahMeta,
                     isSelected: isSel,
-                    isLast: i == items.length - 1,
-                    isArabic: isAr,
+                    // No line against the card of the current surah either.
+                    isLast:
+                        i == items.length - 1 ||
+                        items[i + 1] + 1 == widget.current,
                     colors: c,
-                    arabicDigits: _arabicDigits[idx],
                     height: rowExtent,
-                    onTap: () => widget.onPick(sNum),
+                    onTap: () {
+                      FeatureHints.instance.suggest(FeatureHint.voiceSearch);
+                      widget.onPick(sNum);
+                    },
                   );
                 },
               );

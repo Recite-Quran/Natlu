@@ -5,28 +5,20 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../core/app_state.dart';
-import '../core/onboarding_coach.dart';
 import '../core/maglis_link_service.dart';
 import '../core/platform_utils.dart';
+import '../l10n/l10n.dart';
 import '../maglis/maglis.dart';
 import 'design/ui_style.dart';
+import 'feature_hints.dart';
 import 'widgets/dialogs/app_guide_dialogs.dart';
 import 'widgets/dialogs/dialog_base.dart';
-import 'widgets/first_run_hints.dart';
 
-Color _contrastInk(Color bg) =>
-    bg.computeLuminance() > 0.45 ? Colors.black : Colors.white;
+/// Fill of the fields and buttons that are not the main action.
+Color _subtleFill(ThemeColors c, bool isDark) => UiFill.card(c, isDark);
 
-/// Neutral elevated fill that avoids warm beige/yellow tinting on Light & Sepia
-/// while staying crisp on OLED Dark.
-Color _subtleFill(ThemeColors c, bool isDark) => isDark
-    ? Colors.white.withValues(alpha: 0.08)
-    : c.text.withValues(alpha: 0.055);
-
-/// Ultra-subtle neutral border hairline.
-Color _hairlineBorder(ThemeColors c, bool isDark) => isDark
-    ? Colors.white.withValues(alpha: 0.10)
-    : c.text.withValues(alpha: 0.09);
+/// Hairline around those fills.
+Color _hairlineBorder(ThemeColors c, bool isDark) => UiFill.line(c, isDark);
 
 /// Quran Meeting Entry & Live Session Sheet — built directly on [AppBottomSheet].
 class MeetingScreen extends StatefulWidget {
@@ -72,7 +64,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
 
     final code = widget.initialCode;
     if (code != null && code.isNotEmpty) {
-      final extracted = _extractRoomCode(code) ?? '';
+      final extracted = extractMeetingCode(code) ?? '';
       _codeCtrl.text = extracted;
       _hadFiveDigits = extracted.length == 5;
       if (extracted.length == 5) {
@@ -87,9 +79,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
             }
           } else if (maglis.roomCode != extracted) {
             _showToast(
-              _isAr
-                  ? 'أنت بالفعل في اجتماع آخر'
-                  : 'You are already in another meeting',
+              context.l10n.meetingAlreadyInOther,
             );
           }
         });
@@ -114,8 +104,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
     super.dispose();
   }
 
-  bool get _isAr => AppState.instance.isArabic;
-
   bool get _isLocked =>
       _busy || _joining || MaglisController.instance.isLeaving;
 
@@ -124,7 +112,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
   Future<void> _startNewMeeting() async {
     if (_isLocked) return;
     _codeFocus.unfocus();
-    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry));
+    unawaited(FeatureHints.instance.used(FeatureHint.startOrJoin));
     setState(() => _busy = true);
     unawaited(HapticFeedback.mediumImpact());
     final app = AppState.instance;
@@ -139,26 +127,24 @@ class _MeetingScreenState extends State<MeetingScreen> {
       unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
       _showToast(
-        _isAr
-            ? 'تعذر بدء الاجتماع. تحقق من الصلاحيات والاتصال.'
-            : 'Could not start meeting. Check permissions and connection.',
+        context.l10n.meetingStartFailed,
       );
     }
   }
 
   Future<void> _join() async {
     if (_isLocked) return;
-    final code = _extractRoomCode(_codeCtrl.text) ?? _codeCtrl.text.trim();
+    final code = extractMeetingCode(_codeCtrl.text) ?? _codeCtrl.text.trim();
     if (code.length != 5) {
       _codeFocus.requestFocus();
-      _showToast(_isAr ? 'أدخل رمزاً من ٥ أرقام' : 'Enter a 5-digit code');
+      _showToast(context.l10n.meetingEnterCode);
       return;
     }
     if (_codeCtrl.text != code) {
       _codeCtrl.text = code;
     }
     _codeFocus.unfocus();
-    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingEntry));
+    unawaited(FeatureHints.instance.used(FeatureHint.startOrJoin));
     setState(() => _joining = true);
     final app = AppState.instance;
     final result = await MaglisController.instance.verifyAndJoinRoom(
@@ -175,13 +161,11 @@ class _MeetingScreenState extends State<MeetingScreen> {
     } else {
       final String msg = switch (result) {
         MaglisJoinResult.notFound =>
-          _isAr ? 'لم يتم العثور على هذا الاجتماع' : 'Meeting not found',
+          context.l10n.meetingNotFound,
         MaglisJoinResult.full =>
-          _isAr ? 'الاجتماع ممتلئ (٤ كحد أقصى)' : 'Meeting is full (max 4)',
+          context.l10n.meetingFullMax,
         _ =>
-          _isAr
-              ? 'تعذر الانضمام. تحقق من الاتصال وحاول مجدداً.'
-              : 'Could not join. Check connection and try again.',
+          context.l10n.meetingJoinFailed,
       };
       _showToast(msg);
     }
@@ -190,7 +174,8 @@ class _MeetingScreenState extends State<MeetingScreen> {
   Future<void> _pasteCode() async {
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
-      final code = _extractRoomCode(data?.text ?? '');
+      if (!mounted) return;
+      final code = extractMeetingCode(data?.text ?? '');
       if (code != null) {
         unawaited(HapticFeedback.selectionClick());
         _codeCtrl.value = TextEditingValue(
@@ -199,14 +184,13 @@ class _MeetingScreenState extends State<MeetingScreen> {
         );
       } else {
         _showToast(
-          _isAr
-              ? 'لا يوجد رمز اجتماع في الحافظة'
-              : 'No meeting code found in clipboard',
+          context.l10n.meetingNoCode,
         );
       }
     } catch (_) {
+      if (!mounted) return;
       _showToast(
-        _isAr ? 'تعذر القراءة من الحافظة' : 'Could not read clipboard',
+        context.l10n.meetingClipboardFailed,
       );
     }
   }
@@ -243,14 +227,14 @@ class _MeetingScreenState extends State<MeetingScreen> {
     return AppBottomSheet(
       isFixed: false,
       extraListenable: maglis,
-      builder: (context, c, isAr, isDark) {
+      builder: (context, c, isDark) {
         return Stack(
           clipBehavior: Clip.none,
           children: [
             SingleChildScrollView(
               physics: const ClampingScrollPhysics(),
               child: maglis.inSession
-                  ? _CallSessionSheet(
+                  ? MeetingSessionSheet(
                       onHide: _close,
                       onLeave: () async {
                         final nav = Navigator.of(context);
@@ -261,7 +245,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
                   : _MeetingEntryBody(
                       c: c,
                       isDark: isDark,
-                      isAr: isAr,
                       codeCtrl: _codeCtrl,
                       codeFocus: _codeFocus,
                       busy: _busy,
@@ -270,7 +253,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
                       onJoin: _join,
                       onPaste: _pasteCode,
                       onHelp: _showHelp,
-                      onClose: _close,
                     ),
             ),
             _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
@@ -288,7 +270,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
 class _MeetingEntryBody extends StatelessWidget {
   final ThemeColors c;
   final bool isDark;
-  final bool isAr;
   final TextEditingController codeCtrl;
   final FocusNode codeFocus;
   final bool busy;
@@ -297,12 +278,10 @@ class _MeetingEntryBody extends StatelessWidget {
   final VoidCallback onJoin;
   final VoidCallback onPaste;
   final VoidCallback onHelp;
-  final VoidCallback onClose;
 
   const _MeetingEntryBody({
     required this.c,
     required this.isDark,
-    required this.isAr,
     required this.codeCtrl,
     required this.codeFocus,
     required this.busy,
@@ -311,51 +290,29 @@ class _MeetingEntryBody extends StatelessWidget {
     required this.onJoin,
     required this.onPaste,
     required this.onHelp,
-    required this.onClose,
   });
 
   @override
   Widget build(BuildContext context) {
     final Color fieldFill = _subtleFill(c, isDark);
     final Color line = _hairlineBorder(c, isDark);
+    final l10n = context.l10n;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-          child: Row(
-            children: [
-              _HeaderCircleAction(
-                icon: Icons.help_outline_rounded,
-                c: c,
-                isDark: isDark,
-                onTap: onHelp,
-              ),
-              Expanded(
-                child: Text(
-                  isAr ? 'الاجتماع' : 'Meeting',
-                  textAlign: TextAlign.center,
-                  style: UiType.title(c.text, isAr: isAr, size: 17),
-                ),
-              ),
-              _HeaderCircleAction(
-                icon: Icons.close_rounded,
-                c: c,
-                isDark: isDark,
-                onTap: onClose,
-              ),
-            ],
+        AppSheetHeader(
+          title: l10n.meetingTitle,
+          action: AppSheetIconButton(
+            icon: Icons.help_outline_rounded,
+            tooltip: l10n.meetingHowItWorks,
+            onPressed: onHelp,
           ),
         ),
 
-        // Non-blocking first-time inline tip (managed by OnboardingCoach)
-        const ContextualInlineTip(
-          tipId: CoachTipId.meetingEntry,
-          textAr: 'أنشئ غرفة وشارك رمزها، أو أدخل رمزاً من ٥ أرقام للانضمام.',
-          textEn:
-              'Create a room and share its code, or enter a 5-digit code to join.',
+        const InlineHint(
+          FeatureHint.startOrJoin,
           padding: EdgeInsets.fromLTRB(18, 4, 18, 2),
         ),
 
@@ -363,16 +320,14 @@ class _MeetingEntryBody extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
           child: SizedBox(
-            height: 50,
+            height: 54,
             child: FilledButton(
               style: FilledButton.styleFrom(
                 backgroundColor: c.primary,
                 foregroundColor: c.onPrimary,
                 disabledBackgroundColor: c.primary.withValues(alpha: 0.45),
                 elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
+                shape: UiRadius.buttonShape,
               ),
               onPressed: (busy || joining) ? null : onNewMeeting,
               child: busy
@@ -394,7 +349,7 @@ class _MeetingEntryBody extends StatelessWidget {
                         ),
                         const SizedBox(width: 9),
                         Text(
-                          isAr ? 'اجتماع جديد' : 'New meeting',
+                          l10n.meetingNew,
                           style: UiType.button(c.onPrimary, size: 15),
                         ),
                       ],
@@ -412,7 +367,7 @@ class _MeetingEntryBody extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
-                  isAr ? 'أو' : 'or',
+                  l10n.meetingOr,
                   style: UiType.caption(c.muted, size: 12),
                 ),
               ),
@@ -443,7 +398,7 @@ class _MeetingEntryBody extends StatelessWidget {
                         textInputAction: TextInputAction.done,
                         textDirection: hasText
                             ? TextDirection.ltr
-                            : (isAr ? TextDirection.rtl : TextDirection.ltr),
+                            : Directionality.of(context),
                         inputFormatters: const [_MeetingCodeInputFormatter()],
                         onSubmitted: (_) {
                           if (ready) onJoin();
@@ -455,10 +410,8 @@ class _MeetingEntryBody extends StatelessWidget {
                           letterSpacing: hasText ? 3.0 : 0,
                         ),
                         decoration: InputDecoration(
-                          hintText: isAr ? 'رمز الاجتماع' : 'Meeting ID',
-                          hintTextDirection: isAr
-                              ? TextDirection.rtl
-                              : TextDirection.ltr,
+                          hintText: l10n.meetingId,
+                          hintTextDirection: Directionality.of(context),
                           hintStyle: UiType.caption(c.muted, size: 14),
                           filled: true,
                           fillColor: fieldFill,
@@ -493,7 +446,7 @@ class _MeetingEntryBody extends StatelessWidget {
                                     ),
                                   ),
                                   child: Text(
-                                    isAr ? 'لصق' : 'Paste',
+                                    l10n.meetingPaste,
                                     style: UiType.display(
                                       c.primary,
                                       size: 13,
@@ -502,15 +455,15 @@ class _MeetingEntryBody extends StatelessWidget {
                                   ),
                                 ),
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(UiRadius.button),
                             borderSide: BorderSide(color: line, width: 1),
                           ),
                           enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(UiRadius.button),
                             borderSide: BorderSide(color: line, width: 1),
                           ),
                           focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(UiRadius.button),
                             borderSide: BorderSide(
                               color: c.primary,
                               width: 1.5,
@@ -527,13 +480,13 @@ class _MeetingEntryBody extends StatelessWidget {
                       style: FilledButton.styleFrom(
                         backgroundColor: c.primary,
                         foregroundColor: c.onPrimary,
-                        disabledBackgroundColor: fieldFill,
+                        disabledBackgroundColor: c.muted.withValues(
+                          alpha: 0.14,
+                        ),
                         disabledForegroundColor: c.muted,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(horizontal: 20),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                        shape: UiRadius.buttonShape,
                       ),
                       onPressed: (!ready || busy || joining) ? null : onJoin,
                       child: joining
@@ -546,7 +499,7 @@ class _MeetingEntryBody extends StatelessWidget {
                               ),
                             )
                           : Text(
-                              isAr ? 'انضمام' : 'Join',
+                              l10n.meetingJoin,
                               style: UiType.button(
                                 ready ? c.onPrimary : c.muted,
                                 size: 14.5,
@@ -564,61 +517,29 @@ class _MeetingEntryBody extends StatelessWidget {
   }
 }
 
-class _HeaderCircleAction extends StatelessWidget {
-  final IconData icon;
-  final ThemeColors c;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  const _HeaderCircleAction({
-    required this.icon,
-    required this.c,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: _subtleFill(c, isDark),
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          width: 34,
-          height: 34,
-          child: Icon(icon, size: 19, color: c.textSecondary),
-        ),
-      ),
-    );
-  }
-}
-
 // ══════════════════════════════════════════════════════════════════════════════
 // 2. COMPACT 2-ROW LIVE SESSION SHEET
 //    Row 1: Hide pill · Live room count · Tappable room code (zero overflow)
 //    Row 2: 4 aligned eye-comfort controls (Audio · Mute · Invite · End/Leave)
 // ══════════════════════════════════════════════════════════════════════════════
 
-class _CallSessionSheet extends StatefulWidget {
+@visibleForTesting
+class MeetingSessionSheet extends StatefulWidget {
   final VoidCallback onHide;
   final Future<void> Function() onLeave;
 
-  const _CallSessionSheet({required this.onHide, required this.onLeave});
+  const MeetingSessionSheet({super.key, required this.onHide, required this.onLeave});
 
   @override
-  State<_CallSessionSheet> createState() => _CallSessionSheetState();
+  State<MeetingSessionSheet> createState() => _MeetingSessionSheetState();
 }
 
-class _CallSessionSheetState extends State<_CallSessionSheet> {
+class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
   final GlobalKey _inviteAnchorKey = GlobalKey();
   bool _justCopied = false;
   String? _toast;
   Timer? _toastTimer;
   Timer? _copyTimer;
-
-  bool get _isAr => AppState.instance.isArabic;
 
   @override
   void dispose() {
@@ -643,7 +564,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
   void _copyCode() {
     final code = MaglisController.instance.roomCode;
     if (code.isEmpty) return;
-    OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom);
+    _learnedInvite();
     Clipboard.setData(ClipboardData(text: MaglisLinkService.formatUrl(code)));
     HapticFeedback.selectionClick();
     _copyTimer?.cancel();
@@ -651,7 +572,12 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     _copyTimer = Timer(const Duration(milliseconds: 1800), () {
       if (mounted) setState(() => _justCopied = false);
     });
-    _showToast(_isAr ? 'تم نسخ رابط الاجتماع' : 'Meeting link copied');
+    _showToast(context.l10n.meetingLinkCopied);
+  }
+
+  void _learnedInvite() {
+    unawaited(FeatureHints.instance.used(FeatureHint.invite));
+    unawaited(FeatureHints.instance.used(FeatureHint.inRoom));
   }
 
   Rect? _shareOrigin() {
@@ -670,14 +596,17 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     final maglis = MaglisController.instance;
     if (maglis.participantCount >= 4) {
       unawaited(HapticFeedback.selectionClick());
-      _showToast(_isAr ? 'الاجتماع ممتلئ (٤/٤)' : 'Meeting is full (4/4)');
+      _showToast(context.l10n.meetingFull);
       return;
     }
     final code = maglis.roomCode;
     if (code.isEmpty) return;
     unawaited(HapticFeedback.lightImpact());
-    unawaited(OnboardingCoach.instance.markSeen(CoachTipId.meetingRoom));
-    final text = MaglisLinkService.formatInviteText(code, isArabic: _isAr);
+    _learnedInvite();
+    final text = context.l10n.meetingInviteMessage(
+      MaglisLinkService.formatUrl(code),
+      code,
+    );
     try {
       await SharePlus.instance.share(
         ShareParams(text: text, sharePositionOrigin: _shareOrigin()),
@@ -700,17 +629,17 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     if (!mounted) return;
     _showToast(
       next
-          ? (_isAr ? 'مكبر الصوت مفعّل' : 'Speaker on')
+          ? context.l10n.meetingSpeakerOn
           : (PlatformCapabilities.isMobile
-                ? (_isAr ? 'سماعة الأذن' : 'Earpiece')
-                : (_isAr ? 'تم كتم الصوت الوارد' : 'Audio muted')),
+                ? context.l10n.meetingEarpiece
+                : context.l10n.meetingAudioMuted),
       duration: const Duration(milliseconds: 1500),
     );
   }
 
   void _retryConnections() {
     unawaited(HapticFeedback.lightImpact());
-    _showToast(_isAr ? 'جاري إعادة الاتصال...' : 'Reconnecting...');
+    _showToast(context.l10n.meetingReconnecting);
     MaglisController.instance.retryConnections();
   }
 
@@ -718,11 +647,6 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
     if (MaglisController.instance.isLeaving) return;
     unawaited(HapticFeedback.heavyImpact());
     await widget.onLeave();
-  }
-
-  String _formatMemberCount(int count, bool isAr) {
-    final int clamped = count.clamp(1, 4);
-    return isAr ? '${QuranTypography.toArabicDigits(clamped)}/٤' : '$clamped/4';
   }
 
   late final Listenable _liveSessionListenable = Listenable.merge([
@@ -741,7 +665,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
       builder: (context, _) {
         final ThemeColors c = app.colors;
         final bool isDark = app.isDarkMode;
-        final bool isAr = app.isArabic;
+        final l10n = context.l10n;
         final bool isMobile = PlatformCapabilities.isMobile;
         final bool micOn = !maglis.isMicMuted;
         final bool speakerOn = MaglisPlatform.isSpeakerOn;
@@ -754,8 +678,8 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
         final double tintAlpha = isDark ? 0.20 : 0.12;
         final String displayCode = maglis.roomCode.isEmpty
             ? '-----'
-            : formatMaglisCode(maglis.roomCode, isArabic: isAr);
-        final String countLabel = _formatMemberCount(count, isAr);
+            : l10n.digits(maglis.roomCode);
+        final String countLabel = l10n.digits('$count/4');
         final Color chipBg = _subtleFill(c, isDark);
 
         return Stack(
@@ -785,22 +709,22 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Container(
-                                    width: 24,
-                                    height: 24,
+                                    width: 28,
+                                    height: 28,
                                     decoration: BoxDecoration(
-                                      color: c.primary,
-                                      borderRadius: BorderRadius.circular(7),
+                                      gradient: UiFill.accent(c.primary),
+                                      borderRadius: BorderRadius.circular(UiRadius.xs),
                                     ),
                                     alignment: Alignment.center,
                                     child: MeetingLogoIcon(
-                                      size: 14,
+                                      size: 16,
                                       color: c.onPrimary,
                                     ),
                                   ),
                                   const SizedBox(width: 8),
                                   InkWell(
                                     onTap: _copyCode,
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(UiRadius.xs),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 4,
@@ -848,9 +772,9 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                                     ),
                                   ),
                                   Semantics(
-                                    label: isAr
-                                        ? 'المشاركون في الغرفة: $count من 4'
-                                        : 'Participants in room: $count of 4',
+                                    label: l10n.digits(
+                                      l10n.meetingParticipants(count),
+                                    ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -894,7 +818,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                               // End: Clean borderless Hide button
                               InkWell(
                                 onTap: widget.onHide,
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(UiRadius.xs),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 6,
@@ -904,7 +828,7 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
-                                        isAr ? 'إخفاء' : 'Hide',
+                                        l10n.hide,
                                         style: UiType.display(
                                           c.textSecondary,
                                           size: 13.5,
@@ -939,17 +863,12 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                   _ReconnectBar(
                     c: c,
                     isDark: isDark,
-                    isAr: isAr,
                     onRetry: _retryConnections,
                   ),
 
-                const ContextualInlineTip(
-                  tipId: CoachTipId.meetingRoom,
-                  textAr:
-                      'شارك الرمز لدعوة حتى ٤ أفراد، واضغط إخفاء لمتابعة المصحف.',
-                  textEn:
-                      'Share the code to invite up to 4 people — tap Hide to read the Mushaf.',
-                  padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
+                const InlineHint(
+                  FeatureHint.inRoom,
+                  padding: EdgeInsets.fromLTRB(14, 0, 14, 16),
                 ),
 
                 // 2. Compact 4-button dock: Audio · Mute · Invite · End/Leave
@@ -965,10 +884,10 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                                     ? Icons.hearing_rounded
                                     : Icons.volume_off_outlined),
                           label: speakerOn
-                              ? (isAr ? 'مكبر الصوت' : 'Audio')
+                              ? l10n.meetingAudio
                               : (isMobile
-                                    ? (isAr ? 'سماعة الأذن' : 'Earpiece')
-                                    : (isAr ? 'مكتوم' : 'Off')),
+                                    ? l10n.meetingEarpiece
+                                    : l10n.meetingAudioOff),
                           bg: speakerOn
                               ? c.primary.withValues(alpha: tintAlpha)
                               : chipBg,
@@ -984,13 +903,14 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                               ? Icons.mic_none_rounded
                               : Icons.mic_off_rounded,
                           label: micOn
-                              ? (isAr ? 'كتم' : 'Mute')
-                              : (isAr ? 'إلغاء الكتم' : 'Unmute'),
+                              ? l10n.meetingMute
+                              : l10n.meetingUnmute,
                           bg: micOn
                               ? chipBg
                               : c.error.withValues(alpha: tintAlpha),
                           fg: micOn ? c.text : c.error,
                           labelColor: micOn ? c.textSecondary : c.error,
+                          line: _hairlineBorder(c, isDark),
                           onTap: _toggleMic,
                         ),
                       ),
@@ -1003,11 +923,12 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                                 ? Icons.group_outlined
                                 : Icons.ios_share_rounded,
                             label: isFull
-                                ? (isAr ? 'ممتلئ' : 'Full')
-                                : (isAr ? 'دعوة' : 'Invite'),
+                                ? l10n.meetingFullShort
+                                : l10n.meetingInvite,
                             bg: chipBg,
                             fg: isFull ? c.muted : c.text,
                             labelColor: c.textSecondary,
+                            line: _hairlineBorder(c, isDark),
                             onTap: _invite,
                           ),
                         ),
@@ -1016,9 +937,9 @@ class _CallSessionSheetState extends State<_CallSessionSheet> {
                       Expanded(
                         child: _CallDockButton(
                           icon: Icons.call_end_rounded,
-                          label: isAr ? 'مغادرة' : 'Leave',
-                          bg: c.error,
-                          fg: _contrastInk(c.error),
+                          label: l10n.leave,
+                          bg: UiFill.stop,
+                          fg: Colors.white,
                           labelColor: c.error,
                           onTap: _leave,
                         ),
@@ -1042,6 +963,7 @@ class _CallDockButton extends StatelessWidget {
   final Color bg;
   final Color fg;
   final Color labelColor;
+  final Color line;
   final VoidCallback onTap;
 
   const _CallDockButton({
@@ -1050,6 +972,7 @@ class _CallDockButton extends StatelessWidget {
     required this.bg,
     required this.fg,
     required this.labelColor,
+    this.line = const Color(0x00000000),
     required this.onTap,
   });
 
@@ -1057,7 +980,7 @@ class _CallDockButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(13),
+      borderRadius: BorderRadius.circular(UiRadius.button),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -1066,24 +989,25 @@ class _CallDockButton extends StatelessWidget {
           children: [
             AnimatedContainer(
               duration: UiMotion.fast,
-              width: double.infinity,
-              height: 42,
+              width: 58,
+              height: 58,
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(13),
+                shape: BoxShape.circle,
+                border: Border.all(color: line),
               ),
               alignment: Alignment.center,
-              child: Icon(icon, size: 20, color: fg),
+              child: Icon(icon, size: 24, color: fg),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: UiType.display(
                 labelColor,
-                size: 11,
-                weight: FontWeight.w600,
+                size: 12.5,
+                weight: FontWeight.w500,
               ),
             ),
           ],
@@ -1096,13 +1020,11 @@ class _CallDockButton extends StatelessWidget {
 class _ReconnectBar extends StatelessWidget {
   final ThemeColors c;
   final bool isDark;
-  final bool isAr;
   final VoidCallback onRetry;
 
   const _ReconnectBar({
     required this.c,
     required this.isDark,
-    required this.isAr,
     required this.onRetry,
   });
 
@@ -1124,24 +1046,22 @@ class _ReconnectBar extends StatelessWidget {
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    isAr
-                        ? 'الاتصال ضعيف مع أحد المشاركين'
-                        : 'Weak connection with a participant',
+                    context.l10n.meetingWeakConnection,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: UiType.display(
                       c.text,
-                      size: 11.5,
+                      size: 12.5,
                       weight: FontWeight.w500,
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  isAr ? 'إعادة' : 'Retry',
+                  context.l10n.meetingRetry,
                   style: UiType.display(
                     c.warning,
-                    size: 11.5,
+                    size: 12.5,
                     weight: FontWeight.w700,
                   ),
                 ),
@@ -1223,7 +1143,7 @@ final RegExp _meetingUriPattern = RegExp(r'(?:https?://|natlu://)\S+');
 final RegExp _exactFiveDigitsPattern = RegExp(r'(?<!\d)(\d{5})(?!\d)');
 final RegExp _nonDigitPattern = RegExp(r'\D');
 
-String? _extractRoomCode(String raw) {
+String? extractMeetingCode(String raw) {
   final normalized = _normalizeAllDigits(raw).trim();
   if (normalized.isEmpty) return null;
 
@@ -1253,7 +1173,7 @@ class _MeetingCodeInputFormatter extends TextInputFormatter {
     TextEditingValue newValue,
   ) {
     final raw = newValue.text;
-    final extracted = _extractRoomCode(raw);
+    final extracted = extractMeetingCode(raw);
     if (extracted != null && raw.length > 5) {
       return TextEditingValue(
         text: extracted,

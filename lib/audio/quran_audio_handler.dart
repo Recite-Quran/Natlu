@@ -6,7 +6,8 @@ import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../core/app_state.dart' show AppState, QuranMetadata;
+import '../core/app_state.dart' show AppState;
+import '../l10n/l10n.dart';
 import 'quran_audio_service.dart';
 
 /// Central AudioHandler connecting `just_audio` to `audio_service` and Android MediaSession.
@@ -14,7 +15,7 @@ import 'quran_audio_service.dart';
 /// Implements a unified, single-instance background and lockscreen media notification:
 /// - Exact 3 controls: Previous, Play/Pause, Next
 /// - App logo cached and passed as [MediaItem.artUri]
-/// - Tagged and labeled: "القران العظيم"
+/// - Tagged and labeled in the app language
 /// - Swipe-to-dismiss support: `androidStopForegroundOnPause: true` + [onNotificationDeleted] -> stops audio.
 class QuranAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
@@ -49,9 +50,9 @@ class QuranAudioHandler extends BaseAudioHandler
 
       await AudioService.init(
         builder: () => instance,
-        config: const AudioServiceConfig(
+        config: AudioServiceConfig(
           androidNotificationChannelId: 'com.recitequran.app.audio',
-          androidNotificationChannelName: 'القران العظيم',
+          androidNotificationChannelName: appL10n.quranTitle,
           androidNotificationOngoing: false,
           androidStopForegroundOnPause: true,
           androidNotificationIcon: 'mipmap/ic_launcher',
@@ -99,14 +100,14 @@ class QuranAudioHandler extends BaseAudioHandler
     if (_lastMediaItemId == itemId && duration == null) return;
     _lastMediaItemId = itemId;
 
-    final String surahName = QuranMetadata.getSurahNameArabic(surah);
-    final String verseLabel = 'سورة $surahName - الآية $ayah';
+    final l10n = appL10n;
+    final String verseLabel = l10n.surahAndVerse(l10n.surahName(surah), ayah);
 
     final item = MediaItem(
       id: itemId,
-      album: 'القران العظيم',
+      album: l10n.quranTitle,
       title: verseLabel,
-      displayTitle: 'القران العظيم',
+      displayTitle: l10n.quranTitle,
       displaySubtitle: verseLabel,
       duration: duration,
       artUri: _cachedArtUri,
