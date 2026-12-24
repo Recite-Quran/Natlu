@@ -634,7 +634,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           () => _initStatus = (l) => l.splashLoadingMushaf,
         );
       }
-      MushafProvider.instance.preloadData();
+      unawaited(MushafProvider.instance.loadData());
       final initialSurah = AppState.instance.lastSurah;
       final initialAyah = AppState.instance.lastAyah;
 

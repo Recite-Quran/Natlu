@@ -1,785 +1,323 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
-import '../core/highlighting_controller.dart';
 import '../ui/widgets/tap_here_label.dart';
 
-/// Ultra-lightweight, zero-allocation single-pass overlay/underlay painters
-/// for Surah headers, Ayah audio indicators, and Tajweed tutorial tooltips.
-class MushafOverlays {
-  MushafOverlays._();
+/// What the pages of the Mushaf follow. A change repaints only the thin layer
+/// that shows it: no widget is rebuilt and the text is not drawn again.
+class MushafLive {
+  MushafLive(TickerProvider vsync)
+    : spin = AnimationController(
+        vsync: vsync,
+        duration: const Duration(seconds: 1),
+      );
 
-  static final Paint _headerFillPaint = Paint()..style = PaintingStyle.fill;
-  static final Paint _headerBorderPaint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 0.8;
-  static final Paint _highlightFillPaint = Paint()..style = PaintingStyle.fill;
+  /// The page the reader is on.
+  final ValueNotifier<int> page = ValueNotifier(1);
 
-  static final Paint _ringPaint = Paint()..style = PaintingStyle.stroke;
-  static final Paint _goldPaint = Paint()..style = PaintingStyle.fill;
-  static final Paint _wordFillPaint = Paint()
-    ..style = PaintingStyle.fill
-    ..isAntiAlias = true;
-  static final Paint _wordEraserStrokePaint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..strokeJoin = StrokeJoin.round
-    ..isAntiAlias = true;
-  static final Paint _wordEraserFillPaint = Paint()
-    ..style = PaintingStyle.fill
-    ..isAntiAlias = true;
+  /// The first and last page on screen, and whether the pager is at rest.
+  final ValueNotifier<({int first, int last, bool atRest})> window =
+      ValueNotifier((first: 1, last: 1, atRest: true));
 
-  static final Paint _tooltipBgPaint = Paint()..style = PaintingStyle.fill;
-  static const Radius _tooltipRadius = Radius.circular(4);
-  static const Radius _highlightCornerRadius = Radius.circular(1.5);
+  /// The selected ayah and, while someone recites, its current word (from 0).
+  final ValueNotifier<({int surah, int ayah, int? word})?> cursor =
+      ValueNotifier(null);
 
-  static final Expando<_PageWordLayoutCache> _pageWordCaches =
-      Expando<_PageWordLayoutCache>();
+  /// The ayah that is playing, or still loading.
+  final ValueNotifier<({int surah, int ayah, bool loading})?> audio =
+      ValueNotifier(null);
 
-  static _PageWordLayoutCache _getLayoutCache(
-      QvpPage page, QvpLayout? layout) {
-    final l = layout ?? page.currentLayout ?? page.readLayout();
-    final cached = _pageWordCaches[page];
-    if (cached == null || cached.layout != l) {
-      final cache = _PageWordLayoutCache.fromPage(page, l);
-      _pageWordCaches[page] = cache;
-      return cache;
+  /// The words of the current page that wear a "Tap here" badge.
+  final ValueNotifier<List<int>> badges = ValueNotifier(const []);
+
+  /// Turns the arc around the number of a loading ayah.
+  final AnimationController spin;
+
+  void dispose() {
+    for (final value in [page, window, cursor, audio, badges]) {
+      value.dispose();
     }
-    return cached;
+    spin.dispose();
+  }
+}
+
+extension MushafPageRects on QvpPage {
+  /// Where [word] is, in the page's layout coordinates.
+  Rect wordRect(int word) {
+    final box = wordBoundsView(word);
+    return Rect.fromLTRB(box.x0, box.y0, box.x1, box.y1);
+  }
+}
+
+/// A layer over or under the text of [page], drawn in the page's own layout
+/// coordinates.
+abstract class MushafLayer extends CustomPainter {
+  MushafLayer(
+    this.page,
+    this.view,
+    this.live,
+    this.colors,
+    List<Listenable> follows,
+  ) : super(repaint: Listenable.merge([view, ...follows]));
+
+  final QvpPage page;
+  final QvpViewController view;
+  final MushafLive live;
+  final ThemeColors colors;
+
+  void paintPage(Canvas canvas, QvpLayout layout);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final layout = page.currentLayout;
+    if (page.isDisposed || layout == null) return;
+    canvas.save();
+    canvas.translate(view.offsetX, view.offsetY);
+    canvas.scale(view.scale);
+    paintPage(canvas, layout);
+    canvas.restore();
   }
 
-  /// Single-pass underlay: Paints elegant modern cards behind Surah titles.
-  static void paintSurahHeaders(
-    Canvas canvas,
+  @override
+  bool shouldRepaint(MushafLayer old) =>
+      old.page != page || old.live != live || old.colors != colors;
+}
+
+/// One line of an ayah: its band, its word numbers from right to left, and the
+/// edges between them ([edges] has one more entry than [words]).
+typedef _AyahLine = ({Rect band, List<int> words, List<double> edges});
+
+/// Under the text: the cards behind the surah titles, and the bands of the
+/// selected ayah and its current word.
+class MushafUnderlay extends MushafLayer {
+  MushafUnderlay(
     QvpPage page,
-    QvpLayout? layout, {
-    required bool isDark,
-    required ThemeColors colors,
-  }) {
-    if (page.isDisposed) return;
-    final headers = page.surahHeadersView();
-    if (headers.isEmpty) return;
+    QvpViewController view,
+    MushafLive live,
+    ThemeColors colors,
+  ) : super(page, view, live, colors, [live.cursor]);
 
-    final l = layout ?? page.readLayout() ?? page.currentLayout;
-    if (l == null) return;
+  static const Radius _corner = Radius.circular(1.5);
 
-    final double contentW = l.contentW;
+  /// The lines last drawn: the current word moves many times over one ayah.
+  List<_AyahLine> _lines = const [];
+  (QvpLayout, int, int)? _linesOf;
 
-    _headerFillPaint.color = isDark
-        ? colors.surfaceHigh.withValues(alpha: 0.85)
-        : colors.surfaceHigh;
-
-    _headerBorderPaint.color = isDark
-        ? colors.gold.withValues(alpha: 0.20)
-        : colors.gold.withValues(alpha: 0.30);
-
-    for (final h in headers) {
-      final double top = h.y1 > h.y0 ? h.y0 : (h.titleY0 - 6.0);
-      final double bottom = h.y1 > h.y0 ? h.y1 : (h.titleY1 + 6.0);
-      if (bottom <= top) continue;
-
-      final double left = (h.x1 > h.x0 && h.x0 >= 0) ? h.x0 : 0.0;
-      final double right = (h.x1 > h.x0 && h.x1 <= contentW) ? h.x1 : contentW;
-
-      final rect = Rect.fromLTRB(left, top, right, bottom);
-      canvas.drawRect(rect, _headerFillPaint);
-      canvas.drawLine(
-          Offset(left, top), Offset(right, top), _headerBorderPaint);
-      canvas.drawLine(
-          Offset(left, bottom), Offset(right, bottom), _headerBorderPaint);
+  @override
+  void paintPage(Canvas canvas, QvpLayout layout) {
+    final bool isDark = AppState.instance.isDarkMode;
+    final card = Paint()
+      ..color = colors.surfaceHigh.withValues(alpha: isDark ? 0.85 : 1);
+    final border = Paint()
+      ..color = colors.gold.withValues(alpha: isDark ? 0.20 : 0.30)
+      ..strokeWidth = 0.8;
+    for (final h in page.surahHeadersView()) {
+      final rect = Rect.fromLTRB(h.x0, h.y0, h.x1, h.y1);
+      canvas.drawRect(rect, card);
+      canvas.drawLine(rect.topLeft, rect.topRight, border);
+      canvas.drawLine(rect.bottomLeft, rect.bottomRight, border);
     }
-  }
 
-  /// Single-pass underlay: Paints continuous Ayah background highlight box
-  /// and current waited word beacon band matching the official quran-engine specification.
-  /// Evaluated words (green/yellow/red) do NOT have background highlight bands —
-  /// only the word's text changes color via [paintWordColorHighlights].
-  static void paintAyahHighlights(
-    Canvas canvas,
-    QvpPage page,
-    QvpLayout? layout, {
-    required HighlightingController controller,
-    required AppState app,
-    required bool isRecording,
-  }) {
-    if (page.isDisposed) return;
-
-    // 1. Resolve Active Ayah Coordinate (surah, ayah)
-    final coord = controller.activeAyahCoordinate;
-    final int activeSurah = coord?.$1 ?? 0;
-    final int activeAyah = coord?.$2 ?? 0;
-
-    if (activeSurah == 0 || activeAyah == 0) return;
-
-    final cache = _getLayoutCache(page, layout);
-    final wordsByAyah = cache.wordsByAyah;
-    final activeWords = wordsByAyah[(activeSurah, activeAyah)];
-    if (activeWords == null || activeWords.isEmpty) return;
+    final cursor = live.cursor.value;
+    if (cursor == null) return;
+    final key = (layout, cursor.surah, cursor.ayah);
+    if (_linesOf != key) {
+      _linesOf = key;
+      _lines = _linesOfAyah(cursor.surah, cursor.ayah);
+    }
 
     final palette = QuranHighlightPalette.fromTheme(
-      colors: app.colors,
-      isDark: app.isDarkMode,
+      colors: colors,
+      isDark: isDark,
     );
-
-    // 2. Resolve Active / Waited Lead Word on this page with zero FFI calls.
-    int? activeWordPageIdx;
-    final bool isSessionActive =
-        isRecording || controller.isAudioActive || controller.isRemoteReciting;
-    if (isSessionActive) {
-      final maxWordOnPage =
-          cache.maxWordPerAyah[(activeSurah, activeAyah)] ?? 0;
-      if (maxWordOnPage > 0) {
-        final leadW0 = controller.getLeadWordIndex(
-          surah: activeSurah,
-          ayah: activeAyah,
-          totalWords: maxWordOnPage,
-          isRecording: isRecording,
+    final fill = Paint();
+    for (final (:band, :words, :edges) in _lines) {
+      void part(double left, double right, Color color) {
+        if (right <= left) return;
+        final start = left == band.left ? _corner : Radius.zero;
+        final end = right == band.right ? _corner : Radius.zero;
+        canvas.drawRRect(
+          RRect.fromLTRBAndCorners(
+            left,
+            band.top,
+            right,
+            band.bottom,
+            topLeft: start,
+            bottomLeft: start,
+            topRight: end,
+            bottomRight: end,
+          ),
+          fill..color = color,
         );
-        if (leadW0 != null) {
-          final targetWord1Based = leadW0 + 1;
-          for (final w in activeWords) {
-            if (w.word == targetWord1Based) {
-              activeWordPageIdx = w.index;
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    // 3. Render continuous line boxes for the active ayah:
-    // - Waited word has leadWordBand.
-    // - All other words of the active ayah have activeAyahBand.
-    // - Evaluated words do NOT have green/yellow/red background bands.
-    final lines = cache.lineGeometriesFor(page, activeSurah, activeAyah);
-    if (lines.isEmpty) return;
-
-    for (final line in lines) {
-      final rects = line.wordRects;
-      final k = rects.length;
-      if (k == 0) continue;
-
-      // Fast path: if the awaited word is not on this line, draw the entire ayah line in 1 call.
-      int activeWordIdx = -1;
-      if (activeWordPageIdx != null) {
-        for (var j = 0; j < k; j++) {
-          if (rects[j].word.index == activeWordPageIdx) {
-            activeWordIdx = j;
-            break;
-          }
-        }
       }
 
-      if (activeWordIdx == -1) {
-        _highlightFillPaint.color = palette.activeAyahBand;
-        canvas.drawRRect(line.outerRRect, _highlightFillPaint);
-        continue;
-      }
-
-      // The awaited word is on this line: render split runs with zero overlap and zero gap.
-      final top = line.outerRRect.top;
-      final bottom = line.outerRRect.bottom;
-      final left = line.outerRRect.left;
-      final right = line.outerRRect.right;
-
-      if (k == 1) {
-        _highlightFillPaint.color = palette.leadWordBand;
-        canvas.drawRRect(line.outerRRect, _highlightFillPaint);
-      } else if (activeWordIdx == 0) {
-        final splitX = rects[0].rect.left;
-        _highlightFillPaint.color = palette.leadWordBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(splitX, top, right, bottom),
-            topRight: _highlightCornerRadius,
-            bottomRight: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
-        _highlightFillPaint.color = palette.activeAyahBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(left, top, splitX, bottom),
-            topLeft: _highlightCornerRadius,
-            bottomLeft: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
-      } else if (activeWordIdx == k - 1) {
-        final splitX = rects[k - 1].rect.right;
-        _highlightFillPaint.color = palette.activeAyahBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(splitX, top, right, bottom),
-            topRight: _highlightCornerRadius,
-            bottomRight: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
-        _highlightFillPaint.color = palette.leadWordBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(left, top, splitX, bottom),
-            topLeft: _highlightCornerRadius,
-            bottomLeft: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
+      final int word = words.indexOf((cursor.word ?? -1) + 1);
+      if (word < 0) {
+        part(band.left, band.right, palette.activeAyahBand);
       } else {
-        final splitRight = rects[activeWordIdx].rect.right;
-        final splitLeft = rects[activeWordIdx].rect.left;
-        _highlightFillPaint.color = palette.activeAyahBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(splitRight, top, right, bottom),
-            topRight: _highlightCornerRadius,
-            bottomRight: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
-        _highlightFillPaint.color = palette.leadWordBand;
-        canvas.drawRect(
-          Rect.fromLTRB(splitLeft, top, splitRight, bottom),
-          _highlightFillPaint,
-        );
-        _highlightFillPaint.color = palette.activeAyahBand;
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromLTRB(left, top, splitLeft, bottom),
-            topLeft: _highlightCornerRadius,
-            bottomLeft: _highlightCornerRadius,
-          ),
-          _highlightFillPaint,
-        );
+        part(band.left, edges[word + 1], palette.activeAyahBand);
+        part(edges[word + 1], edges[word], palette.leadWordBand);
+        part(edges[word], band.right, palette.activeAyahBand);
       }
     }
   }
 
-  /// Single-pass overlay: Paints colored vector glyphs directly over base ink
-  /// ONLY for evaluated words (Right: green, Tajweed warning: yellow, Mistake: red).
-  ///
-  /// Text ink is pure vector fill with subpixel-exact placement from layoutPlacements:
-  /// zero blur, zero halation, zero FFI on recitation ticks, zero allocations.
-  static void paintWordColorHighlights(
-    Canvas canvas,
-    QvpPage page,
-    QvpLayout? layout, {
-    required HighlightingController controller,
-    required AppState app,
-    required bool isRecording,
-  }) {
-    if (page.isDisposed) return;
-
-    final coord = controller.activeAyahCoordinate;
-    final int activeSurah = coord?.$1 ?? 0;
-    final int activeAyah = coord?.$2 ?? 0;
-
-    final cache = _getLayoutCache(page, layout);
-    final l = cache.layout;
-    if (l == null) return;
-    final wordsByAyah = cache.wordsByAyah;
-
-    final c = app.colors;
-    final double ls = l.scale;
-    final double ox = l.offsetX;
-    final double oy = l.offsetY;
-
-    final palette = QuranHighlightPalette.fromTheme(
-      colors: c,
-      isDark: app.isDarkMode,
+  /// The bands are as high as the engine's line slots, so those of one ayah meet
+  /// between the lines and fill one shape.
+  List<_AyahLine> _linesOfAyah(int surah, int ayah) {
+    final words = [
+      for (final w in page.words)
+        if (w.surah == surah && w.ayah == ayah) w,
+    ];
+    if (words.isEmpty) return const [];
+    final bands = page.wordBandsView(
+      [for (final w in words) w.index],
+      padX: 0,
+      padY: 0,
     );
-    // What is behind the words: the page itself is transparent over c.bg. Any
-    // other colour here leaves a halo around every recited word.
-    final Color defaultBg = c.bg;
-    final Color activeAyahBg = Color.alphaBlend(palette.activeAyahBand, c.bg);
-    final Color leadWordBg = Color.alphaBlend(palette.leadWordBand, c.bg);
-    final int? leadWord =
-        isRecording || controller.isAudioActive || controller.isRemoteReciting
-        ? controller.getLeadWordIndex(
-            surah: activeSurah,
-            ayah: activeAyah,
-            totalWords:
-                cache.maxWordPerAyah[(activeSurah, activeAyah)] ?? 0,
-            isRecording: isRecording,
-          )
-        : null;
-    _wordEraserStrokePaint.strokeWidth = 0.65 / ls;
-
-    for (final entry in wordsByAyah.entries) {
-      final key = entry.key;
-      if (!controller.hasAyahHighlights(key.$1, key.$2)) {
-        continue;
-      }
-
-      final bool isActive = (key.$1 == activeSurah && key.$2 == activeAyah);
-      final ayahWords = entry.value;
-      for (final w in ayahWords) {
-        if (w.nPaths <= 0) continue;
-
-        final Color? color = QuranHighlightPalette.inkForVerdict(
-          controller.wordVerdict(w.surah, w.ayah, w.word - 1),
-          c,
-        );
-
-        if (color == null) continue;
-
-        final Color eraserColor = !isActive
-            ? defaultBg
-            : w.word - 1 == leadWord
-            ? leadWordBg
-            : activeAyahBg;
-        _wordEraserStrokePaint.color = eraserColor;
-        _wordEraserFillPaint.color = eraserColor;
-        _wordFillPaint.color = color;
-        QvpPlacement? curQ;
-        bool open = false;
-        final end = w.firstPath + w.nPaths;
-
-        for (var p = w.firstPath; p < end; p++) {
-          final q = cache.placementOfPath[p] ?? QvpPlacement.identity;
-          if (!open || curQ != q) {
-            if (open) canvas.restore();
-            canvas.save();
-            canvas.translate(ox + q.dx * ls, oy + q.dy * ls);
-            canvas.scale(ls * q.kx, ls * q.ky);
-            open = true;
-            curQ = q;
-          }
-          final path = page.path(p);
-          // 1. Wipe out underlying black raster ink & bilinear edge bleed:
-          canvas.drawPath(path, _wordEraserStrokePaint);
-          canvas.drawPath(path, _wordEraserFillPaint);
-          // 2. Draw pristine, crisp colored vector glyph:
-          canvas.drawPath(path, _wordFillPaint);
-        }
-        if (open) canvas.restore();
-      }
-    }
+    return [
+      for (final band in bands)
+        () {
+          final onLine = [
+            for (final w in words)
+              if (w.lineIndex == band.line) w,
+          ];
+          final rects = [for (final w in onLine) page.wordRect(w.index)];
+          return (
+            band: Rect.fromLTRB(band.x0, band.y0, band.x1, band.y1),
+            words: [for (final w in onLine) w.word],
+            edges: [
+              band.x1,
+              for (int i = 1; i < rects.length; i++)
+                (rects[i - 1].left + rects[i].right) / 2,
+              band.x0,
+            ],
+          );
+        }(),
+    ];
   }
+}
 
-  /// Single-pass overlay: Paints Ayah audio indicators (loading ring, stop icon).
-  ///
-  /// The rotating buffering arc is NOT painted here: it lives on an isolated
-  /// top layer driven only by the spinner controller, so its 60–120Hz ticks
-  /// repaint just that tiny painter instead of re-recording this whole page.
-  /// This painter redraws only when audio state actually changes (ring/icon).
-  static void paintAyahMarks(
-    Canvas canvas,
+/// Over the text: the rings of the ayah numbers, the stop button of the ayah that
+/// plays, and the "Tap here" badges.
+class MushafOverlay extends MushafLayer {
+  MushafOverlay(
     QvpPage page,
-    QvpLayout? layout, {
-    required AppState app,
-    required Color surfaceColor,
-    Color? neutralRingColor,
-    HighlightingController? controller,
-    bool paintNeutral = true,
-    bool paintActive = true,
-  }) {
-    if (page.isDisposed) return;
-    if (!paintNeutral && !paintActive) return;
-    if (!paintNeutral &&
-        (controller == null ||
-            controller.audioSurah == null ||
-            controller.audioAyah == null)) {
-      return;
-    }
-    final l = layout ?? page.currentLayout;
-    if (l == null) return;
+    QvpViewController view,
+    MushafLive live,
+    ThemeColors colors,
+  ) : super(page, view, live, colors, [live.audio, live.badges, live.page]);
 
-    final marks = page.ayahMarksView();
-    if (marks.isEmpty) return;
+  @override
+  void paintPage(Canvas canvas, QvpLayout layout) {
+    final ring = Paint()..style = PaintingStyle.stroke;
+    final fill = Paint();
+    final Color quiet = AppState.instance.isDarkMode
+        ? colors.textSecondary.withValues(alpha: 0.30)
+        : colors.muted.withValues(alpha: 0.35);
+    final audio = live.audio.value;
 
-    final Color greenBtnColor = app.colors.primary;
-
-    final ringColor = neutralRingColor ??
-        (app.isDarkMode
-            ? app.colors.textSecondary.withValues(alpha: 0.30)
-            : app.colors.muted.withValues(alpha: 0.35));
-
-    for (final m in marks) {
-      final bool isThisBuffering = paintActive &&
-          controller != null &&
-          controller.isAyahAudioBuffering(m.surah, m.ayah);
-      final bool isThisPlaying = paintActive &&
-          controller != null &&
-          controller.isAyahAudioPlaying(m.surah, m.ayah);
-
-      if (!isThisBuffering && !isThisPlaying && !paintNeutral) continue;
-
+    for (final m in page.ayahMarksView()) {
       final center = Offset(m.cx, m.cy);
-      final double customR = m.r * 0.80;
-
-      if (isThisBuffering) {
-        _headerFillPaint.color = surfaceColor;
-        canvas.drawCircle(center, customR - 0.5, _headerFillPaint);
-
-        _ringPaint.color = greenBtnColor;
-        _ringPaint.strokeWidth = 1.2;
-        canvas.drawCircle(center, customR, _ringPaint);
-      } else if (isThisPlaying) {
-        _headerFillPaint.color = surfaceColor;
-        canvas.drawCircle(center, customR - 0.5, _headerFillPaint);
-
-        _ringPaint.color = greenBtnColor;
-        _ringPaint.strokeWidth = 1.2;
-        canvas.drawCircle(center, customR, _ringPaint);
-
-        final double stopHalf = customR * 0.32;
-        _goldPaint.color = greenBtnColor;
+      final double radius = m.r * 0.80;
+      final bool isActive = audio?.surah == m.surah && audio?.ayah == m.ayah;
+      if (isActive) {
+        fill.color = colors.surfaceHigh;
+        canvas.drawCircle(center, radius - 0.5, fill);
+      }
+      ring
+        ..color = isActive ? colors.primary : quiet
+        ..strokeWidth = isActive ? 1.2 : 1.0;
+      canvas.drawCircle(center, radius, ring);
+      if (isActive && !audio!.loading) {
+        final double side = radius * 0.64;
         canvas.drawRRect(
           RRect.fromRectAndRadius(
-            Rect.fromCenter(
-              center: center,
-              width: stopHalf * 2,
-              height: stopHalf * 2,
-            ),
-            Radius.circular(stopHalf * 0.25),
+            Rect.fromCenter(center: center, width: side, height: side),
+            Radius.circular(side / 8),
           ),
-          _goldPaint,
+          fill..color = colors.primary,
         );
-      } else if (paintNeutral) {
-        // Normal state: ring color stays strictly consistent and neutral.
-        // It NEVER changes color on completion or during recitation highlighting.
-        _ringPaint.color = ringColor;
-        _ringPaint.strokeWidth = 1.0;
-        canvas.drawCircle(center, customR, _ringPaint);
+      }
+    }
+    if (live.page.value == page.page) _paintBadges(canvas, layout.contentW);
+  }
+
+  /// "Tap here" under each yellow word of [MushafLive.badges]. Badges on one line
+  /// are pushed apart, then back inside the page.
+  void _paintBadges(Canvas canvas, double pageWidth) {
+    if (live.badges.value.isEmpty) return;
+    const double gap = 2, margin = 4;
+    final label = TapHereLabel.of(colors.onPrimary);
+    final double width = label.width;
+    final double height = (label.height + 2).roundToDouble();
+    final fill = Paint()..color = colors.gold;
+
+    final byLine = <int, List<Rect>>{};
+    for (final word in live.badges.value) {
+      (byLine[page.words[word].line] ??= []).add(page.wordRect(word));
+    }
+    for (final words in byLine.values) {
+      words.sort((a, b) => a.center.dx.compareTo(b.center.dx));
+      final lefts = [for (final w in words) w.center.dx - width / 2];
+      for (int i = 1; i < lefts.length; i++) {
+        final double overlap = lefts[i - 1] + width + gap - lefts[i];
+        if (overlap <= 0) continue;
+        lefts[i - 1] -= overlap / 2;
+        lefts[i] += overlap / 2;
+      }
+      for (int i = 1; i < lefts.length; i++) {
+        lefts[i] = math.max(lefts[i], lefts[i - 1] + width + gap);
+      }
+      double shift = math.min(0, pageWidth - margin - width - lefts.last);
+      shift = math.max(shift, margin - lefts.first);
+      for (int i = 0; i < lefts.length; i++) {
+        final at = Offset(
+          (lefts[i] + shift).roundToDouble(),
+          (words[i].bottom + 3).roundToDouble(),
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            at & Size(width, height),
+            const Radius.circular(4),
+          ),
+          fill,
+        );
+        label.paint(canvas, at + const Offset(0, 1));
       }
     }
   }
+}
 
-  /// Single-pass overlay: Paints onboarding Tajweed tutorial tooltip ("اضغط هنا") beneath yellow words.
-  static void paintTajweedTooltip(
-    Canvas canvas,
-    Size size,
+/// The turning arc on the number of a loading ayah, alone in its layer because it
+/// is drawn in every frame.
+class MushafSpinner extends MushafLayer {
+  MushafSpinner(
     QvpPage page,
-    QvpLayout? layout, {
-    required AppState app,
-    required Color goldColor,
-    required List<int> yellowWords,
-  }) {
-    if (app.hasClickedTajweedWord ||
-        app.currentMode != AppMode.tajweed ||
-        page.isDisposed ||
-        yellowWords.isEmpty) {
-      return;
-    }
+    QvpViewController view,
+    MushafLive live,
+    ThemeColors colors,
+  ) : super(page, view, live, colors, [live.audio, live.spin]);
 
-    final l = layout ?? page.currentLayout ?? page.readLayout();
-    if (l == null) return;
-
-    final textPainter = TapHereLabel.of(app.colors.onPrimary);
-    final tooltipWidth = textPainter.width;
-    final tooltipHeight = (textPainter.height + 2).roundToDouble();
-
-    final double maxW = l.contentW > 0 ? l.contentW : size.width;
-
-    // Badge geometry is cached per (page, layout, yellowWords) with zero full-page FFI calls.
-    if (!identical(page, _tooltipCachePage) ||
-        !identical(l, _tooltipCacheLayout) ||
-        !listEquals(yellowWords, _tooltipCacheWords)) {
-      _tooltipCachePage = page;
-      _tooltipCacheLayout = l;
-      _tooltipCacheWords = yellowWords;
-      _tooltipCacheBadges = _computeTooltipBadges(
-        page,
-        l,
-        yellowWords,
-        tooltipWidth: tooltipWidth,
-        tooltipHeight: tooltipHeight,
-        maxW: maxW,
+  @override
+  void paintPage(Canvas canvas, QvpLayout layout) {
+    final audio = live.audio.value;
+    if (audio == null || !audio.loading) return;
+    for (final m in page.ayahMarksView()) {
+      if (m.surah != audio.surah || m.ayah != audio.ayah) continue;
+      final double radius = m.r * 0.80;
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(m.cx, m.cy), radius: radius * 0.58),
+        live.spin.value * 2 * math.pi,
+        2.4,
+        false,
+        Paint()
+          ..color = colors.primary
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = math.max(radius * 0.18, 1.4 / view.scale),
       );
     }
-    final badges = _tooltipCacheBadges;
-    if (badges == null || badges.isEmpty) return;
-
-    _tooltipBgPaint.color = goldColor;
-    for (final (rawX, by) in badges) {
-      final double bx = rawX.roundToDouble();
-
-      final bgRect = RRect.fromLTRBR(
-        bx,
-        by,
-        bx + tooltipWidth,
-        by + tooltipHeight,
-        _tooltipRadius,
-      );
-
-      canvas.drawRRect(bgRect, _tooltipBgPaint);
-      textPainter.paint(canvas, Offset(bx, by + 1.0));
-    }
-  }
-
-  static QvpPage? _tooltipCachePage;
-  static QvpLayout? _tooltipCacheLayout;
-  static List<int>? _tooltipCacheWords;
-  static List<(double, double)>? _tooltipCacheBadges;
-
-  /// Resolves badge positions for the current yellow words: one badge per
-  /// ayah, placed beneath its first word's line, then spread apart so badges
-  /// never overlap and stay inside the content bounds.
-  static List<(double, double)> _computeTooltipBadges(
-    QvpPage page,
-    QvpLayout layout,
-    List<int> yellowWords, {
-    required double tooltipWidth,
-    required double tooltipHeight,
-    required double maxW,
-  }) {
-    final Set<int> seenAyahs = {};
-    final Map<int, List<int>> wordsByLine = {};
-    for (final wordIdx in yellowWords) {
-      if (wordIdx < 0 || wordIdx >= page.words.length) continue;
-      final w = page.words[wordIdx];
-      final ayahKey = QuranCoordinate.packAyahKey(w.surah, w.ayah);
-      if (seenAyahs.add(ayahKey)) {
-        final line = w.line;
-        (wordsByLine[line] ??= []).add(wordIdx);
-      }
-    }
-
-    const double minGap = 2.0;
-
-    final badges = <(double, double)>[];
-    for (final wordsOnLine in wordsByLine.values) {
-      final List<_BadgePosition> lineBadges = [];
-
-      for (final wordIdx in wordsOnLine) {
-        final box = page.wordBoxFast(wordIdx, layout: layout);
-        final double centerX = (box.x0 + box.x1) / 2.0;
-        final double idealX = centerX - tooltipWidth / 2.0;
-        final double tooltipY = (box.y1 + 1.0).roundToDouble();
-
-        lineBadges.add(_BadgePosition(x: idealX, y: tooltipY));
-      }
-
-      if (lineBadges.length > 1) {
-        lineBadges.sort((a, b) => a.x.compareTo(b.x));
-
-        for (int i = 0; i < lineBadges.length - 1; i++) {
-          final cur = lineBadges[i];
-          final next = lineBadges[i + 1];
-          if (cur.x + tooltipWidth + minGap > next.x) {
-            final overlap = (cur.x + tooltipWidth + minGap) - next.x;
-            cur.x -= overlap / 2.0;
-            next.x += overlap / 2.0;
-          }
-        }
-
-        for (int i = 1; i < lineBadges.length; i++) {
-          if (lineBadges[i].x < lineBadges[i - 1].x + tooltipWidth + minGap) {
-            lineBadges[i].x = lineBadges[i - 1].x + tooltipWidth + minGap;
-          }
-        }
-
-        if (lineBadges.last.x + tooltipWidth > maxW - 4.0) {
-          final shift = (lineBadges.last.x + tooltipWidth) - (maxW - 4.0);
-          for (final b in lineBadges) {
-            b.x -= shift;
-          }
-        }
-        if (lineBadges.first.x < 4.0) {
-          final shift = 4.0 - lineBadges.first.x;
-          for (final b in lineBadges) {
-            b.x += shift;
-          }
-        }
-      } else if (lineBadges.isNotEmpty) {
-        lineBadges.first.x = lineBadges.first.x
-            .clamp(4.0, maxW - tooltipWidth - 4.0)
-            .roundToDouble();
-      }
-
-      for (final badge in lineBadges) {
-        badges.add((badge.x, badge.y));
-      }
-    }
-    return badges;
-  }
-}
-
-class _BadgePosition {
-  double x;
-  final double y;
-  _BadgePosition({required this.x, required this.y});
-}
-
-class _LineHighlightGeometry {
-  final RRect outerRRect;
-  final List<({QvpWordInfo word, Rect rect})> wordRects;
-
-  const _LineHighlightGeometry({
-    required this.outerRRect,
-    required this.wordRects,
-  });
-}
-
-class _PageWordLayoutCache {
-  final QvpLayout? layout;
-  final Map<(int, int), List<QvpWordInfo>> wordsByAyah;
-  final Map<(int, int), int> maxWordPerAyah;
-  final Map<int, QvpPlacement> placementOfPath;
-  final Map<(int, int), List<_LineHighlightGeometry>> _lineGeometriesCache = {};
-
-  _PageWordLayoutCache._({
-    required this.layout,
-    required this.wordsByAyah,
-    required this.maxWordPerAyah,
-    required this.placementOfPath,
-  });
-
-  factory _PageWordLayoutCache.fromPage(QvpPage page,
-      [QvpLayout? currentLayout]) {
-    final wordsByAyah = <(int, int), List<QvpWordInfo>>{};
-    final maxWordPerAyah = <(int, int), int>{};
-    for (final w in page.words) {
-      final key = (w.surah, w.ayah);
-      (wordsByAyah[key] ??= []).add(w);
-      final currentMax = maxWordPerAyah[key] ?? 0;
-      if (w.word > currentMax) {
-        maxWordPerAyah[key] = w.word;
-      }
-    }
-
-    final placementOfPath = <int, QvpPlacement>{};
-    if (!page.isDisposed) {
-      try {
-        final draws = page.layoutDrawList();
-        final places = page.layoutPlacements();
-        for (final d in draws) {
-          if (d.placement >= 0 && d.placement < places.length) {
-            placementOfPath[d.path] = places[d.placement];
-          }
-        }
-      } catch (_) {}
-    }
-
-    return _PageWordLayoutCache._(
-      layout: currentLayout,
-      wordsByAyah: wordsByAyah,
-      maxWordPerAyah: maxWordPerAyah,
-      placementOfPath: placementOfPath,
-    );
-  }
-
-  /// Lazily computes continuous midpoint-split line geometries for one ayah on demand,
-  /// using zero-FFI layout box math via [QvpPage.wordBoxView].
-  List<_LineHighlightGeometry> lineGeometriesFor(
-    QvpPage page,
-    int surah,
-    int ayah,
-  ) {
-    final ayahKey = (surah, ayah);
-    final existing = _lineGeometriesCache[ayahKey];
-    if (existing != null) return existing;
-
-    final ayahWords = wordsByAyah[ayahKey];
-    if (ayahWords == null || ayahWords.isEmpty) {
-      return _lineGeometriesCache[ayahKey] = const [];
-    }
-
-    final byLine = <int, List<QvpWordInfo>>{};
-    for (final w in ayahWords) {
-      (byLine[w.line] ??= []).add(w);
-    }
-
-    final list = <_LineHighlightGeometry>[];
-    for (final lineWords in byLine.values) {
-      if (lineWords.isEmpty) continue;
-      if (lineWords.length > 1) {
-        lineWords.sort((w1, w2) => w1.word.compareTo(w2.word));
-      }
-      final int k = lineWords.length;
-
-      final boxes = List<QvpBox>.generate(
-        k,
-        (i) => page.wordBoxFast(lineWords[i].index, layout: layout),
-      );
-
-      double lineX0 = double.infinity;
-      double lineX1 = double.negativeInfinity;
-      double lineY0 = double.infinity;
-      double lineY1 = double.negativeInfinity;
-
-      for (var i = 0; i < k; i++) {
-        final b = boxes[i];
-        if (b.x0 < lineX0) lineX0 = b.x0;
-        if (b.x1 > lineX1) lineX1 = b.x1;
-        if (b.y0 < lineY0) lineY0 = b.y0;
-        if (b.y1 > lineY1) lineY1 = b.y1;
-      }
-
-      if (lineX1 <= lineX0 || lineY1 <= lineY0) continue;
-
-      final outerRect = Rect.fromLTRB(lineX0, lineY0, lineX1, lineY1);
-      final outerRRect =
-          RRect.fromRectAndRadius(outerRect, MushafOverlays._highlightCornerRadius);
-
-      final rects = <({QvpWordInfo word, Rect rect})>[];
-      for (var i = 0; i < k; i++) {
-        final w = lineWords[i];
-        final b = boxes[i];
-
-        final double right = (i == 0)
-            ? lineX1
-            : ((boxes[i - 1].x0 + b.x1) / 2.0).clamp(lineX0, lineX1);
-
-        final double left = (i == k - 1)
-            ? lineX0
-            : ((b.x0 + boxes[i + 1].x1) / 2.0).clamp(lineX0, lineX1);
-
-        final double minX = math.min(left, right);
-        final double maxX = math.max(left, right);
-        if (maxX > minX) {
-          rects.add((
-            word: w,
-            rect: Rect.fromLTRB(minX, lineY0, maxX, lineY1),
-          ));
-        }
-      }
-
-      list.add(_LineHighlightGeometry(
-        outerRRect: outerRRect,
-        wordRects: rects,
-      ));
-    }
-
-    return _lineGeometriesCache[ayahKey] = list;
-  }
-}
-
-/// Standalone extension providing zero-FFI layout box calculation on [QvpPage].
-/// Guarantees 100% decoupling from any vendor fork modifications to [QvpPage].
-extension QvpPageWordBoxExtension on QvpPage {
-  QvpBox wordBoxFast(int i, {double padY = 2.0, QvpLayout? layout}) {
-    final w = words[i];
-    final l = layout ?? currentLayout;
-    if (l != null && !l.reflowed) {
-      final dy = (w.lineIndex >= 0 && w.lineIndex < l.lineDy.length)
-          ? l.lineDy[w.lineIndex]
-          : 0.0;
-      final scale = l.scale;
-      return QvpBox(
-        id: i,
-        line: w.line,
-        x0: l.offsetX + w.x0 * scale,
-        y0: l.offsetY + (w.y0 + dy) * scale - padY,
-        x1: l.offsetX + w.x1 * scale,
-        y1: l.offsetY + (w.y1 + dy) * scale + padY,
-        color: 0,
-        radius: 0.0,
-      );
-    }
-    final b = wordBoundsView(i);
-    return QvpBox(
-      id: i,
-      line: w.line,
-      x0: b.x0,
-      y0: b.y0 - padY,
-      x1: b.x1,
-      y1: b.y1 + padY,
-      color: 0,
-      radius: 0.0,
-    );
   }
 }

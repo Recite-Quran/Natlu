@@ -89,7 +89,9 @@ self.addEventListener('install', (event) => {
         const batch = STATIC_PRECACHE.slice(i, i + batchSize);
         await Promise.allSettled(
           batch.map((url) =>
-            cache.add(url).catch((err) =>
+            // Asks the server again: files marked immutable keep their name when
+            // the app is updated, and an old engine breaks a new script.
+            cache.add(new Request(url, { cache: 'no-cache' })).catch((err) =>
               console.warn('[SW] Precache skipped:', url, err)
             )
           )

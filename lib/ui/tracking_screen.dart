@@ -909,6 +909,15 @@ class _MushafPageBadge extends StatefulWidget {
 }
 
 class _MushafPageBadgeState extends State<_MushafPageBadge> {
+  /// The number stands right on the bottom bar, below the last line of the page.
+  static const double _bottom = 58.5;
+
+  /// How much the bar grows when it shows its labels.
+  static const double _labelGrowth = 6;
+
+  /// While reciting the bar is short, so the number drops beside it.
+  static const double _drop = 31.5;
+
   late Listenable _badgeListenable;
 
   @override
@@ -977,9 +986,9 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
         return TweenAnimationBuilder<double>(
           tween: Tween<double>(
             end: drop
-                ? 33.0
+                ? _drop
                 : DockLabels.instance.value
-                ? -DockLabels.lift
+                ? -_labelGrowth
                 : 0.0,
           ),
           duration: reduceMotion ? Duration.zero : UiMotion.slow,
@@ -1010,7 +1019,7 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
             children: [
               Positioned(
                 left: pageLabelLeft,
-                bottom: safeBottom + 60.0,
+                bottom: safeBottom + _bottom,
                 child: badge,
               ),
             ],

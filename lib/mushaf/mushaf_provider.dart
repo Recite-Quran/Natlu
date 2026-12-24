@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
-import 'dart:ui' as ui;
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -13,14 +12,14 @@ import 'web/mushaf_web_storage.dart'
     if (dart.library.js_interop) 'web/mushaf_web_storage_web.dart'
     as web_storage;
 
-/// High-performance data provider for the Mushaf layout backed by pristine qvp_flutter.
-/// On Web, manages on-demand CDN streaming, IndexedDB persistence, and pre-rasterization.
-/// On Native, manages isolate archive extraction and local filesystem page access.
+/// Loads the Mushaf's pages and knows which ayah is on which page.
+///
+/// Native apps unpack the bundled pages once, in an isolate, and read them from
+/// disk. The web app downloads each page once and keeps it in IndexedDB.
 class MushafProvider {
   MushafProvider._();
   static final MushafProvider instance = MushafProvider._();
 
-  /// Canonical layout configuration for Quran Mushaf page view rendering and preloading.
   static const QvpViewLayout mushafLayout = QvpViewLayout(
     padTop: 0,
     padBottom: 0,
@@ -30,474 +29,239 @@ class MushafProvider {
     surahFrames: false,
   );
 
-  QvpEngine? _engine;
+  static const int _maxCachedPages = 8;
+
+  /// How many outlines one slice of [_warmPage] builds before it lets a frame run.
+  static const int _warmSlice = 64;
+
+  late final QvpEngine _engine;
   QvpAtlas? _atlas;
   bool _isReady = false;
-  bool _isLoading = false;
-  Completer<void>? _loadingCompleter;
-  String? _extractedPagesPath;
-  Future<void>? _extractFuture;
+  String? _pagesPath;
+  Future<void>? _loading, _extracting;
+  final Map<int, QvpPage> _pages = {};
+  final Map<int, Future<QvpPage?>> _pendingPages = {};
+  int _preloadEpoch = 0;
 
-
-  final ValueNotifier<bool> isPageScrolling = ValueNotifier<bool>(false);
   bool get isReady => _isReady;
-  QvpEngine get engine => _engine!;
   QvpAtlas get atlas => _atlas!;
 
-  Size? _lastViewportSize;
-  Size? get lastViewportSize => _lastViewportSize;
-  set lastViewportSize(Size? size) {
-    if (size != null && size.width > 0 && size.height > 0) {
-      _lastViewportSize = size;
-    }
+  /// Every live decoded page, by page number.
+  Map<int, QvpPage> get cachedPages => UnmodifiableMapView(_pages);
+
+  // ── Loading ──
+
+  Future<void> loadData() async {
+    if (_isReady) return;
+    await (_loading ??= _load().whenComplete(() {
+      _loading = null;
+    }));
   }
 
-  final LinkedHashMap<int, QvpPage> _pageCache = LinkedHashMap<int, QvpPage>();
-  final Map<int, Set<int>> _pageAyahKeys = {};
-  final Map<int, Size> _pageLayoutSizes = {};
-  static const int _maxCachedPages = 8;
-  final Map<int, Future<QvpPage?>> _pendingLoads = {};
-  int? _preloadingTargetPage;
-  Timer? _preloadTimer;
-
-  Future<void> _prepareNeighborPage(
-    int neighborPage,
-    int requestedForPage,
-    Size targetSize,
-    Color inkColor,
-    double dpr,
-  ) async {
-    if (!QuranMetadata.isValidPage(neighborPage)) return;
-    if (_preloadingTargetPage != requestedForPage) return;
-
-    QvpPage? page = getCachedPage(neighborPage);
-    if (page == null || page.isDisposed) {
-      page = await getPage(neighborPage);
-    }
-    if (page == null ||
-        page.isDisposed ||
-        _preloadingTargetPage != requestedForPage) {
-      return;
-    }
-
-    final spec = mushafLayout.toSpec(targetSize.width, targetSize.height);
-    if (page.currentLayout == null ||
-        _pageLayoutSizes[neighborPage] != targetSize) {
-      page.layout(spec);
-      _pageLayoutSizes[neighborPage] = targetSize;
-    }
-    QvpPageView.prepare(
-      page,
-      inkColor: inkColor,
-      surahFrames: mushafLayout.surahFrames,
-      dpr: dpr,
-    );
-  }
-
-  void preloadAdjacentPages(int pageNumber, [Size? viewportSize]) {
-    if (viewportSize != null &&
-        viewportSize.width > 0 &&
-        viewportSize.height > 0) {
-      lastViewportSize = viewportSize;
-    }
-
-    _preloadingTargetPage = pageNumber;
-
-    final targetSize = lastViewportSize;
-    if (targetSize == null || targetSize.width <= 0 || targetSize.height <= 0) {
-      return;
-    }
-
-    _preloadTimer?.cancel();
-    _preloadTimer = Timer(const Duration(milliseconds: 16), () async {
-      if (_preloadingTargetPage != pageNumber) return;
-
-      final currentInkColor = AppState.instance.colors.text;
-      final dpr = ui.PlatformDispatcher.instance.views.isNotEmpty
-          ? ui.PlatformDispatcher.instance.views.first.devicePixelRatio
-          : 1.0;
-
-      // Warm forward (+1) and backward (-1) neighbors concurrently in background
-      await Future.wait([
-        _prepareNeighborPage(
-          pageNumber + 1,
-          pageNumber,
-          targetSize,
-          currentInkColor,
-          dpr,
-        ),
-        _prepareNeighborPage(
-          pageNumber - 1,
-          pageNumber,
-          targetSize,
-          currentInkColor,
-          dpr,
-        ),
-      ]);
-    });
-  }
-
-  void preloadData({bool force = false}) {
-    if ((_isReady && !force) || _isLoading) return;
-    unawaited(loadData(force: force));
-  }
-
-
-  Future<void> _ensureExtracted({bool force = false}) {
-    if (kIsWeb || (_extractedPagesPath != null && !force)) {
-      return Future<void>.value();
-    }
-    final existing = _extractFuture;
-    if (existing != null) return existing;
-    final future = _doEnsureExtracted(force: force).whenComplete(() {
-      _extractFuture = null;
-    });
-    _extractFuture = future;
-    return future;
-  }
-
-  Future<void> _doEnsureExtracted({bool force = false}) async {
-    if (kIsWeb || (_extractedPagesPath != null && !force)) return;
+  Future<void> _load() async {
     try {
-      final appDir = await getApplicationSupportDirectory();
-      final dir = Directory('${appDir.path}/mushaf_pages');
-      final marker = File('${dir.path}/.extracted');
-      final atlasFile = File('${dir.path}/atlas.qva');
-      if (!force &&
-          await dir.exists() &&
-          await marker.exists() &&
-          await atlasFile.exists() &&
-          await atlasFile.length() > 0) {
-        _extractedPagesPath = dir.path;
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-          try {
-            await const MethodChannel('com.recitequran.app/storage')
-                .invokeMethod('excludeFromBackup', {'path': dir.path});
-          } catch (_) {}
-        }
-        return;
+      if (_atlas == null) {
+        if (kIsWeb) await QvpEngine.initWeb();
+        final engine = QvpEngine.open();
+        final bytes = await _read('atlas.qva');
+        if (bytes == null || bytes.isEmpty) throw StateError('No atlas.qva');
+        _atlas = engine.loadAtlas(bytes);
+        _engine = engine;
       }
-
-      // Remove any stale completion marker before re-extracting so a crash
-      // mid-extraction is guaranteed to re-extract on next launch.
-      if (await marker.exists()) {
-        try {
-          await marker.delete();
-        } catch (_) {}
-      }
-
-      final ByteData archiveData;
-      try {
-        archiveData = await rootBundle.load('assets/pages.tar.xz');
-      } catch (_) {
-        return;
-      }
-
-      final bytes = archiveData.buffer.asUint8List(
-        archiveData.offsetInBytes,
-        archiveData.lengthInBytes,
-      );
-      final targetPath = dir.path;
-      await compute(_extractTarXzIsolate, (bytes, targetPath));
-
-      if (await marker.exists() &&
-          await atlasFile.exists() &&
-          await atlasFile.length() > 0) {
-        _extractedPagesPath = targetPath;
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-          try {
-            await const MethodChannel('com.recitequran.app/storage')
-                .invokeMethod('excludeFromBackup', {'path': targetPath});
-          } catch (_) {}
-        }
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('Error extracting pages.tar.xz: $e');
-    }
-  }
-
-  static void _extractTarXzIsolate((Uint8List bytes, String targetPath) args) {
-    final tarBytes = XZDecoder().decodeBytes(args.$1);
-    final archive = TarDecoder().decodeBytes(tarBytes);
-    final outDir = Directory(args.$2);
-    if (!outDir.existsSync()) outDir.createSync(recursive: true);
-    for (final file in archive) {
-      if (file.isFile) {
-        final fileName = file.name.replaceAll(r'\', '/').split('/').last;
-        if (fileName.isEmpty) continue;
-        final out = File('${outDir.path}/$fileName');
-        out.writeAsBytesSync(file.content as List<int>);
-      }
-    }
-    File('${outDir.path}/.extracted').writeAsStringSync('ok');
-  }
-
-  /// Resolves the initial Mushaf page from explicit coordinates, saved page, or last position.
-  int resolveInitialPage({int? surah, int? ayah}) {
-    if (surah != null && surah > 0 && ayah != null && ayah > 0) {
-      final mapped = _atlas?.pageOf(surah, ayah);
-      if (mapped != null && QuranMetadata.isValidPage(mapped)) {
-        return mapped;
-      }
-    }
-    final cachedPage = AppState.instance.currentMushafPage.value;
-    if (cachedPage > 1 && QuranMetadata.isValidPage(cachedPage)) {
-      return cachedPage;
-    }
-    final app = AppState.instance;
-    final targetSurah = (surah != null && surah > 0) ? surah : app.lastSurah;
-    final targetAyah = ayah ?? app.lastAyah;
-    final mapped = _atlas?.pageOf(targetSurah, targetAyah) ??
-        _atlas?.pageOf(targetSurah, 1);
-    if (mapped != null && QuranMetadata.isValidPage(mapped)) {
-      return mapped;
-    }
-    return QuranMetadata.clampPage(cachedPage);
-  }
-
-  Future<void> loadData({bool force = false}) async {
-    if (_isReady && !force) return;
-    if (_isLoading) {
-      await _loadingCompleter?.future;
-      return;
-    }
-    _isLoading = true;
-    _loadingCompleter = Completer<void>();
-
-    try {
-      if (kIsWeb) {
-        await QvpEngine.initWeb();
-        _engine ??= QvpEngine.open();
-
-        if (_atlas == null || force) {
-          var atlasBytes = await web_storage.getPageFromIndexedDb('atlas.qva');
-          if (atlasBytes == null || atlasBytes.isEmpty) {
-            atlasBytes = await web_storage.fetchPageFromCdn('atlas.qva');
-            if (atlasBytes != null && atlasBytes.isNotEmpty) {
-              unawaited(
-                  web_storage.savePageToIndexedDb('atlas.qva', atlasBytes));
-            }
-          }
-          if (atlasBytes != null && atlasBytes.isNotEmpty) {
-            _atlas = _engine!.loadAtlas(atlasBytes);
-          } else {
-            throw StateError(
-                'Mushaf atlas.qva could not be loaded from CDN or Cache');
-          }
-        }
-      } else {
-        _engine ??= QvpEngine.open();
-        await _ensureExtracted(force: force);
-        if (_atlas == null || force) {
-          final localAtlas = _extractedPagesPath != null
-              ? File('$_extractedPagesPath/atlas.qva')
-              : null;
-          if (localAtlas != null && await localAtlas.exists()) {
-            final atlasBytes = await localAtlas.readAsBytes();
-            _atlas = _engine!.loadAtlas(atlasBytes);
-          } else {
-            throw StateError(
-                'Mushaf atlas.qva not found at ${localAtlas?.path}');
-          }
-        }
-        // Pre-load the first visible page before marking ready so MushafView
-        // renders synchronously from _pageCache on its first frame.
-        await _loadPageInternal(resolveInitialPage());
-      }
+      // On native the first page is decoded before the Mushaf shows, so that it
+      // is there in the first frame. The web does not wait for its download.
+      final first = _loadPage(resolveInitialPage());
+      if (!kIsWeb) await first;
       _isReady = true;
-
-      if (kIsWeb) {
-        final initialPage =
-            QuranMetadata.clampPage(AppState.instance.currentMushafPage.value);
-        unawaited(getPage(initialPage));
-      }
     } catch (e, st) {
-      if (kDebugMode) debugPrint('Error loading MushafProvider QVP data: $e\n$st');
-    } finally {
-      _isLoading = false;
-      _loadingCompleter?.complete();
+      if (kDebugMode) debugPrint('Error loading the Mushaf: $e\n$st');
     }
+  }
+
+  /// The page to open: the last one shown, or else the page of the last ayah.
+  int resolveInitialPage() {
+    final app = AppState.instance;
+    final page = app.currentMushafPage.value;
+    if (page > 1 && QuranMetadata.isValidPage(page)) return page;
+    return _atlas?.pageOf(app.lastSurah, app.lastAyah) ??
+        _atlas?.pageOf(app.lastSurah, 1) ??
+        QuranMetadata.clampPage(page);
   }
 
   Future<QvpPage?> getPage(int pageNumber) async {
-    if (!_isReady) {
-      await loadData();
-    }
-    if (_engine == null) return null;
-
-    final cached = getCachedPage(pageNumber);
-    if (cached != null) return cached;
-
-    final pending = _pendingLoads[pageNumber];
-    if (pending != null) return pending;
-
-    final future = _loadPageInternal(pageNumber);
-    _pendingLoads[pageNumber] = future;
-    return future.whenComplete(() => _pendingLoads.remove(pageNumber));
+    await loadData();
+    return _atlas == null ? null : _loadPage(pageNumber);
   }
 
-  Future<QvpPage?> _loadPageInternal(int pageNumber) async {
-    final cached = _pageCache.remove(pageNumber);
-    if (cached != null && !cached.isDisposed) {
-      _pageCache[pageNumber] = cached;
-      return cached;
-    }
+  QvpPage? getCachedPage(int pageNumber) => _pages[pageNumber];
 
+  Future<QvpPage?> _loadPage(int pageNumber) async =>
+      _pages[pageNumber] ??
+      await (_pendingPages[pageNumber] ??= _decodePage(pageNumber).whenComplete(
+        () {
+          _pendingPages.remove(pageNumber);
+        },
+      ));
+
+  Future<QvpPage?> _decodePage(int pageNumber) async {
     try {
-      Uint8List? pageBytes;
-      if (kIsWeb) {
-        final key = QuranMetadata.formatPageKey(pageNumber);
-        pageBytes = await web_storage.getPageFromIndexedDb(key);
-        final unpaddedKey = '$pageNumber.qvp';
-        if ((pageBytes == null || pageBytes.isEmpty) && unpaddedKey != key) {
-          // Fallback check unpadded key
-          pageBytes = await web_storage.getPageFromIndexedDb(unpaddedKey);
-        }
-        if (pageBytes == null || pageBytes.isEmpty) {
-          pageBytes = await web_storage.fetchPageFromCdn(key);
-          if (pageBytes != null && pageBytes.isNotEmpty) {
-            unawaited(web_storage.savePageToIndexedDb(key, pageBytes));
-          }
-        }
-      } else {
-        File? localPage;
-        if (_extractedPagesPath != null) {
-          localPage = File(
-              '$_extractedPagesPath/${QuranMetadata.formatPageKey(pageNumber)}');
-        }
-        if (localPage == null || !(await localPage.exists())) {
-          await _ensureExtracted(force: true);
-          localPage = _extractedPagesPath != null
-              ? File(
-                  '$_extractedPagesPath/${QuranMetadata.formatPageKey(pageNumber)}')
-              : null;
-        }
-        if (localPage != null) {
-          try {
-            pageBytes = await localPage.readAsBytes();
-          } catch (_) {
-            pageBytes = null;
-          }
-        }
-      }
-
-      if (pageBytes != null && pageBytes.isNotEmpty) {
-        final page = _engine!.loadPage(pageBytes);
-        page.hide(Sel.kind(QvpKind.ayahMarkOrnament));
-        final currentInkColor = AppState.instance.colors.text;
-        page.setDefaultColor(currentInkColor);
-
-        while (_pageCache.length >= _maxCachedPages) {
-          final currentPage = AppState.instance.currentMushafPage.value;
-          int? evictKey;
-          int maxDistance = -1;
-          for (final k in _pageCache.keys) {
-            final distance = (k - currentPage).abs();
-            if (distance > maxDistance) {
-              maxDistance = distance;
-              evictKey = k;
-            }
-          }
-          if (evictKey != null &&
-              evictKey != pageNumber &&
-              (evictKey - currentPage).abs() > 2) {
-            final oldestPage = _pageCache.remove(evictKey);
-            oldestPage?.dispose();
-            _pageAyahKeys.remove(evictKey);
-            _pageLayoutSizes.remove(evictKey);
-          } else {
-            break;
-          }
-        }
-        _pageCache[pageNumber] = page;
-        final ayahKeys = <int>{};
-        for (final w in page.words) {
-          if (w.surah > 0 && w.ayah > 0) {
-            ayahKeys.add((w.surah << 16) | w.ayah);
-          }
-        }
-        _pageAyahKeys[pageNumber] = ayahKeys;
-        return page;
-      }
-      return null;
+      final bytes = await _read(QuranMetadata.formatPageKey(pageNumber));
+      if (bytes == null || bytes.isEmpty) return null;
+      final page = _engine.loadPage(bytes)
+        ..hide(Sel.kind(QvpKind.ayahMarkOrnament))
+        ..setDefaultColor(AppState.instance.colors.text);
+      _makeRoom();
+      return _pages[pageNumber] = page;
     } catch (e) {
-      if (kDebugMode) debugPrint('Error loading QVP page $pageNumber: $e');
+      if (kDebugMode) debugPrint('Error loading Mushaf page $pageNumber: $e');
       return null;
     }
   }
 
-  QvpPage? getCachedPage(int pageNumber) {
-    final page = _pageCache[pageNumber];
-    if (page != null && page.isDisposed) {
-      _pageCache.remove(pageNumber);
-      _pageAyahKeys.remove(pageNumber);
-      return null;
+  /// Drops the pages furthest from the reader, but never one within reach.
+  void _makeRoom() {
+    final current = AppState.instance.currentMushafPage.value;
+    int distance(int page) => (page - current).abs();
+    while (_pages.length >= _maxCachedPages) {
+      final furthest = _pages.keys.reduce(
+        (a, b) => distance(a) >= distance(b) ? a : b,
+      );
+      if (distance(furthest) <= 2) return;
+      _pages.remove(furthest)!.dispose();
     }
-    if (page != null) {
-      _pageCache.remove(pageNumber);
-      _pageCache[pageNumber] = page;
+  }
+
+  /// Warms the pages around [pageNumber], one at a time. During a swipe only the
+  /// direct neighbours are warmed; [settled] adds the next two, so that the
+  /// following swipe finds its pages already decoded.
+  Future<void> preloadAdjacentPages(
+    int pageNumber, {
+    required bool settled,
+  }) async {
+    final epoch = ++_preloadEpoch;
+    for (final offset in settled ? const [1, -1, 2, -2] : const [1, -1]) {
+      await _warmPage(pageNumber + offset, epoch);
+      if (epoch != _preloadEpoch) return;
     }
-    return page;
   }
 
-  (int surah, int ayah)? getFirstAyahOnPage(int pageNumber) {
-    if (!_isReady || _atlas == null) return null;
-    return _atlas!.pageRange(pageNumber)?.first;
+  /// Loads a page and builds its outlines in short slices on the UI isolate, so
+  /// its first paint has only to record them.
+  Future<void> _warmPage(int pageNumber, int epoch) async {
+    if (!QuranMetadata.isValidPage(pageNumber)) return;
+    final page = await getPage(pageNumber);
+    if (page == null) return;
+    for (int i = 0; i < page.nPaths; i++) {
+      if (i % _warmSlice == 0) {
+        await Future<void>.delayed(Duration.zero);
+        if (page.isDisposed || epoch != _preloadEpoch) return;
+      }
+      page.path(i);
+    }
   }
 
-  int? getDominantSurahOnPage(int pageNumber) {
-    if (!_isReady || _atlas == null) return null;
-    return _atlas!.pageRange(pageNumber)?.first.$1;
+  // ── Files ──
+
+  Future<Uint8List?> _read(String name) async {
+    if (kIsWeb) {
+      final saved = await web_storage.getPageFromIndexedDb(name);
+      if (saved != null && saved.isNotEmpty) return saved;
+      final bytes = await web_storage.fetchPageFromCdn(name);
+      if (bytes != null && bytes.isNotEmpty) {
+        unawaited(web_storage.savePageToIndexedDb(name, bytes));
+      }
+      return bytes;
+    }
+    if (_pagesPath == null || !await File('$_pagesPath/$name').exists()) {
+      await (_extracting ??= _extract(force: _pagesPath != null).whenComplete(
+        () {
+          _extracting = null;
+        },
+      ));
+    }
+    return _pagesPath == null ? null : File('$_pagesPath/$name').readAsBytes();
   }
 
-  static int _compareCoords((int, int) a, (int, int) b) =>
-      a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2);
+  /// Unpacks the bundled pages, unless an earlier launch did ([force] does it
+  /// again), and sets [_pagesPath] once they are complete.
+  Future<void> _extract({required bool force}) async {
+    try {
+      final path =
+          '${(await getApplicationSupportDirectory()).path}/mushaf_pages';
+      final marker = File('$path/.extracted');
+      final atlas = File('$path/atlas.qva');
+      Future<bool> isComplete() async =>
+          await marker.exists() &&
+          await atlas.exists() &&
+          await atlas.length() > 0;
+
+      if (force || !await isComplete()) {
+        // Without the marker, a crash half way unpacks again on the next launch.
+        if (await marker.exists()) await marker.delete();
+        final data = await rootBundle.load('assets/pages.tar.xz');
+        await compute(_unpack, (Uint8List.sublistView(data), path));
+        if (!await isComplete()) return;
+      }
+      _pagesPath = path;
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await const MethodChannel(
+          'com.recitequran.app/storage',
+        ).invokeMethod('excludeFromBackup', {'path': path});
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error unpacking pages.tar.xz: $e');
+    }
+  }
+
+  static void _unpack((Uint8List archive, String path) args) {
+    final (bytes, path) = args;
+    Directory(path).createSync(recursive: true);
+    for (final file in TarDecoder().decodeBytes(
+      XZDecoder().decodeBytes(bytes),
+    )) {
+      final name = file.name.replaceAll(r'\', '/').split('/').last;
+      if (!file.isFile || name.isEmpty) continue;
+      File('$path/$name').writeAsBytesSync(file.content as List<int>);
+    }
+    File('$path/.extracted').writeAsStringSync('ok');
+  }
+
+  // ── Where an ayah is ──
+
+  int? getPageForAyah(int surah, int ayah) =>
+      _isReady ? _atlas!.pageOf(surah, ayah) : null;
+
+  (int surah, int ayah)? getFirstAyahOnPage(int pageNumber) =>
+      _isReady ? _atlas!.pageRange(pageNumber)?.first : null;
+
+  int? getDominantSurahOnPage(int pageNumber) =>
+      getFirstAyahOnPage(pageNumber)?.$1;
 
   bool isAyahOnPage({
     required int pageNumber,
     required int surah,
     required int ayah,
   }) {
-    if (!_isReady ||
-        !QuranMetadata.isValidPage(pageNumber) ||
-        surah <= 0 ||
-        ayah <= 0) {
-      return false;
-    }
-    final page = _pageCache[pageNumber];
-    if (page != null && !page.isDisposed) {
-      final cachedKeys = _pageAyahKeys[pageNumber];
-      if (cachedKeys != null && cachedKeys.isNotEmpty) {
-        return cachedKeys.contains((surah << 16) | ayah);
-      }
-    }
-    final range = _atlas?.pageRange(pageNumber);
-    if (range != null) {
-      final coord = (surah, ayah);
-      return _compareCoords(coord, range.first) >= 0 &&
-          _compareCoords(coord, range.last) <= 0;
-    }
-    return _atlas?.pageOf(surah, ayah) == pageNumber;
+    if (!_isReady || surah <= 0 || ayah <= 0) return false;
+    final range = _atlas!.pageRange(pageNumber);
+    if (range == null) return false;
+    final key = QuranCoordinate.packAyahKey(surah, ayah);
+    return key >= QuranCoordinate.packAyahKey(range.first.$1, range.first.$2) &&
+        key <= QuranCoordinate.packAyahKey(range.last.$1, range.last.$2);
   }
 
-  int? getPageForAyah(int surah, int ayah) {
-    if (!_isReady || _atlas == null) return null;
-    return _atlas!.pageOf(surah, ayah);
-  }
-
-  /// Persists the active coordinate (when an ayah is selected) and its mapped Mushaf page.
+  /// Saves the selected ayah and its page, preferring [preferredPage] when the
+  /// ayah is on it. Returns the page.
   int? syncPositionAndPage(int surah, int? ayah, {int? preferredPage}) {
-    if (ayah != null) {
-      AppState.instance.saveLastPosition(surah, ayah);
-    }
-    final int lookupAyah = ayah ?? 1;
-    final int? mappedPage = (preferredPage != null &&
-            isAyahOnPage(pageNumber: preferredPage, surah: surah, ayah: lookupAyah))
+    final app = AppState.instance;
+    if (ayah != null) app.saveLastPosition(surah, ayah);
+    final int lookup = ayah ?? 1;
+    final page =
+        preferredPage != null &&
+            isAyahOnPage(pageNumber: preferredPage, surah: surah, ayah: lookup)
         ? preferredPage
-        : getPageForAyah(surah, lookupAyah);
-    if (mappedPage != null) {
-      AppState.instance.saveMushafPage(mappedPage);
-    }
-    return mappedPage;
+        : getPageForAyah(surah, lookup);
+    if (page != null) app.saveMushafPage(page);
+    return page;
   }
 }

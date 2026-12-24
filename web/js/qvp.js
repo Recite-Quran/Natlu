@@ -22,6 +22,16 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     ZOOM_SNAP_HYSTERESIS: 0.03, ZOOM_QUANTUM: 0.01, REFLOW_RELAX: 0.5, REFLOW_MAX_STRETCH: 2, MAX_INK_HEIGHT: 4096 };
   /** The path kinds (QVP_KIND_*): what a path draws. */
   const KIND = { BODY: 0, MARK: 1, AYAH_NUMBER: 2, AYAH_MARK_ORNAMENT: 3, HEADER_INK: 4, ORNAMENT: 5, PAGE_NUMBER: 6, RUNNING_HEAD: 7, OTHER: 255 };
+  /** What part of a letter a selector or a query takes (QVP_LETTER_PART_*). `BODY_AND_DOTS` is every
+   * member at the letter's own offset; `MARKS` is every other member. */
+  const LETTER_PART = { ALL: 0, BODY_AND_DOTS: 1, MARKS: 2 };
+  // a part as the engine's code: a number passes through, so the engine refuses one above 2
+  const PART_NAMES = { all: 0, bodyAndDots: 1, marks: 2, ...LETTER_PART };
+  const partId = part => {
+    if (typeof part !== 'string') return part;
+    if (!(part in PART_NAMES)) throw new TypeError(`bad letter part ${part}: one of 'all', 'bodyAndDots', 'marks'`);
+    return PART_NAMES[part];
+  };
   /** The mark families (QVP_FAMILY_*) that a theme colours as one. */
   const FAMILY = { NONE: 0, DIACRITIC: 1, TANWIN: 2, DOTS: 3, WAQF: 4, SIFR: 5, SAJDAH: 6, READING_SIGN: 7 };
   /** The mark categories (QVP_CATEGORY_*). `engine.markCategory(mark)` gives a mark's. */
@@ -80,6 +90,16 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     kind: k => ({ selector: 13, a: idOf('kind', k) }),
     decoration: k => ({ selector: 14, a: idOf('decoration', k) }),
     decorationIndex: i => ({ selector: 15, a: i }),
+    // The letter selectors read the page's letter layer (`page.attachLetters`). With no layer
+    // they select nothing, and a rule added before the layer takes it when it comes.
+    /** a letter of a word: `part` is a `LETTER_PART` code or 'all', 'bodyAndDots', 'marks' */
+    letter: (w, l, part = 'all') => ({ selector: 16, a: w, b: l, c: partId(part) }),
+    /** the nth mark of a letter, in text order; dots count, a body never does */
+    letterMark: (w, l, n) => ({ selector: 17, a: w, b: l, c: n }),
+    /** every member of a letter whose path has that mark (an id or a name), a body stored as a mark included */
+    letterMarkNamed: (w, l, mark) => ({ selector: 18, a: w, b: l, c: markId(mark) }),
+    /** every path that draws one of the word's qpc characters `from` to `to` (code-point offsets, both included) */
+    wordChars: (w, from, to = from) => ({ selector: 19, a: w, b: from, c: to }),
   };
   const markId = m => idOf('mark', m);
 
@@ -210,6 +230,68 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     }
     /** Run `fn`, an engine call with inputs that may outgrow their regions, then free the
      * blocks it took. Nests: an inner call frees its own blocks only. */
+    /** Resolve a dress spec ({style, ayahMark, surahHeader, pageFrame, gap, bandGap,
+     * ayahMarkScale, pageFrameScale, lineArt, colors}), write it as a QvpDressSpec and give its
+     * address to `call`, with the colour triples alive across the call. */
+    _withDressSpec(set, { style = null, ayahMark = style, surahHeader = style, pageFrame = style, gap = 5, bandGap = 5, ayahMarkScale = 0, pageFrameScale = 1, lineArt = false, colors = [] } = {}, call) {
+      // An ornament is a non-negative integer index or an object with one, such as an entry
+      // of `set.list`. Anything else (an entry of `set.styles()`, NaN) is a caller's mistake.
+      const ornamentIndex = (v, key) => {
+        const i = typeof v === 'number' ? v : v !== null && typeof v === 'object' ? v.index : undefined;
+        if (!Number.isInteger(i) || i < 0) throw new TypeError(`dress: ${key} must be an ornament, its index or a style name`);
+        return i;
+      };
+      const index = (v, kind, key) => {
+        if (v === null || v === undefined) return NONE;
+        if (typeof v === 'string') { const o = set.find(kind, v); return o ? o.index : NONE; }
+        return ornamentIndex(v, key);
+      };
+      const ayah = index(ayahMark, 'ayah_mark', 'ayahMark'), header = index(surahHeader, 'surah_header', 'surahHeader'), frame = index(pageFrame, 'page_frame', 'pageFrame');
+      const triples = [];
+      colors.forEach(([o, part, colour], k) => triples.push(ornamentIndex(o, `colors[${k}]`), part, rgba(colour)));
+      const lineMask = lineArt === true ? 7 : Array.isArray(lineArt) ? lineArt.reduce((m, k) => m | (1 << ORNAMENT_KIND.indexOf(k)), 0) : 0;
+      return this._withInputs(() => {
+        // the colour triples first: a long list takes a new block, which can move the memory
+        const cp = triples.length ? this.putU32(Uint32Array.from(triples), IN.TRIPLES) : 0;
+        const s = this.scratch2 + 36864, d = this.dv();   // the dress spec (QvpDressSpec, 40 bytes)
+        d.setUint32(s, ayah, true); d.setUint32(s + 4, header, true); d.setUint32(s + 8, frame, true);
+        d.setFloat32(s + 12, gap, true); d.setFloat32(s + 16, bandGap, true); d.setFloat32(s + 20, ayahMarkScale, true); d.setFloat32(s + 24, pageFrameScale, true); d.setUint32(s + 28, lineMask, true);
+        d.setUint32(s + 32, cp, true); d.setUint32(s + 36, triples.length / 3, true);
+        return call(s);
+      });
+    }
+    /** An ornament display list as Path2D plus paint, in page units: [{path, color, kind,
+     * evenOdd, stroke, strokeWidth, part, placement}]. `fill` writes a QvpDressGeometry at the
+     * address it gets. A `placement` of QVP_NONE is null. */
+    _readOrnaments(fill) {
+      const P = typeof Path2D === 'function' ? Path2D : class { moveTo() {} lineTo() {} quadraticCurveTo() {} bezierCurveTo() {} closePath() {} };
+      const s = this.scratch;
+      fill(s);
+      const d = this.dv(), n = d.getUint32(s + 20, true);
+      if (!n) return [];
+      const opsPtr = d.getUint32(s, true), opsLen = d.getUint32(s + 4, true), ptsPtr = d.getUint32(s + 8, true), ptsLen = d.getUint32(s + 12, true), tabPtr = d.getUint32(s + 16, true);
+      const ops = new Uint8Array(this.mem.buffer, opsPtr, opsLen);
+      const pts = new Float32Array(this.mem.buffer, ptsPtr, ptsLen);
+      const t = new Uint32Array(this.mem.buffer.slice(tabPtr, tabPtr + n * 36));
+      const tf = new Float32Array(t.buffer);
+      const out = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const p = new P();
+        let o = t[i * 9], oe = o + t[i * 9 + 1], k = t[i * 9 + 2];
+        for (; o < oe; o++) {
+          switch (ops[o]) {
+            case 0: p.moveTo(pts[k], pts[k + 1]); k += 2; break;
+            case 1: p.lineTo(pts[k], pts[k + 1]); k += 2; break;
+            case 2: p.quadraticCurveTo(pts[k], pts[k + 1], pts[k + 2], pts[k + 3]); k += 4; break;
+            case 3: p.bezierCurveTo(pts[k], pts[k + 1], pts[k + 2], pts[k + 3], pts[k + 4], pts[k + 5]); k += 6; break;
+            case 4: p.closePath(); break;
+          }
+        }
+        const flags = t[i * 9 + 5], placement = t[i * 9 + 8];
+        out[i] = { path: p, color: t[i * 9 + 4], kind: ORNAMENT_KIND[flags & 0xff], evenOdd: !!(flags & 0x100), stroke: !!(flags & 0x200), strokeWidth: tf[i * 9 + 6], part: t[i * 9 + 7], placement: placement === NONE ? null : placement };
+      }
+      return out;
+    }
     _withInputs(fn) {
       const from = this._spill.length;
       try { return fn(); } finally { while (this._spill.length > from) { const b = this._spill.pop(); this.ex.qvp_dealloc(b.p, b.len); } }
@@ -276,6 +358,17 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       // a set the engine loaded but refuses to describe is freed, not leaked
       try { return new QvpOrnaments(this, h); } catch (e) { this.ex.qvp_ornaments_free(h); throw e; }
     }
+    /** A tajweed colour scheme (`draws/<scheme>.qtd` of @quran.ws/tajweed-schemes): a printed
+     * mushaf's colours, by word and letter. Optional: load one only to colour tajweed, and only the
+     * scheme the app offers. `page.styleTajweed(tajweed)` colours a page that has its letter layer. */
+    loadTajweed(bytes) {
+      const p = this.ex.qvp_alloc(bytes.length);
+      new Uint8Array(this.mem.buffer, p, bytes.length).set(bytes);
+      const h = this.ex.qvp_tajweed_load(p, bytes.length);
+      this.ex.qvp_dealloc(p, bytes.length);
+      if (!h) throw new Error('qvp_tajweed_load failed: not a QTD1 file, or a damaged one');
+      return new QvpTajweed(this, h);
+    }
     /** Load the ayahs `from` to `to` of `surah` from the pages that print them, in any order.
      * The passage copies what it needs, so the pages can be freed after this. Throws when an
      * ayah is missing or incomplete, a page is given twice, or the range has over 4,096 words. */
@@ -293,6 +386,18 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       const h = this.ex.qvp_passage_load_basmalah(p, n, surah);
       if (!h) throw new Error('qvp_passage_load_basmalah failed');
       return new QvpPassage(this, h, surah, 1);
+    }
+    /** Load the medallion that closes ayah `ayah` of `surah`, from whichever of the pages
+     * prints it. It lays out on one row and has no ayahs and no words. It sits on the baseline
+     * of the line its ayah ends on, so at the scale of the ayah's own layout it has the size it
+     * has after the ayah's last word. Lay the ayah out with `omitAyahMarks` to show it apart.
+     * It is the page's printed medallion, not a dress's marker. Throws when no page given
+     * prints it. */
+    loadAyahMark(pages, surah, ayah) {
+      const [p, n] = this._pageHandles(pages);
+      const h = this.ex.qvp_passage_load_ayah_mark(p, n, surah, ayah);
+      if (!h) throw new Error('qvp_passage_load_ayah_mark failed');
+      return new QvpPassage(this, h, surah, ayah);
     }
     /** the pages' handles as an array in wasm memory: [ptr, count]. A freed page throws here
      * (`page.h`), so none reaches the engine, where it would trap. */
@@ -331,6 +436,25 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     d.setUint8(at, s.selector); d.setUint32(at + 4, s.a >>> 0 || 0, true); d.setUint32(at + 8, s.b >>> 0 || 0, true); d.setUint32(at + 12, s.c >>> 0 || 0, true);
     return at;
   }
+  /** Write a letter query (QvpLetterQuery, 32 bytes on wasm32) at `at`: the scope's QvpTarget at 0
+   * (24 bytes), the code point at 24, the mark at 28 and the part at 29. `scope` is a target
+   * already resolved by the page (`page._target`); `text` the letter's character (one Unicode
+   * scalar, '' for any letter) or its code point (0 for any letter); `mark` an id or a name, 0
+   * for any; `part` as in `Sel.letter`. A string that is not one Unicode scalar throws. */
+  function writeLetterQuery(e, at, q, writeScope) {
+    const text = q.text ?? 0, mark = q.mark ?? 0;
+    let cp = text;
+    if (typeof text === 'string') {
+      const chars = [...text];
+      cp = chars.length ? text.codePointAt(0) : 0;
+      if (chars.length > 1 || (cp >= 0xd800 && cp <= 0xdfff)) throw new TypeError(`a letter query's text is one character, not ${JSON.stringify(text)}`);
+    }
+    const part = partId(q.part ?? 'all');
+    writeScope(at, q.scope ?? 'page');
+    const d = e.dv();
+    d.setUint32(at + 24, cp >>> 0, true); d.setUint8(at + 28, markId(mark)); d.setUint8(at + 29, part); d.setUint16(at + 30, 0, true);
+    return at;
+  }
   const HL_DEFAULT = { mode: 'band', height: 'lineSpacing', ink: DEFAULTS.HIGHLIGHT_INK, band: DEFAULTS.HIGHLIGHT_BAND, padX: DEFAULTS.HIGHLIGHT_PAD_X, padY: DEFAULTS.HIGHLIGHT_PAD_Y, radius: 0, seam: DEFAULTS.HIGHLIGHT_SEAM, ms: 0, layer: LAYER.HIGHLIGHT };
   function writeHl(e, at, st) {
     st = { ...HL_DEFAULT, ...st };
@@ -357,16 +481,12 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       this.e = engine; this._h = handle;
       const ex = engine.ex, s = engine.scratch;
       ex.qvp_page_info(handle, s);
-      let d = engine.dv();
+      const d = engine.dv();
       this.width = d.getFloat32(s, true); this.height = d.getFloat32(s + 4, true); this.page = d.getUint32(s + 8, true);
-      this.nLines = d.getUint32(s + 12, true); this.nAyahs = d.getUint32(s + 16, true); this.nWords = d.getUint32(s + 20, true); this.nPaths = d.getUint32(s + 24, true); this.nDecorations = d.getUint32(s + 28, true);
-      ex.qvp_geometry(handle, s);
-      d = engine.dv();
-      const opsPtr = d.getUint32(s, true), opsLen = d.getUint32(s + 4, true), ptsPtr = d.getUint32(s + 8, true), ptsLen = d.getUint32(s + 12, true), tabPtr = d.getUint32(s + 16, true), nPaths = d.getUint32(s + 20, true);
-      this.ops = new Uint8Array(engine.mem.buffer, opsPtr, opsLen).slice();
-      this.pts = new Float32Array(engine.mem.buffer.slice(ptsPtr, ptsPtr + ptsLen * 4));
-      this.table = new Uint32Array(engine.mem.buffer.slice(tabPtr, tabPtr + nPaths * 32));
-      this.paths = null;
+      this.nLines = d.getUint32(s + 12, true); this.nAyahs = d.getUint32(s + 16, true); this.nWords = d.getUint32(s + 20, true); this.nDecorations = d.getUint32(s + 28, true);
+      this._readGeometry();
+      // true once a letter layer is attached: the renderer then keys its draw list on the draw revision
+      this._letters = false;
       this.ornaments = null; this.ornamentsRevision = -1;
       this.words = Array.from({ length: this.nWords }, (_, i) => this._word(i));
       this.ayahs = Array.from({ length: this.nAyahs }, (_, i) => this._ayah(i));
@@ -376,6 +496,21 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       this.currentLayout = null;
       this._defaultInk = DEFAULTS.INK;
       engine._live.add(this);   // last: a page the engine refuses to describe is freed by loadPage, not by engine.free
+    }
+    /** Copy the path count, the outlines and the path table out of the engine, and drop the
+     * built paths. The page's load reads them, and so does a letter layer's attach, which adds
+     * its pieces after the page's own paths. */
+    _readGeometry() {
+      const e = this.e, ex = e.ex, s = e.scratch;
+      ex.qvp_page_info(this._h, s);
+      this.nPaths = e.dv().getUint32(s + 24, true);
+      ex.qvp_geometry(this._h, s);
+      const d = e.dv();
+      const opsPtr = d.getUint32(s, true), opsLen = d.getUint32(s + 4, true), ptsPtr = d.getUint32(s + 8, true), ptsLen = d.getUint32(s + 12, true), tabPtr = d.getUint32(s + 16, true), nPaths = d.getUint32(s + 20, true);
+      this.ops = new Uint8Array(e.mem.buffer, opsPtr, opsLen).slice();
+      this.pts = new Float32Array(e.mem.buffer.slice(ptsPtr, ptsPtr + ptsLen * 4));
+      this.table = new Uint32Array(e.mem.buffer.slice(tabPtr, tabPtr + nPaths * 32));
+      this.paths = null;
     }
     /** the engine's handle; a freed page has none */
     get h() { if (!this._h) throw new Error('QvpPage was freed'); return this._h; }
@@ -402,33 +537,9 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
      * dress). Replaces any previous
      * dress.
      */
-    dress(set, { style = null, ayahMark = style, surahHeader = style, pageFrame = style, gap = 5, bandGap = 5, ayahMarkScale = 0, pageFrameScale = 1, lineArt = false, colors = [] } = {}) {
-      // An ornament is a non-negative integer index or an object with one, such as an entry
-      // of `set.list`. Anything else (an entry of `set.styles()`, NaN) is a caller's mistake.
-      const ornamentIndex = (v, key) => {
-        const i = typeof v === 'number' ? v : v !== null && typeof v === 'object' ? v.index : undefined;
-        if (!Number.isInteger(i) || i < 0) throw new TypeError(`dress: ${key} must be an ornament, its index or a style name`);
-        return i;
-      };
-      const index = (v, kind, key) => {
-        if (v === null || v === undefined) return NONE;
-        if (typeof v === 'string') { const o = set.find(kind, v); return o ? o.index : NONE; }
-        return ornamentIndex(v, key);
-      };
-      const ayah = index(ayahMark, 'ayah_mark', 'ayahMark'), header = index(surahHeader, 'surah_header', 'surahHeader'), frame = index(pageFrame, 'page_frame', 'pageFrame');
-      const triples = [];
-      colors.forEach(([o, part, colour], k) => triples.push(ornamentIndex(o, `colors[${k}]`), part, rgba(colour)));
-      const lineMask = lineArt === true ? 7 : Array.isArray(lineArt) ? lineArt.reduce((m, k) => m | (1 << ORNAMENT_KIND.indexOf(k)), 0) : 0;
+    dress(set, spec = {}) {
       this.ornaments = null;
-      const ok = this.e._withInputs(() => {
-        // the colour triples first: a long list takes a new block, which can move the memory
-        const cp = triples.length ? this.e.putU32(Uint32Array.from(triples), IN.TRIPLES) : 0;
-        const s = this.e.scratch2 + 36864, d = this.e.dv();   // the dress spec (QvpDressSpec, 40 bytes)
-        d.setUint32(s, ayah, true); d.setUint32(s + 4, header, true); d.setUint32(s + 8, frame, true);
-        d.setFloat32(s + 12, gap, true); d.setFloat32(s + 16, bandGap, true); d.setFloat32(s + 20, ayahMarkScale, true); d.setFloat32(s + 24, pageFrameScale, true); d.setUint32(s + 28, lineMask, true);
-        d.setUint32(s + 32, cp, true); d.setUint32(s + 36, triples.length / 3, true);
-        return this.e.ex.qvp_dress(this.h, set.h, s);
-      });
+      const ok = this.e._withDressSpec(set, spec, s => this.e.ex.qvp_dress(this.h, set.h, s));
       // the engine refits the current layout to the border (or back without it)
       if (this.currentLayout) this.layoutCurrent();
       return ok ? this.dressInfo() : null;
@@ -477,36 +588,10 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
      * the border, which is drawn with no group transform.
      */
     dressGeometry() {
-      const P = typeof Path2D === 'function' ? Path2D : class { moveTo() {} lineTo() {} quadraticCurveTo() {} bezierCurveTo() {} closePath() {} };
       const rev = this.dressRevision();
       if (this.ornaments && this.ornamentsRevision === rev) return this.ornaments;
       this.ornamentsRevision = rev;
-      const s = this.e.scratch;
-      this.e.ex.qvp_dress_geometry(this.h, s);
-      const d = this.e.dv(), n = d.getUint32(s + 20, true);
-      if (!n) return (this.ornaments = []);
-      const opsPtr = d.getUint32(s, true), opsLen = d.getUint32(s + 4, true), ptsPtr = d.getUint32(s + 8, true), ptsLen = d.getUint32(s + 12, true), tabPtr = d.getUint32(s + 16, true);
-      const ops = new Uint8Array(this.e.mem.buffer, opsPtr, opsLen);
-      const pts = new Float32Array(this.e.mem.buffer, ptsPtr, ptsLen);
-      const t = new Uint32Array(this.e.mem.buffer.slice(tabPtr, tabPtr + n * 36));
-      const tf = new Float32Array(t.buffer);
-      const out = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const p = new P();
-        let o = t[i * 9], oe = o + t[i * 9 + 1], k = t[i * 9 + 2];
-        for (; o < oe; o++) {
-          switch (ops[o]) {
-            case 0: p.moveTo(pts[k], pts[k + 1]); k += 2; break;
-            case 1: p.lineTo(pts[k], pts[k + 1]); k += 2; break;
-            case 2: p.quadraticCurveTo(pts[k], pts[k + 1], pts[k + 2], pts[k + 3]); k += 4; break;
-            case 3: p.bezierCurveTo(pts[k], pts[k + 1], pts[k + 2], pts[k + 3], pts[k + 4], pts[k + 5]); k += 6; break;
-            case 4: p.closePath(); break;
-          }
-        }
-        const flags = t[i * 9 + 5], placement = t[i * 9 + 8];
-        out[i] = { path: p, color: t[i * 9 + 4], kind: ORNAMENT_KIND[flags & 0xff], evenOdd: !!(flags & 0x100), stroke: !!(flags & 0x200), strokeWidth: tf[i * 9 + 6], part: t[i * 9 + 7], placement: placement === NONE ? null : placement };
-      }
-      return (this.ornaments = out);
+      return (this.ornaments = this.e._readOrnaments(s => this.e.ex.qvp_dress_geometry(this.h, s)));
     }
 
     // ── geometry ──
@@ -570,11 +655,11 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     }
     wordForm(i, form = 'rasm_uthmani') { const s = this.e.scratch; if (!this.e.ex.qvp_word_form(this.h, i, FORM[form] ?? 0, s)) return ''; return this.e.qstr(s); }
     findWord(surah, ayah, word) { const i = this.e.ex.qvp_find_word(this.h, surah, ayah, word); return i < 0 ? -1 : i; }
-    _target(t) {
+    _target(t, at = this.e.scratch2 + 4096) {
       if (typeof t === 'string') t = parseTarget(t);
       if (t.wordKey) { const i = this.findWord(...t.wordKey); t = i >= 0 ? T.word(i) : T.words([]); }
       if (t instanceof Array) t = T.words(t);
-      return writeTarget(this.e, this.e.scratch2 + 4096, t);
+      return writeTarget(this.e, at, t);
     }
     targetWords(t) { const [at, n] = this.e._withInputs(() => { const tp = this._target(t); return this.e.collect(4, (o, c) => this.e.ex.qvp_target_words(this.h, tp, o, c)); }); return Array.from(new Uint32Array(this.e.mem.buffer, at, n)); }
 
@@ -655,6 +740,128 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     hasForm(form) { return !!this.e.ex.qvp_has_form(this.h, FORM[form] ?? 0); }
     citation(words) { this.e._withInputs(() => this.e.ex.qvp_citation(this.h, this.e.putU32(Uint32Array.from(words)), words.length, this.e.scratch)); return this.e.qstr(this.e.scratch); }
 
+    // ── letters: the optional letter layer (NNN.qvl) ──
+    // Offsets (`at`, `moreAt`) are code-point offsets in the word's qpc text; -1 is none. An
+    // index the layer has no record of, or a page with no layer, answers null, -1 or [].
+    /**
+     * Attach a letter layer from the bytes of an `NNN.qvl` file; the engine copies them. The
+     * layer's pieces join the path table after the page's own paths, so `nPaths`, `table`,
+     * `colors()` and `buildPaths()` cover them afterwards. A second attach replaces the first,
+     * and the style rules stay. Returns false when the engine refuses the file (it does not
+     * decode, it is another page's layer, or it is over 1 MiB); the page then keeps what it had.
+     */
+    attachLetters(bytes) {
+      const ex = this.e.ex, p = ex.qvp_alloc(bytes.length);
+      new Uint8Array(this.e.mem.buffer, p, bytes.length).set(bytes);
+      const r = ex.qvp_attach_letters(this.h, p, bytes.length);
+      ex.qvp_dealloc(p, bytes.length);
+      if (r !== 0) return false;
+      // the pieces grew the geometry, the colours and a reflowed layout's path groups
+      this._readGeometry();
+      this._letters = true;
+      if (this.currentLayout) this.layoutCurrent();
+      return true;
+    }
+    /** true when a letter layer is attached */
+    hasLetters() { return !!this.e.ex.qvp_has_letters(this.h); }
+    /** Get how many letters a word has; 0 with no layer. */
+    letterCount(w) { return this.e.ex.qvp_letter_count(this.h, w); }
+    /** Get every letter of a word, in order: the shape `letter` gives. */
+    letters(w) { return Array.from({ length: this.letterCount(w) }, (_, i) => this.letter(w, i)); }
+    /**
+     * Get one letter of a word, or null: {word, index, at, codePoint, text, nMembers, nMarks,
+     * moreAt, nMoreAt, box: {x0, y0, x1, y1}, hasInk, members, marks}. `text` is the character
+     * and `codePoint` its code point. `nMembers` counts the members and `nMarks` the members
+     * that are not body, dots included. `moreAt` is the first other offset the body draws (a tatweel), -1 when none, and
+     * `nMoreAt` counts those offsets. The box is in page units, the union of the members' boxes.
+     * `members` is `letterMembers(w, i)`; `marks` is its members that are not body, in the same
+     * order, so `marks[n]` is what `Sel.letterMark(w, i, n)` takes.
+     */
+    letter(w, i) {
+      const s = this.e.scratch;
+      if (!this.e.ex.qvp_letter_info(this.h, w, i, s)) return null;
+      const d = this.e.dv(), u = k => d.getUint32(s + k, true), f = k => d.getFloat32(s + k, true), none = v => (v === NONE ? -1 : v);
+      const cp = u(12);
+      const out = { word: u(0), index: u(4), at: none(u(8)), codePoint: cp, text: String.fromCodePoint(cp), nMembers: u(16), nMarks: u(20), moreAt: none(u(24)), nMoreAt: u(28),
+        box: { x0: f(32), y0: f(36), x1: f(40), y1: f(44) }, hasInk: !!d.getUint8(s + 48) };
+      out.members = this.letterMembers(w, i);
+      out.marks = out.members.filter(m => !m.isBody);
+      return out;
+    }
+    /** Get the paths of a letter: [{path, at, mark, markName, isBody, isCut}], the bodies first,
+     * then the marks in text order. `mark` is the id of the path's mark (0 for none) and
+     * `markName` its name from `engine.markName` ('' for none); `isCut` is a piece cut from an
+     * outline that joins letters, at an index past the page's own paths. */
+    letterMembers(w, i) {
+      const [at, n] = this.e.collect(12, (o, c) => this.e.ex.qvp_letter_members(this.h, w, i, o, c));
+      const d = this.e.dv(), raw = [];
+      for (let k = 0; k < n; k++) { const o = at + k * 12; raw.push([d.getUint32(o, true), d.getUint32(o + 4, true), d.getUint8(o + 8), d.getUint8(o + 9), d.getUint8(o + 10)]); }
+      // read every record before the names: a name is one more engine call
+      return raw.map(([path, a, mark, isBody, isCut]) => ({ path, at: a === NONE ? -1 : a, mark, markName: this.e.markName(mark), isBody: !!isBody, isCut: !!isCut }));
+    }
+    /** Get the letter role of a path: {letter, at}, with `letter` -1 for a word-level mark and
+     * `at` -1 when none. Null for a cut path (its pieces have the role), a path with no letter
+     * role such as a decoration, a path past the table, or no layer. */
+    pathLetter(p) {
+      const s = this.e.scratch;
+      if (!this.e.ex.qvp_path_letter(this.h, p, s, s + 4)) return null;
+      const d = this.e.dv(), l = d.getUint32(s, true), a = d.getUint32(s + 4, true);
+      return { letter: l === NONE ? -1 : l, at: a === NONE ? -1 : a };
+    }
+    /** Get the index of the letter that draws the character at that offset of the word (its own
+     * or a `moreAt`) or holds a mark at it; -1 when none, as `findWord` does. */
+    letterAtOffset(w, at) { const s = this.e.scratch; return this.e.ex.qvp_letter_at_offset(this.h, w, at < 0 ? NONE : at, s) ? this.e.dv().getUint32(s, true) : -1; }
+    /** write a letter query into scratch2, its scope resolved as every target is */
+    _letterQuery(q) { return writeLetterQuery(this.e, this.e.scratch2 + 28672, q, (at, t) => this._target(t, at)); }
+    /**
+     * Find letters by what they are: [{word, letter}], in word order, then letter order. The
+     * query is {scope, text, mark, part}: `scope` takes what every target takes ('page' when
+     * left out), `text` the letter's character or its code point ('', 0 or left out: any
+     * letter), `mark` a mark id or name that one of the letter's members carries (0 or left
+     * out: any). `part` does not filter here. A text string that is not one Unicode scalar
+     * throws a TypeError. A bad query (a part above 2, a code point that is no Unicode scalar)
+     * finds nothing.
+     */
+    findLetters(query) {
+      const [at, n] = this.e._withInputs(() => { const q = this._letterQuery(query); return this.e.collect(8, (o, c) => this.e.ex.qvp_find_letters(this.h, q, o, c)); });
+      const v = new Uint32Array(this.e.mem.buffer, at, n * 2), out = new Array(n);
+      for (let i = 0; i < n; i++) out[i] = { word: v[i * 2], letter: v[i * 2 + 1] };
+      return out;
+    }
+    /** Colour the page as a tajweed scheme does, under one handle. `classIndex` is one class of
+     * `tajweed.classes`, or null for every class; `color` replaces the scheme's colour (a dark theme
+     * gives its own, one class at a time). The rules take letters: attach the letter layer. Returns
+     * 0 for a class the scheme lacks. `removeStyle(handle)` takes the colours back. */
+    styleTajweed(tajweed, { classIndex = null, color = null, ms = 0, layer = LAYER.THEME } = {}) {
+      return this.e.ex.qvp_style_add_tajweed(this.h, layer, tajweed.h, classIndex === null ? NONE : classIndex, color === null ? 0 : rgba(color), ms);
+    }
+    /** The tajweed class that colours `qpc` character `at` of word `w`, as an index of
+     * `tajweed.classes`, or null. With `hitTestLetterView`: the class of the letter under a finger. */
+    tajweedClassAt(tajweed, w, at) { const c = this.e.ex.qvp_tajweed_class_at(this.h, tajweed.h, w, at) >>> 0; return c === NONE ? null : c; }
+    /** Colour the letters a query finds (see `findLetters`), and of each the query's `part`.
+     * Returns one handle, or 0 for a bad query. With no layer the rule selects nothing until one
+     * is attached, and it takes a second layer too. */
+    styleLetters(query, color, { ms = 0, layer = LAYER.BASE } = {}) { return this.e._withInputs(() => this.e.ex.qvp_style_add_letters(this.h, layer, this._letterQuery(query), rgba(color), ms)); }
+    /** the one shape of a letter hit: indices -1 for none, the mark as its id and its name, and the word's key */
+    _letterHit(s) {
+      const d = this.e.dv(), f = v => (v === NONE ? -1 : v);
+      const h = { word: f(d.getUint32(s, true)), letter: f(d.getUint32(s + 4, true)), path: f(d.getUint32(s + 8, true)), at: f(d.getUint32(s + 12, true)), line: f(d.getUint32(s + 16, true)),
+        distance: d.getFloat32(s + 20, true), mark: d.getUint8(s + 24), isExact: !!d.getUint8(s + 25), isBody: !!d.getUint8(s + 26) };
+      h.markName = this.e.markName(h.mark);
+      if (h.word >= 0 && h.word < this.nWords) h.wordKey = this.wordKey(h.word);
+      return h;
+    }
+    /**
+     * The letter or mark under a point in page units, or null: {word, letter, path, at, line,
+     * distance, mark, markName, isExact, isBody, wordKey}. The hit prefers ink. `letter` is -1
+     * for a word-level mark. `mark` is the id of the path's mark and `markName` its name. A near hit (`isExact` false) has the distance to the letter's box, and
+     * `opt` ({maxDistance, gapBias, preferExact}, as in `hitTest`) chooses its word; null takes
+     * the engine's defaults. Null with no layer.
+     */
+    hitTestLetter(x, y, opt = null) { return this.e.ex.qvp_hit_test_letter(this.h, x, y, opt == null ? 0 : this._hitOpt(opt), this.e.scratch) ? this._letterHit(this.e.scratch) : null; }
+    /** The same in viewport px through the current layout, printed or reflowed (see `hitTestView`). */
+    hitTestLetterView(viewX, viewY, opt = null) { return this.e.ex.qvp_hit_test_letter_view(this.h, viewX, viewY, opt == null ? 0 : this._hitOpt(opt), this.e.scratch) ? this._letterHit(this.e.scratch) : null; }
+
     // ── hit testing ──
     hitTestExact(x, y) { return this.e.ex.qvp_hit_test_exact(this.h, x, y, this.e.scratch) ? this._hit(this.e.scratch) : null; }
     hitTestExactView(viewX, viewY) { return this.e.ex.qvp_hit_test_exact_view(this.h, viewX, viewY, this.e.scratch) ? this._hit(this.e.scratch) : null; }
@@ -702,7 +909,7 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     layoutLineSpacingToFill(spec, max = 0) { const s = this.e.scratch; this._writeLayoutSpec(spec, s); return this.e.ex.qvp_layout_line_spacing_to_fill(this.h, s, max); }
     /** the share of the padded viewport left empty when the page is fitted to width */
     layoutWastedFraction(spec) { const s = this.e.scratch; this._writeLayoutSpec(spec, s); return this.e.ex.qvp_layout_wasted_fraction(this.h, s); }
-    /** the page's height laid out for `spec` at the printed pitch, in viewport px: contentH before fill-height adds leading, padding included */
+    /** the page's height laid out for `spec` at the printed pitch, in viewport px: contentH before fill-height adds leading, padding included. On a page dressed in a border, the whole page with the border: the dressed box fitted to the viewport width, as dressView at scale 0 fits it */
     layoutPrintedHeight(spec) { const s = this.e.scratch; this._writeLayoutSpec(spec, s); return this.e.ex.qvp_layout_printed_height(this.h, s); }
     /** the grid this page is laid out inside: the mushaf's line count and the printed line spacing */
     get grid() { this.e.ex.qvp_page_grid(this.h, this.e.scratch); const d = this.e.dv(); return { lines: d.getUint32(this.e.scratch, true), lineSpacing: d.getFloat32(this.e.scratch + 4, true) }; }
@@ -834,6 +1041,11 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       const p = this.e.buf(n * 8); this.e.ex.qvp_layout_draw_list(this.h, bandTop, bandBottom, p, n);
       return new Uint32Array(this.e.mem.buffer.slice(p, p + n * 8));
     }
+    /** A number that counts up when the draw list can change with the same layout and band: a
+     * letter layer is attached, or a cut path starts or stops drawing as its pieces. 0 with no
+     * layer. Key a cached draw list on it. Per frame: `tick`, then `colors()` or `styledPaths()`,
+     * then this, then `layoutDrawList` when it, the layout or the band changed. */
+    layoutDrawRevision() { return this.e.ex.qvp_layout_draw_revision(this.h); }
     /** what a draw list's `placement` indexes: every group, then every repeat */
     layoutPlacements() {
       const n = this.e.ex.qvp_layout_placements(this.h, 0, 0);
@@ -1055,7 +1267,8 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       const d = this.e.dv();
       d.setFloat32(at, spec.width ?? 0, true); d.setFloat32(at + 4, spec.scale ?? 1, true);
       d.setFloat32(at + 8, spec.lineSpacing ?? 1, true); d.setFloat32(at + 12, spec.padding ?? 2, true);
-      d.setUint8(at + 16, align); d.setUint8(at + 17, spec.keepAyahMark ? 1 : 0); d.setUint16(at + 18, 0, true);
+      d.setUint8(at + 16, align); d.setUint8(at + 17, spec.keepAyahMark ? 1 : 0);
+      d.setUint8(at + 18, spec.omitAyahMarks ? 1 : 0); d.setUint8(at + 19, 0);
       d.setUint32(at + 20, spec.maxRows || 0, true); d.setFloat32(at + 24, spec.ellipsisWidth || 0, true);
       d.setFloat32(at + 28, spec.maxStretch ?? 0, true);
       return at;
@@ -1067,9 +1280,12 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       return Array.from({ length: got }, (_, i) => record(d, p + i * size));
     }
     /** Lay the passage out at `spec` and keep the layout: {width, height, scale, lineSpacing,
-     * isTruncated, ellipsis, rows, words, ayahs, draws, placements}. Null when the spec is out
+     * isTruncated, ellipsis, rows, words, ayahs, draws, placements, ornaments}. `ornaments` are a
+     * dressed passage's medallions (`dress`), each under one of `placements`. Null when the spec is out
      * of range, and the last layout then stays. Spec: {width, scale, lineSpacing, padding, align:
-     * 'right'|'center'|'justified', maxRows, keepAyahMark, ellipsisWidth, maxStretch}. */
+     * 'right'|'center'|'justified', maxRows, keepAyahMark, omitAyahMarks, ellipsisWidth,
+     * maxStretch}. `omitAyahMarks` lays the words out with no medallions and no room for them;
+     * `engine.loadAyahMark` gives one alone. */
     layout(spec = {}) {
       if (spec.maxRows < 0) return null;
       const ex = this.e.ex, s = this.e.scratch;
@@ -1090,7 +1306,39 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       L.draws = this._collect(ex.qvp_passage_draw_list, nDraws, 12, (v, o) => ({ page: v.getUint32(o, true), path: v.getUint32(o + 4, true), placement: v.getUint32(o + 8, true) }));
       const nPlacements = ex.qvp_passage_placements(this.h, 0, 0);
       L.placements = this._collect(ex.qvp_passage_placements, nPlacements, 16, (v, o) => ({ dx: v.getFloat32(o, true), dy: v.getFloat32(o + 4, true), kx: v.getFloat32(o + 8, true), ky: v.getFloat32(o + 12, true) }));
+      // a dressed passage's medallions, as `page.dressGeometry()` lists a page's; empty when undressed
+      L.ornaments = this.e._readOrnaments(g => ex.qvp_passage_dress_geometry(this.h, g));
       return (this.currentLayout = L);
+    }
+    /** Put the ayah medallion of another mushaf on the passage, as `page.dress` puts it on a
+     * page: takes the same set and spec, and uses only the medallion of it (`ayahMark`, or the
+     * `style`'s medallion, with `ayahMarkScale`, `lineArt` and `colors`). Each design goes on its
+     * printed ring as on the page; the ring leaves the draw list and the numeral stays. The
+     * layout makes room for the design, the same in colour and as line art. Returns false, and
+     * leaves the passage undressed, when the spec names no medallion. A change of dress drops
+     * the layout: call `layout` again, whose `ornaments` are the medallions to draw. */
+    dress(set, spec = {}) {
+      const ok = this.e._withDressSpec(set, spec, s => this.e.ex.qvp_passage_dress(this.h, set.h, s));
+      this.currentLayout = null;
+      return !!ok;
+    }
+    /** Take the dress off: the printed medallions come back. Lay the passage out again. */
+    undress() { this.e.ex.qvp_passage_undress(this.h); this.currentLayout = null; }
+    /** The draw list of the last layout as its pages style it now: [{page, path, placement}].
+     * With a letter layer, a cut path whose pieces differ in colour on its page is listed as its
+     * pieces, in its place and under its placement. Draw each path in its page's colour
+     * (`page.colors()`) to show a letter coloured on its own: pass it to
+     * `CanvasRenderer.drawPassage` with `{ draws, ink: 'page' }`. `pages` are the pages the
+     * passage was loaded from (an array, a Map or an object of page number to QvpPage); a draw
+     * whose page is not given is listed as `layout.draws` has it. Empty with no layout. */
+    styledDrawList(pages) {
+      const list = pages instanceof Map ? [...pages.values()] : Array.isArray(pages) ? pages : Object.values(pages || {});
+      const ex = this.e.ex;
+      return this.e._withInputs(() => {
+        const [p, n] = list.length ? this.e._pageHandles(list) : [0, 0];
+        const call = (h, out, cap) => ex.qvp_passage_styled_draw_list(h, p, n, out, cap);
+        return this._collect(call, call(this.h, 0, 0), 12, (v, o) => ({ page: v.getUint32(o, true), path: v.getUint32(o + 4, true), placement: v.getUint32(o + 8, true) }));
+      });
     }
   }
 
@@ -1147,6 +1395,30 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     }
   }
 
+  /** A tajweed colour scheme, loaded by `engine.loadTajweed(bytes)`. Share one between pages. */
+  class QvpTajweed {
+    /** Wrap the scheme behind `handle`; use `engine.loadTajweed` rather than this. */
+    constructor(engine, handle) {
+      this.e = engine; this._h = handle;
+      engine.ex.qvp_tajweed_header(handle, engine.scratch);
+      /** the header: {scheme, name, riwayah, corpusVersion, printed, edition: {id, sha256},
+       * classes: [{id, label, color, priority}], legend: [{label, color, classes}], missing} */
+      this.header = JSON.parse(engine.qstr(engine.scratch));
+      this.classCount = engine.ex.qvp_tajweed_class_count(handle);
+      /** each class with its colour as the engine reads it (0xRRGGBBAA): {index, id, label, colour} */
+      this.classes = Array.from({ length: this.classCount }, (_, i) => ({ ...this.header.classes[i], index: i, rgba: engine.ex.qvp_tajweed_class_color(handle, i) >>> 0 }));
+      engine._live.add(this);
+    }
+    /** the engine handle; throws once the scheme is freed */
+    get h() { if (!this._h) throw new Error('QvpTajweed was freed'); return this._h; }
+    /** the scheme's id, such as 'dar-al-maarifa' */
+    get scheme() { return this.header.scheme; }
+    /** the colour of a class, 0xRRGGBBAA, or 0 */
+    classColor(i) { return this.e.ex.qvp_tajweed_class_color(this.h, i) >>> 0; }
+    /** Free the scheme. Safe to call more than once. */
+    free() { if (this._h) { this.e.ex.qvp_tajweed_free(this._h); this._h = 0; this.e._live.delete(this); } }
+  }
+
   /**
    * Canvas2D host renderer. Order: highlight bands → base ink (cached) → styled ink → mask boxes.
    * Call `page.tick(performance.now())` before `draw` each frame; keep drawing while it returns true.
@@ -1156,7 +1428,7 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       this.canvas = canvas; this.ctx = canvas.getContext('2d');
       this.base = document.createElement('canvas'); this.baseKey = '';
       // the engine's draw list for the band in hand, kept until the band moves
-      this.list = null; this.places = null; this.listKey = '';
+      this.list = null; this.places = null; this.listKey = ''; this.listPage = null;
       /// How much ink to keep ready at once: a page that fits is drawn once and scrolling never
       /// draws again. About 17 MB for a page of this mushaf at the first zoom step.
       this.inkBudget = 64 << 20;
@@ -1223,21 +1495,42 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     lineTransform(page, view, line, dpr) { const [a, , tx, ty] = this.groupTransform(page, view, line, dpr); return [a, tx, ty]; }
     /** Draw a passage layout into a context, its top left at (x, y) in CSS px: every draw under
      * its placement, with the path from the page the draw names. `pages` maps a page number to
-     * its QvpPage (a Map or an object). `ink` is one colour, or `(page, path) => colour` to pick
-     * an ink per path, from its page's `pathKind` for instance. */
-    static drawPassage(c, layout, pages, { x = 0, y = 0, dpr = 1, ink = DEFAULTS.INK } = {}) {
+     * its QvpPage (a Map or an object). `ink` is one colour, `(page, path) => colour` to pick
+     * an ink per path, from its page's `pathKind` for instance, or `'page'` for each path's
+     * colour on its page (`page.colors()`). `draws` replaces `layout.draws`: pass
+     * `passage.styledDrawList(pages)` with `ink: 'page'` to show the letters the pages colour.
+     * A dressed passage's medallions (`layout.ornaments`) are painted first, behind the ink, in
+     * their own colours. */
+    static drawPassage(c, layout, pages, { x = 0, y = 0, dpr = 1, ink = DEFAULTS.INK, draws = layout.draws } = {}) {
       const pageOf = n => { const p = pages instanceof Map ? pages.get(n) : pages[n]; if (!p) throw new Error('the passage draws page ' + n + ', which was not given'); return p; };
-      const k = dpr * layout.scale, perPath = typeof ink === 'function';
+      const k = dpr * layout.scale;
+      // a dressed passage's medallions go behind the ink, each under its word's placement
+      let cur = -1;
+      for (const o of layout.ornaments || []) {
+        if (o.placement !== cur) {
+          const p = layout.placements[o.placement];
+          c.setTransform(k * p.kx, 0, 0, k * p.ky, dpr * (x + layout.scale * p.dx), dpr * (y + layout.scale * p.dy));
+          cur = o.placement;
+        }
+        if (o.stroke) { c.strokeStyle = css(o.color); c.lineWidth = o.strokeWidth; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke(o.path); }
+        else { c.fillStyle = css(o.color); c.fill(o.path, o.evenOdd ? 'evenodd' : 'nonzero'); }
+      }
+      const colors = new Map();
+      const colorOf = ink === 'page'
+        ? (page, path) => { let c = colors.get(page.page); if (!c) colors.set(page.page, (c = page.colors())); return c[path] }
+        : ink;
+      const perPath = typeof colorOf === 'function';
       if (!perPath) c.fillStyle = css(rgba(ink));
-      let page = null, paths = null, cur = -1;
-      for (const dr of layout.draws) {
+      let page = null, paths = null;
+      cur = -1;
+      for (const dr of draws) {
         if (!page || page.page !== dr.page) { page = pageOf(dr.page); paths = page.buildPaths(); }
         if (dr.placement !== cur) {
           const p = layout.placements[dr.placement];
           c.setTransform(k * p.kx, 0, 0, k * p.ky, dpr * (x + layout.scale * p.dx), dpr * (y + layout.scale * p.dy));
           cur = dr.placement;
         }
-        if (perPath) c.fillStyle = css(rgba(ink(page, dr.path)));
+        if (perPath) c.fillStyle = css(rgba(colorOf(page, dr.path)));
         c.fill(paths[dr.path], page.pathEvenOdd(dr.path) ? 'evenodd' : 'nonzero');
       }
     }
@@ -1262,7 +1555,12 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
      */
     draw(page, view, dpr) {
       const paths = page.buildPaths();
+      // the header's order: the styled paths, then the draw revision, then the draw list
       const styled = page.styledPaths();
+      // With a letter layer the draw list can change with no layout change: a cut path draws as
+      // its pieces while its letters differ in colour. With none the revision stays 0, so a page
+      // with no layer makes no extra call.
+      const revision = page._letters ? page.layoutDrawRevision() : 0;
       const styledSet = new Set(styled.map(s => s[0]));
       const L = page.currentLayout || { scale: 1, offsetX: 0, offsetY: 0, lineDy: null, lineSpacing: 0 };
       const ink = page.defaultInk;
@@ -1280,15 +1578,19 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
       const bandTop = band.top * scale, bandH = band.height * scale;   // view px
       // the view the band is rendered under: the reader's, less where the band starts
       const bandView = { ...view, offsetY: -bandTop };
-      const key = `${view.scale.toFixed(4)}|${view.offsetX.toFixed(1)}|${bandTop.toFixed(1)}|${dpr}|${ink}|${L.scale}|${L.lineSpacing}|${L.lineDy ? L.lineDy[0] : ''}|${L.groups ? L.groups.length + ':' + L.groups[1] : ''}|${(L.repeats || []).length}|${L.omitted ? L.omitted.size : 0}|${[...styledSet].sort((a, b) => a - b).join(',')}`;
+      const key = `${view.scale.toFixed(4)}|${view.offsetX.toFixed(1)}|${bandTop.toFixed(1)}|${dpr}|${ink}|${L.scale}|${L.lineSpacing}|${L.lineDy ? L.lineDy[0] : ''}|${L.groups ? L.groups.length + ':' + L.groups[1] : ''}|${(L.repeats || []).length}|${L.omitted ? L.omitted.size : 0}|${revision}|${[...styledSet].sort((a, b) => a - b).join(',')}`;
       // The engine says what is drawn and where: each path once under its placement, again for
       // every row a decoration repeats over, and nothing for a path this layout leaves out. It
       // is asked once per band, not once per frame: a scroll inside the band changes neither.
-      const listKey = `${page.page}|${cullTop.toFixed(1)}|${cullBottom.toFixed(1)}|${L.scale}|${L.rows}|${L.contentH}`;
-      if (listKey !== this.listKey) {
+      // The list is the page object's own: another page of the same number, at the same draw
+      // revision, can draw a cut path whole where this one draws its pieces.
+      const listKey = `${cullTop.toFixed(1)}|${cullBottom.toFixed(1)}|${L.scale}|${L.rows}|${L.contentH}|${revision}`;
+      if (page !== this.listPage || listKey !== this.listKey) {
         this.list = page.layoutDrawList(cullTop, cullBottom);
         this.places = page.layoutPlacements();
-        this.listKey = listKey;
+        this.listPage = page; this.listKey = listKey;
+        // the base ink is drawn from the list, so a new list draws it again
+        this.baseKey = null;
       }
       const list = this.list, places = this.places;
       const setPlace = (c, g, v = view) => {
@@ -1332,5 +1634,5 @@ const ZOOM_MODE_NAME = ['stepped', 'continuous', 'magnify'];
     }
   }
 
-  global.QVP = { QvpEngine, QvpPage, QvpAtlas, QvpOrnaments, QvpPassage, CanvasRenderer, Sel, T, KIND, FAMILY, CATEGORY, DECORATION, FORM, LAYER, NAMES_TABLE, DEFAULTS, NONE, css, rgba, parseTarget };
+  global.QVP = { QvpEngine, QvpPage, QvpAtlas, QvpOrnaments, QvpPassage, QvpTajweed, CanvasRenderer, Sel, T, KIND, LETTER_PART, FAMILY, CATEGORY, DECORATION, FORM, LAYER, NAMES_TABLE, DEFAULTS, NONE, css, rgba, parseTarget };
 })(typeof window !== 'undefined' ? window : globalThis);

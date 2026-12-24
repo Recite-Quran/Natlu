@@ -46,6 +46,9 @@ for f in "build/web/js/sherpa-onnx-wasm-main-asr.js"; do
   [ -f "$f" ] && npx --yes esbuild "$f" --target=es2020 --outfile="$f" --allow-overwrite 2>/dev/null || true
 done
 
+# The page script must be the one of the installed qvp_flutter, like its wasm.
+cp build/web/assets/packages/qvp_flutter/assets/js/qvp.js build/web/js/qvp.js
+
 echo "=== [4/5] Stamping Service Worker Cache Version ==="
 node web/scripts/update_cache_version.js
 

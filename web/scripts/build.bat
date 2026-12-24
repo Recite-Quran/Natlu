@@ -21,6 +21,9 @@ echo // Neutralized to protect custom sw.js > build\web\flutter_service_worker.j
 
 node -e "const fs = require('fs'); const p = 'build/web/flutter_bootstrap.js'; if (fs.existsSync(p)) { let s = fs.readFileSync(p, 'utf8'); s = s.replace(/serviceWorkerSettings:\s*\{[\s\S]*?\}\s*,?/g, ''); s = s.replace('if (!window._flutter) {\n  window._flutter = {};\n}\n_flutter.buildConfig', 'var _flutter = window._flutter = window._flutter || {};\n_flutter.buildConfig'); s = s.replace(/\"builds\":/, '\"useLocalCanvasKit\":true,\"builds\":'); s = s.replace(/_flutter\.loader\.load\(\);?/, '_flutter.loader.load({config:{canvasKitBaseUrl:\"canvaskit/\"}});'); fs.writeFileSync(p, s, 'utf8'); }"
 
+rem The page script must be the one of the installed qvp_flutter, like its wasm.
+copy /Y build\web\assets\packages\qvp_flutter\assets\js\qvp.js build\web\js\qvp.js >nul
+
 echo === [4/5] Stamping Service Worker Cache Version ===
 node web\scripts\update_cache_version.js
 
