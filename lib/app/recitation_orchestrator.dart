@@ -14,6 +14,7 @@ import '../core/app_audio_processor.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/maglis_link_service.dart';
+import '../core/mistake_log.dart';
 import '../core/platform_utils.dart';
 import '../engine/recitation_engine.dart';
 import '../l10n/l10n.dart';
@@ -437,23 +438,33 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         !_ctrl!.isRemoteReciting) {
       unawaited(AppState.instance.saveLastPosition(curSurah, curAyah));
     }
-
-    if (ayahCompleted &&
-        _isRecording &&
-        isLastAyahInSurah &&
-        e.surah < QuranMetadata.maxSurah &&
-        _lastAdvancedSurah != e.surah) {
-      _lastAdvancedSurah = e.surah;
-      _advanceToNextSurah(e.surah + 1);
-    }
   }
 
   void _onWordVerdict(WordJudged e) {
     _maglisBroadcaster!.judge(e, isFinishing: _isFinishingTake);
+    if (!MaglisController.instance.inSession) {
+      MistakeLog.instance.add(e);
+      if (!MistakeLog.instance.isEmpty &&
+          FeatureHints.instance.isNeeded(FeatureHint.mistakes)) {
+        FeatureHints.instance.suggest(FeatureHint.mistakes);
+      }
+    }
 
     if (e.verdict == WordEvaluationVerdict.tajweedWarning &&
         AppState.instance.currentMode == AppMode.tajweed) {
       unawaited(FeatureHints.instance.offer(HintPlace.yellowWord));
+    }
+
+    // A surah ends with the verdict on its last word, not with its placement:
+    // once the next surah is the target, the engine drops that verdict.
+    if (_isRecording &&
+        !_handsFree!.isWaiting &&
+        e.surah < QuranMetadata.maxSurah &&
+        _lastAdvancedSurah != e.surah &&
+        QuranMetadata.isLastAyahInSurah(e.surah, e.ayah) &&
+        e.wordInAyah >= _repo.getVerse(e.surah, e.ayah).wordCount - 1) {
+      _lastAdvancedSurah = e.surah;
+      _advanceToNextSurah(e.surah + 1);
     }
   }
 
@@ -635,7 +646,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
         );
       } else {
         unawaited(syncFuture.catchError((_) {}));
-        unawaited(_engine.warmUp());
+        unawaited(_engine.warmUp(
+          recitesOffline: AppState.instance.recitesOffline,
+        ));
       }
 
       // The splash stays until there is something to read.
@@ -670,6 +683,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     if (mounted) setState(() => _isEngineLoading = false);
     if (!mounted) return false;
     final accepted = await DialogService.showModelDownload(context);
+    if (!accepted) unawaited(AppState.instance.setRecitesOffline());
     // Without the download the offline engine may still be loading.
     if (mounted) setState(() => _isEngineLoading = true);
     return accepted;
@@ -951,6 +965,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
                   MushafProvider.instance.surahShownOnPage(page, surah) ?? surah,
             );
           }
+          MistakeLog.instance.clear();
           _setRecording(true);
           _handsFree!.sync();
           await _startAudioRecordingStream();
@@ -965,6 +980,22 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       _isStartingRecording = false;
       _recordCancelRequested = false;
     }
+  }
+
+  /// Recites [ayah] again from its first word, at once.
+  void _reciteAgain(int surah, int ayah) {
+    unawaited(QuranAudioService.instance.stop());
+    if (_isRecording) {
+      _startTargetTracking(
+        surah: surah,
+        ayah: ayah,
+        page: AppState.instance.currentMushafPage.value,
+      );
+      return;
+    }
+    _ctrl!.selectCoordinate(surah, ayah);
+    MushafProvider.instance.syncPositionAndPage(surah, ayah);
+    unawaited(_toggleRecord());
   }
 
   void _stopRecordingForRemoteClaim() {
@@ -1172,6 +1203,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       voiceSearchResultNotifier: _voiceSearchResultNotifier,
       onToggleRecord: _toggleRecord,
       onVoiceSearchToggle: _toggleVoiceSearch,
+      onReciteAgain: _reciteAgain,
       isVoiceSearchLoading: _voiceSearchLoadingNotifier,
       onVoiceSearchHoldChanged: _onVoiceSearchHoldChanged,
       onSelectVoiceCandidate: (surah, ayah) {

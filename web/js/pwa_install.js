@@ -4,7 +4,7 @@
                        window.navigator.standalone === true ||
                        window.location.search.includes('source=pwa');
 
-  // 1. Clean up legacy / conflicting service workers and register primary sw.js
+  // 1. Clean up legacy / conflicting service workers (index.html registers sw.js)
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((registrations) => {
       for (const reg of registrations) {
@@ -16,17 +16,6 @@
         }
       }
     }).catch(() => {});
-
-    // Register primary sw.js without forced page reloads
-    window.registerAppServiceWorker = function() {
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('sw.js')
-          .then((reg) => { if (navigator.onLine) reg.update().catch(() => {}); })
-          .catch((err) => console.warn('[PWA] ServiceWorker error:', err));
-      }
-    };
-
-    window.registerAppServiceWorker();
   }
 
   if (isStandalone) return;
@@ -45,8 +34,7 @@
   let deferredPrompt = null;
   function tryShowInstallBanner() {
     if (isDismissed() || !deferredPrompt) return;
-    const splash = document.getElementById('splash-overlay');
-    if (splash && document.body.contains(splash) && splash.style.display !== 'none' && splash.style.opacity !== '0') {
+    if (document.getElementById('splash')) {
       setTimeout(tryShowInstallBanner, 2000);
       return;
     }

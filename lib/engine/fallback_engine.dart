@@ -429,8 +429,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (error is TajweedError && error.code == TajweedErrorCode.cancelled) {
       return;
     }
-    _log(
-      'Primary failed (${kind.name}): $error'
+    // In release builds too: the browser's console is all a website shows.
+    debugPrint(
+      '[RecitationEngine] Primary failed (${kind.name}): $error'
       '${error is TajweedError && error.cause != null ? ' ${error.cause}' : ''}',
     );
     switch (kind) {
@@ -671,7 +672,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   // ── What the app calls ──
 
   /// Gets an engine ready at app start, so the first record press is instant.
-  Future<void> warmUp() async {
+  /// [recitesOffline]: the user went on without the Primary model before.
+  Future<void> warmUp({bool recitesOffline = false}) async {
     try {
       final opening = _tryPrimary();
       await ensureQuranRepositoryLoaded(repository);
@@ -682,7 +684,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (_disposed || _preparing != null) return;
       // A first run that can still download Primary does not need Fallback in
       // memory before the user even wants to record.
-      if (_shouldOfferDownload && await _isOnline()) return;
+      if (!recitesOffline && _shouldOfferDownload && await _isOnline()) return;
       if (!_disposed && await _isFallbackOnDevice()) await _activateFallback();
     } catch (e) {
       _log('Warm-up failed, the next press starts over: $e');
@@ -736,30 +738,29 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
     if (_disposed) return false;
 
-    bool? consent;
-    if (_shouldOfferDownload && await _isOnline()) {
+    final bool mustDownload = !await _isFallbackOnDevice();
+    bool consent = false;
+    if ((_shouldOfferDownload || mustDownload) && await _isOnline()) {
       // Load Fallback behind the dialog: "Later" then starts at once.
       if (hasBundledFallback) {
         unawaited(_activateFallback().catchError((Object _) {}));
       }
       consent = await confirmModelDownload();
-      if (_disposed) return false;
-      if (consent &&
+      if (consent && !_disposed) {
+        // The answer that took too long before the question may still come, and
+        // decides which model to download: Fallback only without Primary.
+        await opening;
+        if (_shouldOfferDownload && !_downloadCancelled) {
           await _tryPrimary(
             download: true,
             onDownloadProgress: onDownloadProgress,
-          ) &&
-          await _promotePrimary()) {
-        return true;
+          );
+        }
+        if (await _promotePrimary()) return true;
       }
-      if (_disposed) return false;
     }
-
-    if (!await _isFallbackOnDevice()) {
-      if (consent == null && await _isOnline()) {
-        consent = await confirmModelDownload();
-      }
-      if (consent != true || _downloadCancelled || _disposed) return false;
+    if (_disposed || (mustDownload && (!consent || _downloadCancelled))) {
+      return false;
     }
     final attempt = _primaryAttempt;
     final load = _activateFallback(onDownloadProgress: onDownloadProgress);

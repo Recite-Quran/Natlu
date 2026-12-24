@@ -131,6 +131,29 @@ class FakeEngine extends RecitationEngine {
   void place(int surah, int ayah, int word) =>
       _events.add(WordPlaced(surah: surah, ayah: ayah, wordInAyah: word));
 
+  /// Hears a word and finds it correct. Like the real engine it drops the
+  /// verdict when the app chose another target in between.
+  void judge(int surah, int ayah, int word) {
+    final before = target;
+    place(surah, ayah, word);
+    if (target != before) return;
+    _events.add(WordJudged(
+      surah: surah,
+      ayah: ayah,
+      wordInAyah: word,
+      verdict: WordEvaluationVerdict.correct,
+    ));
+  }
+
+  /// Hears a word and finds it wrong.
+  void misread(int surah, int ayah, int word) => _events.add(WordJudged(
+    surah: surah,
+    ayah: ayah,
+    wordInAyah: word,
+    verdict: WordEvaluationVerdict.skipped,
+    skipReason: SkipReason.mismatch,
+  ));
+
   @override
   bool get isInitialized => initialized && !destroyed;
   @override

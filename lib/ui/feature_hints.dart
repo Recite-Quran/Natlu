@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../audio/quran_audio_service.dart';
 import '../audio/quran_download_service.dart';
 import '../core/app_state.dart';
+import '../core/mistake_log.dart';
 import '../l10n/l10n.dart';
 import 'design/ui_style.dart';
 import 'hint_pointer.dart';
@@ -49,6 +50,7 @@ enum FeatureHint {
   hideVerses(Icons.visibility_off_rounded, HintPlace.reciting),
   tajweed(Icons.record_voice_over_rounded, HintPlace.reciting),
   yellowWord(Icons.lightbulb_outline_rounded, HintPlace.yellowWord),
+  mistakes(Icons.rule_rounded, HintPlace.reciting),
   invite(Icons.ios_share_rounded, HintPlace.meetingAlone),
   takeTurn(Icons.groups_rounded, HintPlace.meeting),
   searchBySpeaking(Icons.mic_rounded, HintPlace.surahSheet),
@@ -72,6 +74,7 @@ enum FeatureHint {
     hideVerses => l10n.hintHideVersesTitle,
     tajweed => l10n.hintTajweedTitle,
     yellowWord => l10n.hintYellowWordTitle,
+    mistakes => l10n.hintMistakesTitle,
     invite => l10n.hintInviteTitle,
     takeTurn => l10n.meetingGuideReciteTitle,
     searchBySpeaking => l10n.voiceSearch,
@@ -91,6 +94,7 @@ enum FeatureHint {
     hideVerses => l10n.hintHideVersesBody,
     tajweed => l10n.hintTajweedBody,
     yellowWord => l10n.hintYellowWordBody,
+    mistakes => l10n.hintMistakesBody,
     invite => l10n.hintInviteBody,
     takeTurn => l10n.meetingGuideReciteBody,
     searchBySpeaking => l10n.hintSearchBySpeakingBody,
@@ -161,6 +165,8 @@ class FeatureHints extends HintPointer {
     for (final hint in FeatureHint.values) {
       if (hint.place != place) continue;
       if (kIsWeb && hint == FeatureHint.download) continue;
+      // Its button is only there once something went wrong.
+      if (hint == FeatureHint.mistakes && MistakeLog.instance.isEmpty) continue;
       if (isNeeded(hint)) return show(hint);
     }
     return false;
@@ -568,6 +574,7 @@ class FeatureGuideSheet extends StatefulWidget {
         FeatureHint.hideVerses,
         FeatureHint.tajweed,
         FeatureHint.yellowWord,
+        FeatureHint.mistakes,
       ],
     ),
     (

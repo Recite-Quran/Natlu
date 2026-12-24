@@ -34,10 +34,11 @@ void note(String text) {
   if (lines.length > 20000) lines.removeRange(0, 5000);
 }
 
-/// Plays given sound into the app in real time, then silence.
+/// Plays given sound into the app, [speed] times as fast as real, then silence.
 class FileMicrophone extends RecordPlatform {
   static Uint8List sound = Uint8List(0);
   static bool opensBadly = false;
+  static int speed = 1;
   final _states = StreamController<RecordState>.broadcast();
   StreamController<Uint8List>? _out;
   Timer? _timer;
@@ -55,7 +56,7 @@ class FileMicrophone extends RecordPlatform {
     int at = 0;
     bool told = false;
     _timer = Timer.periodic(const Duration(milliseconds: 40), (_) {
-      while (at < played.elapsedMilliseconds ~/ 40 * step) {
+      while (at < played.elapsedMilliseconds * speed ~/ 40 * step) {
         final end = at + step;
         out.add(end <= sound.length
             ? Uint8List.sublistView(sound, at, end)
@@ -168,7 +169,11 @@ Map<String, Object?> state() {
     'page': a.currentMushafPage.value,
     'mushaf': a.isMushafMode,
     'mode': a.currentMode.name,
+    'dialog': !(app.QuranApp.navigatorKey.currentState?.canPop() ?? false)
+        ? null
+        : 'open',
     'banner': a.bannerNotifier.value?.id,
+    'download': a.modelDownloadNotifier.value.loadedBytes,
     'audio': [
       audio.activeSurah,
       audio.activeAyah,
@@ -209,6 +214,8 @@ Future<Object?> act(Map<String, String> p) async {
     case 'select':
       s.controller.selectCoordinate(n('s'), n('a'));
       MushafProvider.instance.syncPositionAndPage(n('s'), n('a'));
+    case 'clear':
+      s.controller.clearSelection(surah: n('s'));
     case 'play':
       unawaited(audio.play(
           surah: n('s'), ayah: n('a'), continuous: p['on'] == 'true'));
@@ -223,6 +230,10 @@ Future<Object?> act(Map<String, String> p) async {
       await audio.stop();
     case 'mushaf':
       a.setMushafMode(p['on'] == 'true');
+    case 'rules':
+      a.setTajweedConfig(p['on'] == 'true'
+          ? const rq.TajweedConfig()
+          : AppState.defaultTajweedConfig);
     case 'mode':
       a.setMode(AppMode.values.byName(p['to']!));
     case 'fallback':
@@ -244,6 +255,8 @@ Future<Object?> act(Map<String, String> p) async {
       await m.setMicMuted(p['on'] == 'true');
     case 'speaker':
       await MaglisPlatform.setUserSpeaker(p['on'] == 'true');
+    case 'answer': // The dialog on top: true agrees, false closes it.
+      app.QuranApp.navigatorKey.currentState!.pop(p['on'] == 'true');
     case 'retry':
       m.retryConnections();
     default:
@@ -284,6 +297,7 @@ Future<void> main() async {
     return FileMicrophone.sound.length;
   });
   _serve('mic', (p) {
+    FileMicrophone.speed = int.parse(p['speed'] ?? '1');
     RecordPlatform.instance =
         p['real'] == 'true' ? realMicrophone : FileMicrophone();
     return '${RecordPlatform.instance.runtimeType}';
@@ -335,6 +349,8 @@ Future<void> main() async {
     for (final key in prefs.getKeys())
       if (prefs.get(key) case final Object value) key: value,
     OnboardingScreen.doneKey: true,
+    if (const bool.hasEnvironment('OFFLINE'))
+      'recites_offline': const bool.fromEnvironment('OFFLINE'),
   });
   note('START ${defaultTargetPlatform.name}');
   app.main();

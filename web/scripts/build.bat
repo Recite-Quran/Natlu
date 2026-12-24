@@ -2,11 +2,11 @@
 setlocal
 cd /d "%~dp0\..\.."
 
-echo === [1/5] Preparing Asset Placeholders for Web ===
+echo === [1/4] Preparing Asset Placeholders for Web ===
 if not exist assets\model mkdir assets\model
 if not exist assets\model\zipformer_p_arabic_v3.int8.onnx type nul > assets\model\zipformer_p_arabic_v3.int8.onnx
 
-echo === [2/5] Building Flutter Web App ===
+echo === [2/4] Building Flutter Web App ===
 call flutter pub get
 set "KEY_ARG="
 if not "%QURANLAB_KEY%"=="" (
@@ -16,18 +16,15 @@ if not "%QURANLAB_KEY%"=="" (
 )
 call flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" %KEY_ARG%
 
-echo === [3/5] Configuring Custom Service Worker and Local CanvasKit ===
+echo === [3/4] Packaging the Release ===
 echo // Neutralized to protect custom sw.js > build\web\flutter_service_worker.js
 
-node -e "const fs = require('fs'); const p = 'build/web/flutter_bootstrap.js'; if (fs.existsSync(p)) { let s = fs.readFileSync(p, 'utf8'); s = s.replace(/serviceWorkerSettings:\s*\{[\s\S]*?\}\s*,?/g, ''); s = s.replace('if (!window._flutter) {\n  window._flutter = {};\n}\n_flutter.buildConfig', 'var _flutter = window._flutter = window._flutter || {};\n_flutter.buildConfig'); s = s.replace(/\"builds\":/, '\"useLocalCanvasKit\":true,\"builds\":'); s = s.replace(/_flutter\.loader\.load\(\);?/, '_flutter.loader.load({config:{canvasKitBaseUrl:\"canvaskit/\"}});'); fs.writeFileSync(p, s, 'utf8'); }"
+node web\scripts\package_release.js || exit /b 1
 
 rem The page script must be the one of the installed qvp_flutter, like its wasm.
 copy /Y build\web\assets\packages\qvp_flutter\assets\js\qvp.js build\web\js\qvp.js >nul
 
-echo === [4/5] Stamping Service Worker Cache Version ===
-node web\scripts\update_cache_version.js
-
-echo === [5/5] Setting Up Cloudflare Pages Artifacts ===
+echo === [4/4] Setting Up Cloudflare Pages Artifacts ===
 if exist web\cloudflare\_headers copy /Y web\cloudflare\_headers build\web\_headers >nul
 if exist web\cloudflare\_redirects copy /Y web\cloudflare\_redirects build\web\_redirects >nul
 if not exist functions mkdir functions

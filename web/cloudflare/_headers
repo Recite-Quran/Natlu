@@ -1,5 +1,5 @@
-# File names stay the same from one release to the next, so browsers must ask
-# whether a file changed; the service worker keeps them fast and offline.
+# Cloudflare's own rule for every file is `max-age=0, must-revalidate`: browsers
+# ask whether it changed. A rule here adds to every other one that matches.
 #
 # No Cross-Origin-Embedder-Policy here: with it the browser blocks Quran Lab's
 # engine frame, so Primary could never start. The offline WASM engine is
@@ -9,20 +9,10 @@
 
 /*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=0, must-revalidate
 
-/wasm/*
-  Content-Type: application/wasm
-  Cache-Control: public, max-age=0, must-revalidate
-
-/canvaskit/*
-  Cache-Control: public, max-age=0, must-revalidate
-
-/assets/*
-  Cache-Control: public, max-age=0, must-revalidate
-
-/icons/*
-  Cache-Control: public, max-age=0, must-revalidate
+# One release's script and engine: another release has another address.
+/r/*
+  Cache-Control: public, max-age=31536000, immutable
 
 /favicon*
   Cache-Control: no-cache, no-store, must-revalidate
@@ -35,9 +25,6 @@
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate
-
-/main.dart.js
-  Cache-Control: public, max-age=0, must-revalidate
 
 /flutter_bootstrap.js
   Cache-Control: no-cache, no-store, must-revalidate

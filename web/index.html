@@ -291,20 +291,9 @@
       }
 
       // 2. Flutter Web Bootstrapper
-      if (!window.registerAppServiceWorker && 'serviceWorker' in navigator) {
-        window.registerAppServiceWorker = function () {
-          navigator.serviceWorker.register('sw.js')
-            .then((reg) => { if (navigator.onLine) reg.update().catch(() => {}); })
-            .catch((err) => console.warn('[PWA] ServiceWorker error:', err));
-        };
-      }
-
       window.bootFlutterApp = function () {
         if (window._flutterBootStarted) return;
         window._flutterBootStarted = true;
-        if (typeof window.registerAppServiceWorker === 'function') {
-          window.registerAppServiceWorker();
-        }
         const s = document.createElement('script');
         s.src = 'flutter_bootstrap.js';
         s.async = true;
@@ -411,24 +400,40 @@
       };
 
       // Flutter starts at once; its first frame takes over from the splash.
+      // Only then is the site kept for the next start, or its next release
+      // fetched: neither may slow this one down.
+      let started = false;
       window.bootFlutterApp();
       window.addEventListener('flutter-first-frame', () => {
+        started = true;
+        sessionStorage.removeItem('start_repaired');
         document.getElementById('splash')?.remove();
-      });
+        navigator.serviceWorker?.register('sw.js')
+          .then((reg) => { if (navigator.onLine) reg.update().catch(() => {}); })
+          .catch((err) => console.warn('[PWA] ServiceWorker error:', err));
+      }, { once: true });
 
       window.clearAppCacheAndReload = async function () {
         try {
-          if ('serviceWorker' in navigator) {
-            const regs = await navigator.serviceWorker.getRegistrations();
-            for (const reg of regs) await reg.unregister();
-          }
-          if ('caches' in window) {
-            const keys = await caches.keys();
-            for (const k of keys) await caches.delete(k);
-          }
+          for (const reg of await navigator.serviceWorker.getRegistrations()) await reg.unregister();
+          for (const name of await caches.keys()) await caches.delete(name);
         } catch (_) { }
-        window.location.reload(true);
+        window.location.reload();
       };
+
+      // A start that breaks, for instance on a damaged copy of the site, is
+      // tried once more with a new copy instead of staying on the splash.
+      function repairStart(e) {
+        const source = e.filename || e.target?.src || location.origin;
+        if (started || !source.startsWith(location.origin)) return;
+        setTimeout(() => {
+          if (started || !navigator.onLine || sessionStorage.getItem('start_repaired')) return;
+          sessionStorage.setItem('start_repaired', '1');
+          window.clearAppCacheAndReload();
+        }, 3000);
+      }
+      window.addEventListener('unhandledrejection', repairStart);
+      window.addEventListener('error', repairStart, true);
     })();
   </script>
 </head>

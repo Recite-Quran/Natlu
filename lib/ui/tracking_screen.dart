@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
 import '../core/highlighting_controller.dart';
+import '../core/mistake_log.dart';
 import '../audio/quran_timing_service.dart';
 import '../audio/quran_audio_service.dart';
 import '../audio/quran_download_service.dart';
@@ -14,6 +15,7 @@ import 'design/ui_style.dart';
 import 'feature_hints.dart';
 import 'widgets/app_banner.dart';
 import 'widgets/dialogs/dialog_service.dart';
+import 'widgets/dialogs/mistake_log_sheet.dart';
 import 'widgets/dialogs/voice_search_dialog.dart';
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
@@ -33,6 +35,7 @@ class TrackingScreen extends StatefulWidget {
   final bool isVoiceSearching;
   final VoidCallback onToggleRecord;
   final VoidCallback onVoiceSearchToggle;
+  final void Function(int surah, int ayah) onReciteAgain;
   final bool isLoadingEngine;
 
   /// The take goes on, but on an engine that may still have to load.
@@ -54,6 +57,7 @@ class TrackingScreen extends StatefulWidget {
     this.onVoiceSearchHoldChanged,
     required this.onToggleRecord,
     required this.onVoiceSearchToggle,
+    required this.onReciteAgain,
     this.isLoadingEngine = false,
     this.isChangingEngine = false,
     this.isVoiceSearchLoading,
@@ -103,6 +107,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       app.modeNotifier,
       _surahNotifier,
       MaglisController.instance.sessionListenable,
+      MistakeLog.instance,
     ]);
     _downloadPillListenable = Listenable.merge([
       QuranDownloadService.instance.isDownloading,
@@ -391,6 +396,18 @@ class _TrackingScreenState extends State<TrackingScreen>
     unawaited(DialogService.showTajweedSettings(context));
   }
 
+  void _openMistakes() {
+    unawaited(FeatureHints.instance.used(FeatureHint.mistakes));
+    final (surah, ayah) = widget.controller.recitationCoordinate;
+    unawaited(
+      MistakeLogSheet.show(
+        context,
+        current: (surah, ayah ?? QuranMetadata.getAyahCount(surah)),
+        onRecite: widget.onReciteAgain,
+      ),
+    );
+  }
+
   void _toggleAutoScroll() {
     unawaited(FeatureHints.instance.used(FeatureHint.autoScroll));
     _verseListKey.currentState?.toggleAutoScroll();
@@ -410,6 +427,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         : _toggleAutoScroll(),
     FeatureHint.hideVerses: AppState.instance.toggleBlurMode,
     FeatureHint.tajweed: _openTajweed,
+    FeatureHint.mistakes: _openMistakes,
   };
 
   void _showSettingsDialog() {
@@ -506,6 +524,10 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 },
                                 isTajweed: app.currentMode == AppMode.tajweed,
                                 onToggleTajweed: _openTajweed,
+                                mistakeCount: MistakeLog.instance.isEmpty
+                                    ? null
+                                    : MistakeLog.instance.openCount,
+                                onMistakesTap: _openMistakes,
                                 surahName: surahName,
                                 onSurahTap: _showSurahPicker,
                                 onSettingsTap: _showSettingsDialog,

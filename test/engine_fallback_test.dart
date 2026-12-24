@@ -910,6 +910,16 @@ void main() {
   });
 
   group('Model download', () {
+    test('whoever went on without it finds Fallback ready at app start',
+        () async {
+      final app = _App(primary: (_) => FakeEngine(cached: false));
+      await app.engine.warmUp();
+      expect(app.fallbacks, isEmpty, reason: 'they may still want Primary');
+      await app.engine.warmUp(recitesOffline: true);
+      expect(app.fallbacks.single.isInitialized, isTrue);
+      expect(app.prompts, 0);
+    });
+
     test('"Later" records on Fallback, and the next press asks again', () async {
       final app = _App(primary: (_) => FakeEngine(cached: false))
         ..consent = false;
@@ -1091,18 +1101,37 @@ void main() {
   });
 
   group('Web, where Fallback is a download too', () {
-    test('an unreachable Primary does not hold up the press', () async {
+    test('a Primary that cannot be reached leaves the download to Fallback', () async {
+      final answer = Completer<void>();
       final app = _App(
-        primary: (_) => FakeEngine(cacheGate: Completer()),
+        primary: (_) => FakeEngine(cacheGate: answer),
         fallback: (_) => FakeEngine(cached: false),
         hasBundledFallback: false,
       );
-      expect(
-        await app.press().timeout(const Duration(seconds: 2)),
-        isTrue,
-      );
+      final press = app.press();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
       expect(app.prompts, 1);
+      answer.completeError(TimeoutException('no host answers'));
+      expect(await press, isTrue);
       expect(app.engine.isUsingFallback, isTrue);
+      expect(app.primaries.single.initCalls, 0);
+    });
+
+    test('a Primary that answers after the question is what gets downloaded', () async {
+      final answer = Completer<void>();
+      final app = _App(
+        primary: (_) => FakeEngine(cached: false, cacheGate: answer),
+        fallback: (_) => FakeEngine(cached: false),
+        hasBundledFallback: false,
+      );
+      final press = app.press();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(app.prompts, 1);
+      answer.complete();
+      expect(await press, isTrue);
+      expect(app.prompts, 1);
+      expect(app.engine.isUsingFallback, isFalse);
+      expect(app.fallbacks.every((f) => f.initCalls == 0), isTrue);
     });
 
     test('a Primary on the device that opens slowly is waited for', () async {

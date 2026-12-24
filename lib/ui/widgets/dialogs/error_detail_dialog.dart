@@ -51,6 +51,10 @@ class ErrorDetailDialog extends StatelessWidget {
     });
   }
 
+  /// What [error] is about, as the notes call it.
+  static String nameOf(ReciterError error, AppLocalizations l10n) =>
+      _ErrorNote(error)._describe(l10n).$1;
+
   bool get _hasPosition => surah != null && ayah != null && wordIndex != null;
 
   @override

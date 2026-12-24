@@ -1,9 +1,11 @@
-// Service Worker for Recite Quran (اتلو القران)
-// Provides complete offline caching and dynamic caching. It must not add a
-// Cross-Origin-Embedder-Policy: that blocks Quran Lab's engine frame.
+// Service worker of Recite Quran (اتلو القران). It keeps one whole release, so
+// the site opens at once, works offline and never mixes files of two releases.
+// The next release is fetched while the site is open and used from the start
+// after that. It must not add a Cross-Origin-Embedder-Policy: that blocks Quran
+// Lab's engine frame.
 
-const CACHE_NAME = 'recite-quran-pwa-v22-1793586920';
-const PERMANENT_CACHE_NAME = 'recite-quran-permanent-assets';
+const RELEASE = 'dev'; // Put in by web/scripts/package_release.js.
+const CACHE_NAME = `recite-quran-pwa-${RELEASE}`;
 
 // Quran Lab's hosted web SDK loader. The Flutter page loads it as a
 // cross-origin <script> on every start, even when the model is already
@@ -18,33 +20,15 @@ const QURANLAB_LOADER_URLS = [
   'https://web-g.tajweedformer.com/4/loader.js',
   'https://web-a.tajweedformer.com/4/loader.js'
 ];
-const QURANLAB_LOADER_HOSTS = new Set(
-  QURANLAB_LOADER_URLS.map((url) => new URL(url).origin)
-);
 // A dead host must never hold the install open: the next online start can
 // still cache it, while the first host alone is enough for offline use.
 const QURANLAB_LOADER_TIMEOUT_MS = 8000;
 
-// Fetches a request with a bound and stores a successful response in the cache.
-// Returns the network response; callers handle failures.
-function fetchAndCache(cache, request, timeoutMs) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(request, { signal: controller.signal })
-    .then((res) => {
-      if (!res || !res.ok) return res;
-      return cache.put(request, res.clone()).then(
-        () => res,
-        () => res
-      );
-    })
-    .finally(() => clearTimeout(timer));
-}
-
-const STATIC_PRECACHE = [
+const PRECACHE = [
   './',
-  'index.html',
   'manifest.json',
+  'version.json',
+  'flutter_bootstrap.js',
   'icons/favicon.png',
   'icons/apple-touch-icon.png',
   'icons/Icon-192.png',
@@ -56,17 +40,9 @@ const STATIC_PRECACHE = [
   'js/sherpa-onnx-asr.js',
   'js/sherpa_official_app.js',
   'js/sherpa-onnx-wasm-main-asr.js',
-  'flutter_bootstrap.js',
-  'flutter.js',
-  'main.dart.js',
-  'version.json',
-  'canvaskit/canvaskit.js',
-  'canvaskit/canvaskit.wasm',
-  'canvaskit/chromium/canvaskit.wasm',
   'assets/AssetManifest.bin',
   'assets/AssetManifest.bin.json',
   'assets/FontManifest.json',
-  'assets/NOTICES',
   'assets/assets/fonts/Onest-Variable.ttf',
   'assets/assets/fonts/Vazirmatn-Variable.ttf',
   'assets/assets/fonts/HafsSmart_08.ttf',
@@ -74,183 +50,86 @@ const STATIC_PRECACHE = [
   'assets/assets/icon/app_icon.png',
   'assets/packages/recite_quran/assets/model/tokens.txt',
   'assets/packages/qvp_flutter/assets/wasm/qvp_ffi.wasm',
+  'assets/packages/quran_tarteel/assets/words_phonemes.json',
   'assets/packages/record_web/assets/js/record.worklet.js',
   'assets/shaders/ink_sparkle.frag',
   'assets/shaders/stretch_effect.frag'
 ];
+// Chromium browsers draw with a smaller engine of their own.
+const ENGINE =
+  `r/${RELEASE}/canvaskit/${'v8BreakIterator' in Intl ? 'chromium/' : ''}canvaskit`;
 
-self.addEventListener('install', (event) => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      // Precache in batches of 4 to prevent QUIC stream congestion
-      const batchSize = 4;
-      for (let i = 0; i < STATIC_PRECACHE.length; i += batchSize) {
-        const batch = STATIC_PRECACHE.slice(i, i + batchSize);
-        await Promise.allSettled(
-          batch.map((url) =>
-            // Asks the server again: files marked immutable keep their name when
-            // the app is updated, and an old engine breaks a new script.
-            cache.add(new Request(url, { cache: 'no-cache' })).catch((err) =>
-              console.warn('[SW] Precache skipped:', url, err)
-            )
-          )
-        );
-      }
+const isPage = (res) => /text\/html/.test(res.headers.get('Content-Type'));
 
-      // Keep the Quran Lab loader across restarts (including offline starts).
-      // These are cross-origin CORS requests; a failed host must not fail the
-      // install because the SDK can fall back to another one.
-      await Promise.allSettled(
-        QURANLAB_LOADER_URLS.map((url) =>
-          fetchAndCache(cache, url, QURANLAB_LOADER_TIMEOUT_MS).catch((err) =>
-            console.warn('[SW] Quran Lab loader precache skipped:', url, err)
-          )
-        )
-      );
-    })
-  );
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((k) => k !== CACHE_NAME && !k.includes('permanent'))
-          .map((k) => caches.delete(k))
-      )
-    ).then(() => self.clients.claim())
-  );
-});
-
-function ensureWasmMime(response, url) {
-  if (!response || response.type === 'opaque' || response.bodyUsed) return response;
-  if (url.pathname.endsWith('.wasm')) {
-    if (response.headers.get('Content-Type') !== 'application/wasm') {
-      try {
-        const headers = new Headers(response.headers);
-        headers.set('Content-Type', 'application/wasm');
-        return new Response(response.body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers
-        });
-      } catch (_) {
-        return response;
-      }
-    }
+// Fetches a file and keeps it. Asks the server even when the browser has a
+// copy: that one can be of an earlier release. The host answers for a missing
+// file with the start page, which is not kept in its place.
+async function fetchAndKeep(cache, request, options) {
+  const res = await fetch(request, { cache: 'no-cache', ...options });
+  if (res.status === 200 && !isPage(res)) {
+    await cache.put(request, res.clone()).catch(() => {});
   }
-  return response;
+  return res;
 }
 
+// By address and not by the page's own request, whose answer cannot be kept.
+const keepLoader = (cache, url) => fetchAndKeep(cache, url, {
+  signal: AbortSignal.timeout?.(QURANLAB_LOADER_TIMEOUT_MS)
+});
+
+async function install() {
+  const cache = await caches.open(CACHE_NAME);
+  const files = [`r/${RELEASE}/main.dart.js`, `${ENGINE}.js`, `${ENGINE}.wasm`, ...PRECACHE];
+  // In batches of 4 to prevent QUIC stream congestion.
+  while (files.length) {
+    await Promise.all(files.splice(0, 4).map(async (file) => {
+      // Half a release is of no use: without a file the one before stays, and
+      // the browser tries again later.
+      const res = await fetch(file, { cache: 'no-cache' });
+      if (res.status !== 200 || (file !== './' && isPage(res))) {
+        throw new Error(`[SW] ${file} is missing (${res.status})`);
+      }
+      await cache.put(file, res);
+    }));
+  }
+  await Promise.allSettled(QURANLAB_LOADER_URLS.map((url) => keepLoader(cache, url)));
+  await self.skipWaiting();
+}
+
+async function activate() {
+  const names = await caches.keys();
+  await Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name)));
+  await self.clients.claim();
+}
+
+self.addEventListener('install', (event) => event.waitUntil(install()));
+self.addEventListener('activate', (event) => event.waitUntil(activate()));
+
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET') return;
 
-  const url = new URL(event.request.url);
-
-  // Quran Lab's hosted loader: serve it from cache first (stale-while-
-  // revalidate) so recording can start without waiting on the network and can
-  // start at all when the page is offline. Without this the SDK fetches the
-  // script again on every client creation, because app requests never reach
-  // the service worker's same-origin cache below.
-  if (QURANLAB_LOADER_HOSTS.has(url.origin) &&
-      url.pathname.endsWith('/loader.js')) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(event.request);
-      const network = fetchAndCache(
-        cache,
-        event.request,
-        QURANLAB_LOADER_TIMEOUT_MS
-      ).catch(() => null);
-      // Let the background refresh finish even when the cached copy is served
-      // immediately; otherwise closing the page right after a start can abort
-      // the update and leave a stale loader cached.
-      event.waitUntil(network.then(() => {}).catch(() => {}));
-      if (cached) return cached;
-      const fresh = await network;
-      return fresh || Response.error();
-    })());
+  // Quran Lab's loader: the kept one at once, renewed behind it, so recording
+  // does not wait for the network and starts offline too.
+  if (QURANLAB_LOADER_URLS.includes(url.origin + url.pathname)) {
+    const opened = caches.open(CACHE_NAME);
+    const fresh = opened.then((cache) => keepLoader(cache, url.href)).catch(() => Response.error());
+    event.waitUntil(fresh);
+    event.respondWith(opened.then(async (cache) => (await cache.match(request)) || fresh));
     return;
   }
 
-  // Never intercept other cross-origin requests (CDN, audio streams, external SDK APIs)
-  if (url.origin !== self.location.origin) return;
-
-  // Model download endpoint is saved directly to IndexedDB
-  if (url.pathname.includes('/download-model')) return;
-
-  // On-demand Mushaf QVP pages from same-origin proxy are cached directly in IndexedDB
-  if (url.pathname.startsWith('/api/qvp')) return;
-
-  // Stream Quran audio directly through browser native HTTP range request pipeline
-  if (url.pathname.endsWith('.mp3')) return;
-
-  // Hard reload (Ctrl+F5 / Cmd+Shift+R): bypass cache, fetch latest from network, and update cache
-  if (event.request.cache === 'reload' || event.request.headers.get('cache-control')?.includes('no-cache')) {
-    event.respondWith(
-      fetch(event.request)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return ensureWasmMime(res, url);
-        })
-        .catch(async () => {
-          const cached = await caches.match(event.request, { ignoreSearch: true });
-          return cached ? ensureWasmMime(cached, url) : Response.error();
-        })
-    );
+  // Left to the browser: other sites, room links, audio (read in ranges), and
+  // models and Mushaf pages, which the app keeps itself.
+  if (url.origin !== self.location.origin ||
+      (request.mode === 'navigate' && url.pathname !== '/') ||
+      /^\/(api\/|download-model)|\.mp3$/.test(url.pathname)) {
     return;
   }
 
-  // 1. Navigation requests & entry bootstrap scripts: Network First, fallback to cached
-  const isBootstrapOrVersion = url.pathname.endsWith('/flutter_bootstrap.js') ||
-    url.pathname.endsWith('/version.json') ||
-    url.pathname.endsWith('/manifest.json') ||
-    url.pathname.endsWith('/pwa_install.js');
-
-  if (event.request.mode === 'navigate' || isBootstrapOrVersion) {
-    event.respondWith(
-      fetch(event.request)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return res;
-        })
-        .catch(async () => {
-          const cleanPath = url.pathname.replace(/^\//, '');
-          const cached = (await caches.match(event.request, { ignoreSearch: true })) ||
-            (await caches.match(cleanPath, { ignoreSearch: true })) ||
-            (await caches.match('index.html')) ||
-            (await caches.match('./'));
-          return cached ? cached : Response.error();
-        })
-    );
-    return;
-  }
-
-  // 2. Static assets: Cache First, fallback to Network with dynamic caching
-  event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cached) => {
-      if (cached) return ensureWasmMime(cached, url);
-
-      return fetch(event.request).then((res) => {
-        if (res && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return ensureWasmMime(res, url);
-      }).catch(async () => {
-        const cleanPath = url.pathname.replace(/^\//, '');
-        const fallback = (await caches.match(cleanPath, { ignoreSearch: true })) ||
-          (await caches.match(url.pathname, { ignoreSearch: true }));
-        return fallback ? ensureWasmMime(fallback, url) : Response.error();
-      });
-    })
-  );
+  event.respondWith(caches.open(CACHE_NAME).then(async (cache) => {
+    const kept = await cache.match(request, { ignoreSearch: true });
+    return kept || fetchAndKeep(cache, request);
+  }));
 });

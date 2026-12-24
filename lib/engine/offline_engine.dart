@@ -8,6 +8,7 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:recite_quran/recite_quran.dart' as rq_legacy;
 
 import 'recitation_engine.dart';
+import 'word_aligner.dart';
 
 /// The text of `recite_quran`, decoded away from the UI: its own class would
 /// freeze the app for seconds on a slow phone, just when a recitation begins.
@@ -32,9 +33,9 @@ class _QuranText extends rq_legacy.QuranMetadataService {
       jsonDecode(text) as Map<String, dynamic>;
 }
 
-/// Isolated legacy fallback engine — the ONLY file in Natlu that imports
-/// `recite_quran`. Connects directly to `recite_quran`'s [SherpaEngine],
-/// [QuranRepository], [AsrTokenProcessor], [PhonemeAlignmentIsolate], and
+/// Isolated legacy fallback engine — with [WordAligner] the only code in Natlu
+/// that imports `recite_quran`. Connects directly to `recite_quran`'s [SherpaEngine],
+/// [QuranRepository], [AsrTokenProcessor], [WordAligner], and
 /// [VoiceSearchController] without duplicating [HighlightingController] or
 /// polling UI highlight state.
 class LegacyRecitationEngine extends RecitationEngine {
@@ -139,7 +140,7 @@ class LegacyRecitationEngine extends RecitationEngine {
         _tajweedConfig = initialTajweedConfig,
         _isTajweed = initialTajweed,
         _sherpa = sherpaEngine ?? rq_legacy.SherpaEngine(),
-        _isolate = alignmentIsolate ?? rq_legacy.PhonemeAlignmentIsolate(),
+        _isolate = alignmentIsolate ?? WordAligner(),
         _repo = legacyRepository {
     _tokenProcessor = rq_legacy.AsrTokenProcessor(config: _trackerConfig);
     _sherpaSub = _sherpa.transcriptionStream.listen(

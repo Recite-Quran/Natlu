@@ -21,7 +21,8 @@ Widget host(Widget child) => MaterialApp(
       ),
     );
 
-Widget dock({bool recording = false, bool maglis = false}) => BottomActionBar(
+Widget dock({bool recording = false, bool maglis = false, int? mistakes}) =>
+    BottomActionBar(
       isRecording: recording,
       c: AppState.instance.colors,
       onMic: () {},
@@ -33,6 +34,7 @@ Widget dock({bool recording = false, bool maglis = false}) => BottomActionBar(
       onSurahTap: () {},
       onSettingsTap: () {},
       isInMaglis: maglis,
+      mistakeCount: mistakes,
       maglisPeerCount: 4,
     );
 
@@ -148,6 +150,8 @@ void main() {
           dock(recording: true),
           dock(maglis: true, recording: true),
           dock(),
+          dock(recording: true, mistakes: 128),
+          dock(mistakes: 128),
         ]) {
           await tester.pumpWidget(host(bar));
           for (int i = 0; i < 6; i++) {

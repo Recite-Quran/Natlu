@@ -191,12 +191,20 @@ class WordJudged extends EngineEvent {
   final WordEvaluationVerdict verdict;
   final List<ReciterError>? tajweedErrors;
 
+  /// Why the word was not accepted, when the engine can tell.
+  final SkipReason? skipReason;
+
+  /// A later look at the same recitation, not another one.
+  final bool isUpdate;
+
   const WordJudged({
     required super.surah,
     required super.ayah,
     required super.wordInAyah,
     required this.verdict,
     this.tajweedErrors,
+    this.skipReason,
+    this.isUpdate = false,
   });
 }
 

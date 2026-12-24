@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
@@ -116,6 +117,8 @@ class TarteelRecitationEngine extends RecitationEngine {
             wordInAyah: wordInAyah,
             verdict: event.verdict,
             tajweedErrors: event.tajweedErrors,
+            skipReason: event.skipReason,
+            isUpdate: event.revision > 1,
           ),
         );
       case AutoReanchorEvent():
@@ -710,6 +713,26 @@ class AppSdkRunner {
   final Stopwatch _sinceChunk = Stopwatch();
   StallGuard? _pushGuard;
 
+  /// After a pause the model may hear the voice and yet write nothing until
+  /// the next pause (1:3 after 1:2). Normally a third of a second is enough.
+  /// A new session that is given the same audio again does write it.
+  static const int _maxUnwrittenMs = 1200;
+
+  /// What a new session needs from before that voice.
+  static const int _leadInMs = 600;
+
+  /// Where the last pause ended; null once something was written after it.
+  int? _pauseEndMs;
+  bool _isDeaf = false;
+  int _writtenTokens = 0;
+  int _sessionSamples = 0;
+  final ListQueue<({int endMs, Int16List audio})> _heard = ListQueue();
+
+  /// The newest result, and what the sessions before this one wrote in the
+  /// same take, with the time in the take at which this one began.
+  TranscriptionResult? _written;
+  ({TranscriptionResult result, int startMs})? _earlier;
+
   Future<TajweedModel>? _initFuture;
   Completer<Object?>? _activeModelCompleter;
   Future<void> _sessionOp = Future<void>.value();
@@ -1103,7 +1126,10 @@ class AppSdkRunner {
 
   bool _isDropped(int cancelEpoch) => cancelEpoch < _oldestLiveEpoch;
 
-  Future<void> _openPushSessionLocked(int cancelEpoch) async {
+  Future<void> _openPushSessionLocked(
+    int cancelEpoch, {
+    bool continues = false,
+  }) async {
     final model = _model;
     if (model == null || _disposed || _isDropped(cancelEpoch)) return;
 
@@ -1121,6 +1147,12 @@ class AppSdkRunner {
     _sinceChunk
       ..reset()
       ..start();
+    _pauseEndMs = null;
+    _isDeaf = false;
+    _writtenTokens = 0;
+    _sessionSamples = 0;
+    _heard.clear();
+    if (!continues) _written = _earlier = null;
 
     final session = await StallGuard.run(
       model.session(options: _sessionOptions),
@@ -1139,7 +1171,7 @@ class AppSdkRunner {
     // _streamEpoch for QuranScorer without cancelling queued chunks.
     final bool isFinishing = cancelEpoch != _cancelEpoch;
     if (!isFinishing) {
-      if (_openedSessionInCancelEpoch) _streamEpoch++;
+      if (_openedSessionInCancelEpoch && !continues) _streamEpoch++;
       _openedSessionInCancelEpoch = true;
     }
     final int sessionEpoch = isFinishing ? _finishedStreamEpoch : _streamEpoch;
@@ -1152,8 +1184,11 @@ class AppSdkRunner {
         _sinceChunk.reset();
         _pushGuard?.restart();
         if (sessionEpoch != _streamEpoch) return;
+        _followWriting(chunk);
         try {
-          final result = decoder.decodeChunk(chunk, streamEpoch: sessionEpoch);
+          final result = _continued(
+            decoder.decodeChunk(chunk, streamEpoch: sessionEpoch),
+          );
           if (result.isFinal) _sawFinalChunk = true;
           if (!_transcriptController.isClosed) {
             _transcriptController.add(result);
@@ -1237,7 +1272,7 @@ class AppSdkRunner {
             decoder != null &&
             !_transcriptController.isClosed) {
           final finalResult =
-              decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
+              _continued(decoder.decodeFinishedHeads(heads, streamEpoch: epoch));
           _transcriptController.add(finalResult);
         }
       } on TajweedError catch (e) {
@@ -1258,7 +1293,53 @@ class AppSdkRunner {
     }
   }
 
+  void _followWriting(TajweedChunk chunk) {
+    final int tokens = chunk.decoded.tokens.length;
+    if (!chunk.speech) {
+      _pauseEndMs = chunk.endMs;
+    } else if (tokens > _writtenTokens) {
+      _pauseEndMs = null;
+    }
+    _writtenTokens = tokens;
+    final int from = _pauseEndMs ?? chunk.endMs;
+    _isDeaf = chunk.endMs - from > _maxUnwrittenMs;
+    while (_heard.isNotEmpty && _heard.first.endMs <= from - _leadInMs) {
+      _heard.removeFirst();
+    }
+  }
+
+  /// [result] after what earlier sessions wrote, as if it was all one.
+  TranscriptionResult _continued(TranscriptionResult result) {
+    final earlier = _earlier;
+    if (earlier == null) return _written = result;
+    final before = earlier.result;
+    final times = [
+      for (final time in result.timestamps) time + earlier.startMs / 1000,
+    ];
+    // This session heard the end of the last word too.
+    final double end =
+        before.timestamps.isEmpty ? 0 : before.timestamps.last + 0.2;
+    final int from = times.takeWhile((time) => time < end).length;
+    final tokens = [...before.tokens, ...result.tokens.skip(from)];
+    return _written = TranscriptionResult(
+      text: tokens.join(),
+      isFinal: result.isFinal,
+      startTime: earlier.startMs + result.startTime,
+      tokens: tokens,
+      timestamps: [...before.timestamps, ...times.skip(from)],
+      durations: [...before.durations, ...result.durations.skip(from)],
+      neuralAcoustics: [
+        ...before.neuralAcoustics,
+        ...result.neuralAcoustics.skip(from),
+      ],
+      streamEpoch: result.streamEpoch,
+      speech: result.speech,
+    );
+  }
+
   Future<void> _push(TajweedSession session, Int16List audioChunk) async {
+    _sessionSamples += audioChunk.length;
+    _heard.add((endMs: _sessionSamples * 1000 ~/ _sampleRate, audio: audioChunk));
     await StallGuard.run(
       session.pushInt16(audioChunk),
       _effectivePushTimeout,
@@ -1291,10 +1372,28 @@ class AppSdkRunner {
             if (_backlogSamples > _maxBacklogSamples) {
               throw TimeoutException('TajweedFormer cannot keep pace.');
             }
+            var again = const <Int16List>[];
+            final written = _written;
+            if (_isDeaf &&
+                _session != null &&
+                written != null &&
+                pushEpoch == _cancelEpoch) {
+              again = [for (final heard in _heard) heard.audio];
+              final samples = again.fold(0, (sum, audio) => sum + audio.length);
+              _earlier = (
+                result: written,
+                startMs: (_earlier?.startMs ?? 0) +
+                    (_sessionSamples - samples) * 1000 ~/ _sampleRate,
+              );
+              await _closeCurrentSessionLocked(flush: false);
+            }
             if (_session == null) {
               for (var attempt = 0; ; attempt++) {
                 try {
-                  await _openPushSessionLocked(pushEpoch);
+                  await _openPushSessionLocked(
+                    pushEpoch,
+                    continues: again.isNotEmpty,
+                  );
                   break;
                 } on TajweedError catch (e) {
                   if (e.code == TajweedErrorCode.sessionOpen &&
@@ -1324,6 +1423,9 @@ class AppSdkRunner {
               return;
             }
             try {
+              for (final audio in again) {
+                await _push(session, audio);
+              }
               await _push(session, audioChunk);
             } on TajweedError catch (e) {
               if (e.code == TajweedErrorCode.sessionClosed &&

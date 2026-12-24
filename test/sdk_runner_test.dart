@@ -272,6 +272,77 @@ void main() {
       expect(errors, hasLength(1));
     });
 
+    test('a voice the model writes nothing of is given to a new session', () async {
+      final sessions = <_FakeSdkSession>[];
+      final (runner, errors) = await open(() {
+        sessions.add(_FakeSdkSession());
+        return sessions.last;
+      });
+      final results = <TranscriptionResult>[];
+      runner.transcriptionStream.listen(results.add);
+      Future<void> hear(int chunks, {bool speech = true, int tokens = 0}) async {
+        for (var i = 0; i < chunks; i++) {
+          final session = sessions.isEmpty ? null : sessions.last;
+          final int index = session?.pushedCount ?? 0;
+          runner.transcribe(Int16List(5120));
+          await _until(
+            () => sessions.isNotEmpty && sessions.last.pushedCount > index,
+          );
+          sessions.last.emitChunk(index, speech: speech, tokens: tokens);
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      // A long held sound, a pause and a voice that is written: all normal.
+      await hear(12, tokens: 1);
+      await hear(3, speech: false, tokens: 1);
+      await hear(2, tokens: 1);
+      await hear(9, tokens: 2);
+      expect(sessions, hasLength(1));
+
+      // A pause and a voice, and nothing is written.
+      await hear(2, speech: false, tokens: 2);
+      await hear(4, tokens: 2);
+      expect(sessions, hasLength(1));
+      runner.transcribe(Int16List(5120));
+      await _until(() => sessions.length == 2 && sessions.last.pushedCount > 0);
+      expect(sessions.first.wasCancelled, isTrue);
+      // The voice, the end of the pause before it, and the newest audio.
+      await _until(() => sessions.last.pushedCount == 4 + 2 + 1);
+
+      // It is not tried over and over on a noise.
+      await hear(12);
+      expect(sessions, hasLength(2));
+
+      // What it writes goes on after what was written before.
+      await hear(1, tokens: 1);
+      await Future<void>.delayed(Duration.zero);
+      expect(results.last.text, 'aaa');
+      expect(results.last.timestamps.last, greaterThan(8));
+      expect(results.last.streamEpoch, results.first.streamEpoch);
+      expect(errors, isEmpty);
+    });
+
+    test('a new take hears nothing of a voice that was not written', () async {
+      final sessions = <_FakeSdkSession>[];
+      final (runner, _) = await open(() {
+        sessions.add(_FakeSdkSession());
+        return sessions.last;
+      });
+      runner.transcribe(Int16List(5120));
+      await _until(() => sessions.isNotEmpty && sessions.last.pushedCount == 1);
+      sessions.last.emitChunk(0);
+      for (var i = 1; i < 6; i++) {
+        sessions.last.emitChunk(i, speech: true);
+      }
+      await Future<void>.delayed(Duration.zero);
+      runner.resetBuffer();
+      runner.transcribe(Int16List(5120));
+      await _until(() => sessions.length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sessions.last.pushedCount, 1);
+    });
+
     test('a new client waits until the old one is closed', () async {
       final closing = Completer<void>();
       final first = AppSdkRunner(
@@ -649,7 +720,8 @@ class _FakeSdkSession implements TajweedSession {
 
   _FakeSdkSession({this.pushError, this.onPush});
 
-  void emitChunk(int index) => _chunks.add(
+  void emitChunk(int index, {bool speech = false, int tokens = 0}) =>
+      _chunks.add(
     TajweedChunk(
       index: index,
       startMs: index * 320,
@@ -660,7 +732,7 @@ class _FakeSdkSession implements TajweedSession {
         name: 'cpu',
         stage: TajweedBackendStage.values.first,
       ),
-      speech: false,
+      speech: speech,
       heads: TajweedHeads(
         [
           for (final name in ['log_probs', 'attr_qalqalah'])
@@ -679,7 +751,17 @@ class _FakeSdkSession implements TajweedSession {
         index * 8,
       ),
       decoded: TajweedDecoded(
-        tokens: const [],
+        tokens: [
+          for (var i = 0; i < tokens; i++)
+            const TajweedToken(
+              id: 2,
+              name: 'a',
+              firstMs: 0,
+              peakMs: 0,
+              lastMs: 0,
+              confidence: null,
+            ),
+        ],
         frames: const [],
         settled: 0,
         isFinal: false,

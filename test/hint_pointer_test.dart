@@ -59,6 +59,7 @@ Widget reading(
   HintPlace place, {
   bool recording = false,
   bool maglis = false,
+  int? mistakes,
 }) => Scaffold(
   body: Stack(
     fit: StackFit.expand,
@@ -79,6 +80,7 @@ Widget reading(
           onSurahTap: () {},
           onSettingsTap: () {},
           isInMaglis: maglis,
+          mistakeCount: mistakes,
         ),
       ),
       Positioned.fill(child: FeatureHintCard(place: place)),
@@ -152,12 +154,20 @@ void main() {
           (FeatureHint.download, false, false),
           (FeatureHint.hideVerses, true, false),
           (FeatureHint.tajweed, true, false),
+          (FeatureHint.mistakes, true, false),
           (FeatureHint.invite, false, true),
           (FeatureHint.takeTurn, false, true),
         ]) {
           await hints.reset();
           await tester.pumpWidget(
-            host(reading(hint.place, recording: recording, maglis: maglis)),
+            host(
+              reading(
+                hint.place,
+                recording: recording,
+                maglis: maglis,
+                mistakes: hint == FeatureHint.mistakes ? 3 : null,
+              ),
+            ),
           );
           await settle(tester);
           expect(await hints.show(hint), isTrue);

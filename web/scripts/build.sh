@@ -4,11 +4,11 @@ set -e
 # Always run from repository root
 cd "$(dirname "$0")/../.."
 
-echo "=== [1/5] Preparing Asset Placeholders for Web ==="
+echo "=== [1/4] Preparing Asset Placeholders for Web ==="
 mkdir -p assets/model
 [ -f assets/model/zipformer_p_arabic_v3.int8.onnx ] || touch assets/model/zipformer_p_arabic_v3.int8.onnx
 
-echo "=== [2/5] Installing Flutter & Building Web App ==="
+echo "=== [2/4] Installing Flutter & Building Web App ==="
 if ! command -v flutter &> /dev/null; then
     echo "Installing Flutter SDK (Stable)..."
     git config --global --add safe.directory "*" || true
@@ -31,12 +31,12 @@ elif [ -f quranlab.json ]; then
 fi
 flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" "${KEY_ARGS[@]}"
 
-echo "=== [3/5] Configuring Custom Service Worker & Local CanvasKit ==="
+echo "=== [3/4] Packaging the Release ==="
 # Neutralize Flutter's default unregistering service worker stub to protect custom sw.js
 echo "// Neutralized to protect custom sw.js" > build/web/flutter_service_worker.js
 
-# Ensure local CanvasKit is used (works 100% offline without CDN dependencies)
-node -e "const fs = require('fs'); const p = 'build/web/flutter_bootstrap.js'; if (fs.existsSync(p)) { let s = fs.readFileSync(p, 'utf8'); s = s.replace(/serviceWorkerSettings:\s*\{[\s\S]*?\}\s*,?/g, ''); s = s.replace('if (!window._flutter) {\n  window._flutter = {};\n}\n_flutter.buildConfig', 'var _flutter = window._flutter = window._flutter || {};\n_flutter.buildConfig'); s = s.replace(/\"builds\":/, '\"useLocalCanvasKit\":true,\"builds\":'); s = s.replace(/_flutter\.loader\.load\(\);?/, '_flutter.loader.load({config:{canvasKitBaseUrl:\"canvaskit/\"}});'); fs.writeFileSync(p, s, 'utf8'); }"
+# Give the release its own folder (stops old and new files from mixing)
+node web/scripts/package_release.js
 
 # Downlevel JS for broad device and mobile browser compatibility
 for f in "build/web/flutter_bootstrap.js" "build/web/flutter.js"; do
@@ -49,10 +49,7 @@ done
 # The page script must be the one of the installed qvp_flutter, like its wasm.
 cp build/web/assets/packages/qvp_flutter/assets/js/qvp.js build/web/js/qvp.js
 
-echo "=== [4/5] Stamping Service Worker Cache Version ==="
-node web/scripts/update_cache_version.js
-
-echo "=== [5/5] Setting Up Cloudflare Pages Artifacts ==="
+echo "=== [4/4] Setting Up Cloudflare Pages Artifacts ==="
 cp web/cloudflare/_headers build/web/_headers 2>/dev/null || true
 cp web/cloudflare/_redirects build/web/_redirects 2>/dev/null || true
 

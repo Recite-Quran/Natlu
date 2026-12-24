@@ -430,6 +430,17 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('has_chosen_speed', chosen);
   }
 
+  /// The user answered "Later" to the model download, so the offline engine is
+  /// the one to have ready at start.
+  bool recitesOffline = false;
+
+  Future<void> setRecitesOffline() async {
+    if (recitesOffline) return;
+    recitesOffline = true;
+    final prefs = await _getPrefs();
+    await prefs.setBool('recites_offline', true);
+  }
+
   // ── Font Size ──
   final ValueNotifier<double> fontSizeNotifier = ValueNotifier<double>(28.0);
   double get fontSize => fontSizeNotifier.value;
@@ -869,6 +880,7 @@ class AppState extends ChangeNotifier {
       autoScrollSpeed = prefs.getInt('autoScrollSpeed') ?? 2;
       autoScrollSpeedNotifier.value = autoScrollSpeed;
       hasChosenAutoScrollSpeed = prefs.getBool('has_chosen_speed') ?? false;
+      recitesOffline = prefs.getBool('recites_offline') ?? false;
       fontSizeNotifier.value = prefs.getDouble('fontSize') ?? 28.0;
 
       final savedMode = prefs.getString('app_mode');

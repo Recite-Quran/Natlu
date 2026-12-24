@@ -8,11 +8,13 @@ import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/app/recitation_orchestrator.dart';
 import 'package:the_great_quran/core/app_state.dart';
+import 'package:the_great_quran/core/mistake_log.dart';
 import 'package:the_great_quran/l10n/l10n.dart';
 import 'package:the_great_quran/maglis/maglis_controller.dart';
 import 'package:the_great_quran/maglis/maglis_packet.dart';
 import 'package:the_great_quran/ui/onboarding_screen.dart';
 import 'package:the_great_quran/ui/tracking_screen.dart';
+import 'package:the_great_quran/ui/widgets/mic_bar.dart';
 
 import 'fakes.dart';
 
@@ -85,6 +87,7 @@ void main() {
           await wait(tester);
           await tester.pump(const Duration(seconds: 20));
           maglis.showSessionForTesting(null);
+          MistakeLog.instance.clear();
         }
       }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
@@ -97,6 +100,85 @@ void main() {
     await wait(tester);
     expect(screen(tester).isRecording, isFalse);
     expect(mic.isOpen, isFalse);
+  });
+
+  inApp('the last word of a surah is judged before the next one', (tester) async {
+    final controller = screen(tester).controller;
+    controller.selectCoordinate(1, 7);
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    for (int word = 0; word < 9; word++) {
+      engine.judge(1, 7, word);
+    }
+    await wait(tester);
+    expect(controller.judgedWords().last.wordInAyah, 8);
+    expect(controller.recitationCoordinate, (2, 1));
+    expect(engine.target?.surah, 2);
+    screen(tester).onToggleRecord();
+    await wait(tester);
+  });
+
+  inApp('mistakes of a take alone can be recited again', (tester) async {
+    final log = MistakeLog.instance;
+    BottomActionBar bar() => tester.widget(find.byType(BottomActionBar));
+    expect(bar().mistakeCount, isNull);
+
+    screen(tester).controller.selectCoordinate(1, 2);
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    engine.misread(1, 2, 1);
+    engine.misread(1, 3, 0);
+    await wait(tester);
+    expect(bar().mistakeCount, 2);
+
+    // While reciting it goes back without closing the microphone.
+    screen(tester).onReciteAgain(1, 2);
+    await wait(tester);
+    expect(engine.target, (surah: 1, ayah: 2, word: 0));
+    expect(mic.starts, 1);
+    engine.judge(1, 2, 1);
+    await wait(tester);
+    expect(bar().mistakeCount, 1);
+
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    expect(
+      find.text(appL10n.dockMistakes),
+      findsNothing,
+      reason: 'the button is only there while recording',
+    );
+    expect(log.byAyah(), hasLength(2));
+
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    expect(screen(tester).isRecording, isTrue);
+    expect(bar().mistakeCount, isNull, reason: 'a new take starts a new log');
+  });
+
+  inApp('the mistakes open at the ayah just recited', (tester) async {
+    screen(tester).controller.selectCoordinate(1, 2);
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    engine.misread(1, 2, 1);
+    engine.misread(1, 5, 0);
+    engine.judge(1, 6, 0);
+    await wait(tester);
+
+    await tester.tap(find.text(appL10n.dockMistakes));
+    await wait(tester);
+    await wait(tester);
+    // 6 has no mistake, so it is the one before: the second of two.
+    expect(find.text(appL10n.digits('2 / 2')), findsOneWidget);
+  });
+
+  inApp('a meeting leaves the mistakes alone', (tester) async {
+    meet();
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    engine.misread(1, 2, 1);
+    await wait(tester);
+    expect(screen(tester).isRecording, isTrue);
+    expect(MistakeLog.instance.isEmpty, isTrue);
   });
 
   inApp('a microphone that does not open gives the floor back', (tester) async {
