@@ -11,6 +11,9 @@ import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../core/platform_utils.dart';
 import '../maglis/maglis.dart';
+import '../ui/design/ui_style.dart' show UiRadius;
+import '../ui/feature_hints.dart';
+import '../ui/hint_pointer.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'mushaf_overlays.dart';
 import 'mushaf_provider.dart';
@@ -484,7 +487,19 @@ class _MushafViewState extends State<MushafView>
           ctrl.hasAyahHighlights(prevState.surah, prevState.ayah!);
       final bool newHasHighlights =
           coordOnPage && ctrl.hasAyahHighlights(s, a);
+      // A recited word is redrawn on the colour behind it, which changes when
+      // the current word moves onto it or away from it.
+      bool isRecited(int? word) =>
+          coordOnPage &&
+          a != null &&
+          word != null &&
+          ctrl.wordVerdict(s, a, word) != null;
+      final bool cursorMovedOverRecited =
+          (nextState.lead != prevState?.lead ||
+              nextState.recording != prevState?.recording) &&
+          (isRecited(prevState?.lead) || isRecited(nextState.lead));
       if (verdictRevChanged ||
+          cursorMovedOverRecited ||
           (ayahChanged && (oldHasHighlights || newHasHighlights))) {
         _overlayRepaintTrigger.value++;
       }
@@ -844,7 +859,7 @@ class _MushafViewState extends State<MushafView>
 
     if (_isLoading) {
       return ColoredBox(
-        color: c.surface,
+        color: c.bg,
         child: const SizedBox.expand(),
       );
     }
@@ -1022,7 +1037,56 @@ class _MushafPageItemState extends State<_MushafPageItem>
     super.initState();
     _rebuildMergedListenables();
     AppState.instance.currentMushafPage.addListener(_onPageWindowChanged);
+    _hintSpots.forEach(FeatureHints.instance.addSpot);
     _resolvePage();
+  }
+
+  /// What hints about the page itself point at.
+  late final Map<FeatureHint, HintSpot> _hintSpots = {
+    FeatureHint.playAyah: _hintSpot(UiRadius.pill, (page, layout) {
+      final marks = page.ayahMarksView();
+      if (marks.isEmpty) return null;
+      final mark = marks[marks.length ~/ 2];
+      return Rect.fromCircle(center: Offset(mark.cx, mark.cy), radius: mark.r);
+    }),
+    FeatureHint.playWord: _hintSpot(
+      UiRadius.xs,
+      (page, layout) => _wordRect(page, layout, page.words.length ~/ 2),
+    ),
+    FeatureHint.yellowWord: _hintSpot(
+      UiRadius.xs,
+      (page, layout) => _wordRect(
+        page,
+        layout,
+        page.words.indexWhere(
+          (w) =>
+              widget.controller.isWordYellow(w.ayah, w.word - 1, surah: w.surah),
+        ),
+      ),
+    ),
+  };
+
+  HintSpot _hintSpot(
+    double radius,
+    Rect? Function(QvpPage page, QvpLayout layout) find,
+  ) => HintSpot(
+    () => mounted && _isCurrentPage ? context : null,
+    radius: radius,
+    part: () {
+      final page = _page;
+      if (page == null || page.isDisposed) return null;
+      final layout = page.currentLayout;
+      final rect = layout == null ? null : find(page, layout);
+      if (rect == null) return null;
+      final (scale, x, y) = _resolveViewTransform(_pageViewCtrl, layout);
+      return (rect.topLeft * scale + Offset(x, y)) & (rect.size * scale);
+    },
+  );
+
+  static Rect? _wordRect(QvpPage page, QvpLayout layout, int word) {
+    if (word < 0 || word >= page.words.length) return null;
+    final box = page.wordBoxFast(word, layout: layout);
+    return Rect.fromLTRB(box.x0, box.y0, box.x1, box.y1);
   }
 
   void _rebuildMergedListenables() {
@@ -1059,6 +1123,7 @@ class _MushafPageItemState extends State<_MushafPageItem>
   @override
   void dispose() {
     AppState.instance.currentMushafPage.removeListener(_onPageWindowChanged);
+    _hintSpots.forEach(FeatureHints.instance.removeSpot);
     _pageViewCtrl.dispose();
     super.dispose();
   }
@@ -1125,7 +1190,7 @@ class _MushafPageItemState extends State<_MushafPageItem>
       if (!_isLoading) {
         _resolvePage();
       }
-      return ColoredBox(color: c.surface);
+      return ColoredBox(color: c.bg);
     }
 
     return Stack(
@@ -1171,6 +1236,8 @@ class _MushafPageItemState extends State<_MushafPageItem>
                   viewCtrl: _pageViewCtrl,
                   controller: widget.controller,
                   isCurrent: _isCurrentPage,
+                  isRecording: widget.isRecording,
+                  isRecordingListenable: widget.isRecordingListenable,
                   yellowWordsNotifier: widget.yellowWordsNotifier,
                   repaint: _overlayListenable,
                 ),
@@ -1379,6 +1446,8 @@ class _MushafOverlayPainter extends CustomPainter {
   final QvpViewController viewCtrl;
   final HighlightingController controller;
   final bool isCurrent;
+  final bool isRecording;
+  final ValueListenable<bool>? isRecordingListenable;
   final ValueListenable<List<int>> yellowWordsNotifier;
 
   _MushafOverlayPainter({
@@ -1386,6 +1455,8 @@ class _MushafOverlayPainter extends CustomPainter {
     required this.viewCtrl,
     required this.controller,
     required this.isCurrent,
+    required this.isRecording,
+    this.isRecordingListenable,
     required this.yellowWordsNotifier,
     required Listenable repaint,
   }) : super(repaint: repaint);
@@ -1409,6 +1480,7 @@ class _MushafOverlayPainter extends CustomPainter {
         page.currentLayout,
         controller: controller,
         app: app,
+        isRecording: isRecordingListenable?.value ?? isRecording,
       );
 
       MushafOverlays.paintAyahMarks(
@@ -1441,5 +1513,8 @@ class _MushafOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MushafOverlayPainter oldDelegate) =>
-      oldDelegate.page != page || oldDelegate.isCurrent != isCurrent;
+      oldDelegate.page != page ||
+      oldDelegate.isCurrent != isCurrent ||
+      oldDelegate.isRecording != isRecording ||
+      oldDelegate.isRecordingListenable != isRecordingListenable;
 }

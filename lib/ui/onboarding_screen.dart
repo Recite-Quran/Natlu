@@ -5,8 +5,11 @@ import '../core/app_state.dart';
 import '../l10n/l10n.dart';
 import '../verse_list/verse_row.dart';
 import 'design/ui_style.dart';
+import 'feature_hints.dart';
+import 'hint_pointer.dart';
 import 'widgets/dialogs/app_picker_dialogs.dart' show LanguageDialog, themeName;
 import 'widgets/dialogs/dialog_base.dart';
+import 'widgets/meeting_guide.dart';
 import 'widgets/mic_bar.dart';
 import 'widgets/quran_words.dart';
 
@@ -43,6 +46,7 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   static const int _count = 5;
+  static const Duration _colorChange = Duration(milliseconds: 600);
   final PageController _pages = PageController();
   int _index = 0;
 
@@ -79,10 +83,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       body: context.l10n.introListenBody,
     ),
     _Slide(
-      art: const _MeetingArt(),
+      art: const MeetingDemo(),
       title: context.l10n.hintMeetingTitle,
       body: context.l10n.introMeetingBody,
+      extra: const MeetingSteps(isBrief: true),
     ),
+  ];
+
+  /// The two colours each page's gradient passes through.
+  static List<(Color, Color)> _tints(ThemeColors c) => [
+    (c.primary, c.secondary),
+    (c.green, c.cyan),
+    (c.indigo, c.primary),
+    (c.cyan, c.info),
+    (c.primary, c.indigo),
   ];
 
   @override
@@ -94,80 +108,89 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         final c = app.colors;
         final l10n = context.l10n;
         final bool isLast = _index == _count - 1;
+        final (first, second) = _tints(c)[_index];
         return Directionality(
           textDirection: app.lang.direction,
           child: Scaffold(
             backgroundColor: c.bg,
-            body: Column(
-              children: [
-                Expanded(
-                  child: Stack(
-                    children: [
-                      PageView(
-                        controller: _pages,
-                        onPageChanged: (i) => setState(() => _index = i),
-                        children: _slides(l10n),
-                      ),
-                      PositionedDirectional(
-                        top: 0,
-                        end: 8,
-                        child: SafeArea(
-                          child: TextButton(
-                            onPressed: () => Navigator.of(context).pop(),
-                            child: Text(
-                              context.l10n.introSkip,
-                              style: UiType.display(
-                                c.textSecondary,
-                                size: 15,
+            body: AnimatedContainer(
+              duration: _colorChange,
+              decoration: BoxDecoration(
+                gradient: UiGradient.page(c, app.isDarkMode, first, second),
+              ),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        PageView(
+                          controller: _pages,
+                          onPageChanged: (i) => setState(() => _index = i),
+                          children: _slides(l10n),
+                        ),
+                        PositionedDirectional(
+                          top: 0,
+                          end: 8,
+                          child: SafeArea(
+                            child: TextButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: Text(
+                                context.l10n.introSkip,
+                                style: UiType.display(c.text, size: 15),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                SafeArea(
-                  top: false,
-                  child: Center(
-                    heightFactor: 1,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 520),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(28, 8, 28, 20),
-                        child: Row(
-                          children: [
-                            for (int i = 0; i < _count; i++)
-                              AnimatedContainer(
-                                duration: UiMotion.fast,
-                                margin: const EdgeInsetsDirectional.only(
-                                  end: 6,
+                  SafeArea(
+                    top: false,
+                    child: Center(
+                      heightFactor: 1,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(28, 8, 28, 20),
+                          child: Row(
+                            children: [
+                              for (int i = 0; i < _count; i++)
+                                AnimatedContainer(
+                                  duration: UiMotion.fast,
+                                  margin: const EdgeInsetsDirectional.only(
+                                    end: 6,
+                                  ),
+                                  width: i == _index ? 24 : 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    color: i == _index
+                                        ? c.primary
+                                        : c.muted.withValues(alpha: 0.3),
+                                    borderRadius: BorderRadius.circular(
+                                      UiRadius.pill,
+                                    ),
+                                  ),
                                 ),
-                                width: i == _index ? 24 : 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  color: i == _index
-                                      ? c.primary
-                                      : c.muted.withValues(alpha: 0.3),
-                                  borderRadius: BorderRadius.circular(
-                                    UiRadius.pill,
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: AppButton(
+                                    label: isLast
+                                        ? context.l10n.introStart
+                                        : context.l10n.next,
+                                    onPressed: _next,
                                   ),
                                 ),
                               ),
-                            const Spacer(),
-                            AppButton(
-                              label: isLast
-                                  ? context.l10n.introStart
-                                  : context.l10n.next,
-                              onPressed: _next,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -179,7 +202,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 /// A rotated phone shows picture and text side by side.
 bool _isWide(Size screen) => screen.width > screen.height * 1.15;
 
-/// A picture on a calm backdrop, and what it shows below.
+/// A picture, and what it shows below.
 class _Slide extends StatelessWidget {
   final Widget art;
   final String title;
@@ -195,39 +218,34 @@ class _Slide extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final c = app.colors;
+    final c = AppState.instance.colors;
     final bool isWide = _isWide(MediaQuery.sizeOf(context));
-    const corner = Radius.circular(UiRadius.sheet);
-    final picture = UiBackdrop(
-      borderRadius: isWide
-          ? const BorderRadiusDirectional.horizontal(
-              end: corner,
-            ).resolve(Directionality.of(context))
-          : const BorderRadius.vertical(bottom: corner),
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
-          child: Center(
-            child: FittedBox(fit: BoxFit.scaleDown, child: art),
+    final picture = SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 48, 24, 16),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            // It is a picture: larger text would only break its lines.
+            child: MediaQuery.withNoTextScaling(child: art),
           ),
         ),
       ),
     );
     final text = Align(
-      alignment: AlignmentDirectional.centerStart,
+      // Under the picture, so the heading stays in place from page to page.
+      alignment: isWide
+          ? AlignmentDirectional.centerStart
+          : AlignmentDirectional.topStart,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
+        padding: const EdgeInsets.fromLTRB(28, 16, 28, 12),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                title,
-                style: UiType.hero(c.text).copyWith(fontSize: 26),
-              ),
+              Text(title, style: UiType.hero(c.text).copyWith(fontSize: 28)),
               const SizedBox(height: 10),
               Text(
                 body,
@@ -244,7 +262,7 @@ class _Slide extends StatelessWidget {
       direction: isWide ? Axis.horizontal : Axis.vertical,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(flex: extra == null ? 6 : 5, child: picture),
+        Expanded(flex: 5, child: picture),
         Expanded(flex: 5, child: text),
       ],
     );
@@ -263,7 +281,7 @@ class _WelcomeArt extends StatelessWidget {
         1,
         count: 1,
         size: 92,
-        color: AppState.instance.colors.primary,
+        color: context.colors.primary,
         align: TextAlign.center,
       ),
       QuranWords(
@@ -272,7 +290,7 @@ class _WelcomeArt extends StatelessWidget {
         start: 1,
         count: 4,
         size: 38,
-        color: AppState.instance.colors.text,
+        color: context.colors.text,
         align: TextAlign.center,
       ),
     ],
@@ -285,7 +303,7 @@ class _Choices extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final c = app.colors;
+    final c = context.colors;
     return Column(
       children: [
         Material(
@@ -320,7 +338,7 @@ class _Choices extends StatelessWidget {
             for (final theme in AppTheme.values) themeName(context.l10n, theme),
           ],
           selected: app.theme.index,
-          c: app.colors,
+          c: c,
           onSelected: (i) => app.setTheme(AppTheme.values[i]),
         ),
       ],
@@ -328,28 +346,43 @@ class _Choices extends StatelessWidget {
   }
 }
 
-/// The reading screen: a page of Al-Ikhlas above the real bottom bar.
+/// The reading screen: a page of Al-Ikhlas above the real bottom bar. [note]
+/// points at the button of [hint].
 class _Phone extends StatelessWidget {
   final Color? Function(int word)? colorOf;
-  final Widget? top;
+  final FeatureHint? hint;
+  final String? note;
   final bool isRecording;
   final bool isBlur;
-  final bool isInMaglis;
 
   const _Phone({
     this.colorOf,
-    this.top,
+    this.hint,
+    this.note,
     this.isRecording = false,
     this.isBlur = false,
-    this.isInMaglis = false,
   });
 
   static void _none() {}
 
+  static TextStyle _noteStyle(Color ink) => UiType.display(ink, size: 13);
+
+  /// The note is as wide as its words.
+  double _noteWidth(BuildContext context) {
+    final painter = TextPainter(
+      text: TextSpan(text: note, style: _noteStyle(Colors.white)),
+      textDirection: Directionality.of(context),
+      maxLines: 1,
+    )..layout();
+    final double width = painter.width.ceilToDouble() + 30;
+    painter.dispose();
+    return width;
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
-    final c = app.colors;
+    final c = context.colors;
     return ExcludeSemantics(
       child: IgnorePointer(
         child: Container(
@@ -359,55 +392,101 @@ class _Phone extends StatelessWidget {
             borderRadius: BorderRadius.circular(UiRadius.sheet),
             boxShadow: UiShadow.floating(app.isDarkMode),
           ),
-          padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
-          child: Column(
-            children: [
-              if (top != null) ...[top!, const SizedBox(height: 8)],
-              // Verses 1 and 2 share the word count of [colorOf].
-              QuranWords(112, 1, size: 34, color: c.text, colorOf: colorOf),
-              QuranWords(
-                112,
-                2,
-                size: 34,
-                color: c.text,
-                colorOf: (i) => colorOf?.call(i + 4),
-              ),
-              const SizedBox(height: 18),
-              BottomActionBar(
-                isRecording: isRecording,
-                c: c,
-                onMic: _none,
-                isBlur: isBlur,
-                onToggleBlur: _none,
-                isTajweed: true,
-                onToggleTajweed: _none,
-                surahName: context.l10n.surahName(112),
-                onSurahTap: _none,
-                onSettingsTap: _none,
-                isInMaglis: isInMaglis,
-                maglisPeerCount: 3,
-              ),
-            ],
+          child: HintPointerHost(
+            hint: hint,
+            child: Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 48, 4, 10),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        textDirection: TextDirection.rtl,
+                        children: [
+                          // Verses 1 and 2 share the word count of [colorOf].
+                          QuranWords(
+                            112,
+                            1,
+                            size: 34,
+                            color: c.text,
+                            colorOf: colorOf,
+                          ),
+                          const SizedBox(width: 8),
+                          HintGlow(
+                            hints: const {FeatureHint.playAyah},
+                            radius: UiRadius.pill,
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: c.muted.withValues(alpha: 0.5),
+                                ),
+                              ),
+                              child: Text(
+                                QuranTypography.toArabicDigits(1),
+                                style: UiType.display(
+                                  c.textSecondary,
+                                  size: 17,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      QuranWords(
+                        112,
+                        2,
+                        size: 34,
+                        color: c.text,
+                        colorOf: (i) => colorOf?.call(i + 4),
+                      ),
+                      const SizedBox(height: 52),
+                      BottomActionBar(
+                        isRecording: isRecording,
+                        c: c,
+                        onMic: _none,
+                        isBlur: isBlur,
+                        onToggleBlur: _none,
+                        isTajweed: true,
+                        onToggleTajweed: _none,
+                        surahName: context.l10n.surahName(112),
+                        onSurahTap: _none,
+                        onSettingsTap: _none,
+                      ),
+                    ],
+                  ),
+                ),
+                if (note != null)
+                  Positioned.fill(
+                    child: HintPointerLayer(
+                      width: _noteWidth(context),
+                      radius: UiRadius.sm,
+                      room: 44,
+                      builder: (context, _) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          note!,
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          style: _noteStyle(
+                            UiGradient.noteInk(c, app.isDarkMode),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-}
-
-/// Plays [steps] moments of a demo, then stops.
-class _Demo extends StatelessWidget {
-  final int steps;
-  final Widget Function(int step) builder;
-
-  const _Demo({required this.steps, required this.builder});
-
-  @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: steps.toDouble()),
-    duration: Duration(milliseconds: 650 * steps),
-    builder: (context, t, _) => builder(t.floor()),
-  );
 }
 
 /// The mic is tapped, the bar folds as it does in the app, the words turn green
@@ -417,10 +496,12 @@ class _ReciteArt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    return _Demo(
+    final c = context.colors;
+    return PlayOnce(
       steps: 9,
       builder: (step) => _Phone(
+        hint: step == 0 ? FeatureHint.recite : null,
+        note: context.l10n.tapHere,
         isRecording: step > 0,
         colorOf: (i) => i >= step - 1
             ? null
@@ -432,61 +513,42 @@ class _ReciteArt extends StatelessWidget {
   }
 }
 
-/// The verses are hidden, then each word returns as it is recited.
+/// The eye hides the verses and each word returns as it is recited; then the
+/// tajweed button.
 class _HideArt extends StatelessWidget {
   const _HideArt();
 
   @override
-  Widget build(BuildContext context) => _Demo(
-    steps: 9,
+  Widget build(BuildContext context) => PlayOnce(
+    steps: 13,
     builder: (step) => _Phone(
+      hint: step < 9 ? FeatureHint.hideVerses : FeatureHint.tajweed,
+      note: step < 9
+          ? context.l10n.hintHideVersesTitle
+          : context.l10n.hintTajweedTitle,
       isRecording: true,
-      isBlur: step > 0,
-      colorOf: (i) => step == 0 || i < step - 2 ? null : Colors.transparent,
+      isBlur: step > 1,
+      colorOf: (i) => step <= 1 || i < step - 3 ? null : Colors.transparent,
     ),
   );
 }
 
+/// The verse number plays the verse, the surah name opens the search.
 class _ListenArt extends StatelessWidget {
   const _ListenArt();
 
   @override
   Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    return _Phone(
-      top: Icon(Icons.volume_up_rounded, color: c.primary, size: 30),
-      colorOf: (i) => i < 4 ? c.primary : null,
+    final c = context.colors;
+    return PlayOnce(
+      steps: 6,
+      builder: (step) => _Phone(
+        hint: step < 5 ? FeatureHint.playAyah : FeatureHint.voiceSearch,
+        note: step < 5
+            ? context.l10n.hintPlayAyahTitle
+            : context.l10n.hintVoiceSearchTitle,
+        colorOf: (i) => step > 0 && i < 4 ? c.primary : null,
+      ),
     );
   }
-}
-
-class _MeetingArt extends StatelessWidget {
-  const _MeetingArt();
-
-  @override
-  Widget build(BuildContext context) => _Phone(
-    isInMaglis: true,
-    top: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final color in const [
-          Color(0xFF335C86),
-          Color(0xFF0B7285),
-          Color(0xFFB26A00),
-        ])
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 5),
-            child: CircleAvatar(
-              radius: 21,
-              backgroundColor: color,
-              child: const Icon(
-                Icons.person_rounded,
-                color: Colors.white,
-                size: 26,
-              ),
-            ),
-          ),
-      ],
-    ),
-  );
 }

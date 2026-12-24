@@ -268,6 +268,7 @@ class MushafOverlays {
     QvpLayout? layout, {
     required HighlightingController controller,
     required AppState app,
+    required bool isRecording,
   }) {
     if (page.isDisposed) return;
 
@@ -289,9 +290,21 @@ class MushafOverlays {
       colors: c,
       isDark: app.isDarkMode,
     );
-    final Color activeAyahBg =
-        Color.alphaBlend(palette.activeAyahBand, c.surface);
-    final Color defaultBg = c.surface;
+    // What is behind the words: the page itself is transparent over c.bg. Any
+    // other colour here leaves a halo around every recited word.
+    final Color defaultBg = c.bg;
+    final Color activeAyahBg = Color.alphaBlend(palette.activeAyahBand, c.bg);
+    final Color leadWordBg = Color.alphaBlend(palette.leadWordBand, c.bg);
+    final int? leadWord =
+        isRecording || controller.isAudioActive || controller.isRemoteReciting
+        ? controller.getLeadWordIndex(
+            surah: activeSurah,
+            ayah: activeAyah,
+            totalWords:
+                cache.maxWordPerAyah[(activeSurah, activeAyah)] ?? 0,
+            isRecording: isRecording,
+          )
+        : null;
     _wordEraserStrokePaint.strokeWidth = 0.65 / ls;
 
     for (final entry in wordsByAyah.entries) {
@@ -301,10 +314,6 @@ class MushafOverlays {
       }
 
       final bool isActive = (key.$1 == activeSurah && key.$2 == activeAyah);
-      final Color eraserColor = isActive ? activeAyahBg : defaultBg;
-      _wordEraserStrokePaint.color = eraserColor;
-      _wordEraserFillPaint.color = eraserColor;
-
       final ayahWords = entry.value;
       for (final w in ayahWords) {
         if (w.nPaths <= 0) continue;
@@ -316,6 +325,13 @@ class MushafOverlays {
 
         if (color == null) continue;
 
+        final Color eraserColor = !isActive
+            ? defaultBg
+            : w.word - 1 == leadWord
+            ? leadWordBg
+            : activeAyahBg;
+        _wordEraserStrokePaint.color = eraserColor;
+        _wordEraserFillPaint.color = eraserColor;
         _wordFillPaint.color = color;
         QvpPlacement? curQ;
         bool open = false;

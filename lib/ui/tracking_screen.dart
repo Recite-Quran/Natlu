@@ -236,6 +236,9 @@ class _TrackingScreenState extends State<TrackingScreen>
       final int targetAyah = widget.controller.activeAyah.value ?? 1;
       _lastAyah = targetAyah;
       unawaited(FeatureHints.instance.used(FeatureHint.recite));
+      if (MaglisController.instance.inSession) {
+        unawaited(FeatureHints.instance.used(FeatureHint.takeTurn));
+      }
     }
 
     if (widget.isVoiceSearching && !oldWidget.isVoiceSearching) {
@@ -581,24 +584,21 @@ class _TrackingScreenState extends State<TrackingScreen>
 
                     ValueListenableBuilder<bool>(
                       valueListenable: DockLabels.instance,
-                      builder: (context, labels, child) => Positioned(
-                        left: 12,
-                        right: 12,
-                        // Clear of the page number or the auto-scroll button.
-                        bottom:
-                            bottom +
-                            (app.isMushafMode ? 78 : 104) +
-                            (labels ? DockLabels.lift : 0),
-                        child: child!,
-                      ),
-                      child: ListenableBuilder(
+                      builder: (context, labels, _) => ListenableBuilder(
                         listenable: MaglisController.instance.sessionListenable,
                         builder: (context, _) => FeatureHintCard(
+                          // Clear of the page number or the auto-scroll button.
+                          restBottom:
+                              bottom +
+                              (app.isMushafMode ? 78 : 104) +
+                              (labels ? DockLabels.lift : 0),
                           place: widget.isRecording
                               ? HintPlace.reciting
-                              : MaglisController.instance.inSession
+                              : !MaglisController.instance.inSession
+                              ? HintPlace.reading
+                              : MaglisController.instance.participantCount > 1
                               ? HintPlace.meeting
-                              : HintPlace.reading,
+                              : HintPlace.meetingAlone,
                         ),
                       ),
                     ),

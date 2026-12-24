@@ -274,7 +274,8 @@ class BottomActionBar extends StatelessWidget {
                                                       size: 20.0,
                                                       color: _btnFg(isDark),
                                                     ),
-                                                    tooltip: l10n.dockSelectSurah,
+                                                    tooltip:
+                                                        l10n.dockSelectSurah,
                                                     label: l10n.dockSurah,
                                                     isActive: false,
                                                     isDark: isDark,
@@ -327,7 +328,8 @@ class BottomActionBar extends StatelessWidget {
                                                           : 22.5,
                                                       color: _btnFg(isDark),
                                                     ),
-                                                    tooltip: l10n.dockMeetingTooltip,
+                                                    tooltip:
+                                                        l10n.dockMeetingTooltip,
                                                     label: l10n.dockMeeting,
                                                     hints: const {
                                                       FeatureHint.meeting,
@@ -424,14 +426,12 @@ class BottomActionBar extends StatelessWidget {
     final Color ink = isRecording ? Colors.white : c.onPrimary;
 
     return Tooltip(
-      message: isRecording
-          ? l10n.dockStopTooltip
-          : l10n.dockReciteTooltip,
+      message: isRecording ? l10n.dockStopTooltip : l10n.dockReciteTooltip,
       waitDuration: const Duration(milliseconds: 350),
       child: _TapScale(
         onTap: onMic,
         child: HintGlow(
-          hints: const {FeatureHint.recite},
+          hints: const {FeatureHint.recite, FeatureHint.takeTurn},
           radius: UiRadius.pill,
           // A circle to start and a rounded square to stop, the shapes every
           // recorder uses. The rim in the bar's colour sets it apart.
@@ -526,18 +526,12 @@ class BottomActionBar extends StatelessWidget {
                     },
                   )
                 : _Labelled(
-                    label: isRecording
-                        ? l10n.dockStop
-                        : l10n.dockRecite,
+                    label: isRecording ? l10n.dockStop : l10n.dockRecite,
                     t: labelT,
                     color: ink,
                     child: isRecording
                         ? const _AudioWaveform()
-                        : Icon(
-                            Icons.mic_rounded,
-                            color: ink,
-                            size: 28,
-                          ),
+                        : Icon(Icons.mic_rounded, color: ink, size: 28),
                   ),
           ),
         ),
@@ -669,10 +663,7 @@ class BottomActionBar extends StatelessWidget {
             decoration: BoxDecoration(
               color: isDark ? c.surfaceHigh : c.surface,
               borderRadius: BorderRadius.circular(dockRadius),
-              border: Border.all(
-                color: UiFill.line(c, isDark),
-                width: borderW,
-              ),
+              border: Border.all(color: UiFill.line(c, isDark), width: borderW),
               boxShadow: UiShadow.floating(isDark),
             ),
             child: Row(
@@ -694,7 +685,9 @@ class BottomActionBar extends StatelessWidget {
                           color: c.primary.withValues(
                             alpha: isDark ? 0.20 : 0.12,
                           ),
-                          borderRadius: BorderRadius.circular(UiRadius.dockButton),
+                          borderRadius: BorderRadius.circular(
+                            UiRadius.dockButton,
+                          ),
                           border: Border.all(
                             color: c.primary.withValues(alpha: 0),
                             width: 1.0,
@@ -728,7 +721,9 @@ class BottomActionBar extends StatelessWidget {
                       height: btnHeight,
                       decoration: BoxDecoration(
                         color: UiFill.stop,
-                        borderRadius: BorderRadius.circular(UiRadius.dockButton),
+                        borderRadius: BorderRadius.circular(
+                          UiRadius.dockButton,
+                        ),
                       ),
                       alignment: Alignment.center,
                       child: _Labelled(
@@ -771,55 +766,66 @@ class BottomActionBar extends StatelessWidget {
   }) {
     final Color fgColor = _btnFg(isDark);
 
-    return _TapScale(
-      onTap: onSurahTap,
-      child: SizedBox(
-        height: dockHeight,
-        child: Center(
-          child: HintGlow(
-            hints: const {FeatureHint.voiceSearch, FeatureHint.readingView},
-            radius: UiRadius.dockButton,
-            child: Container(
-              height: height,
-              padding: EdgeInsets.symmetric(horizontal: isNarrow ? 8.0 : 11.0),
-              decoration: BoxDecoration(
-                color: UiFill.quiet(c, isDark),
-                borderRadius: BorderRadius.circular(UiRadius.dockButton),
-              ),
-              child: Row(
-                children: [
-                  _EmptyMushafIcon(
-                    size: isNarrow ? 16.5 : 17.5,
-                    color: fgColor,
-                  ),
-                  SizedBox(width: isNarrow ? 5.0 : 7.0),
-                  Expanded(
-                    child: _Labelled(
-                      label: l10n.dockBrowse,
-                      t: labelT,
-                      color: c.textSecondary,
-                      child: Text(
-                        surahName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontFamily: UiFont.display,
-                          fontFamilyFallback: UiFont.fallback,
-                          color: fgColor,
-                          fontSize: isNarrow ? 12.5 : (AppState.instance.lang.isRtl ? 14.0 : 13.5),
-                          fontWeight: FontWeight.w600,
-                          height: 1.87 - 0.62 * labelT,
+    return Tooltip(
+      message: l10n.dockSelectSurah,
+      waitDuration: const Duration(milliseconds: 350),
+      child: _TapScale(
+        onTap: onSurahTap,
+        child: SizedBox(
+          height: dockHeight,
+          child: Center(
+            child: HintGlow(
+              hints: const {FeatureHint.voiceSearch, FeatureHint.readingView},
+              radius: UiRadius.dockButton,
+              child: Container(
+                height: height,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 8.0 : 11.0,
+                ),
+                decoration: BoxDecoration(
+                  color: UiFill.quiet(c, isDark),
+                  borderRadius: BorderRadius.circular(UiRadius.dockButton),
+                ),
+                // The Mushaf stands on the right, in every language, like the rest
+                // of the bar.
+                child: Row(
+                  textDirection: TextDirection.rtl,
+                  children: [
+                    _EmptyMushafIcon(
+                      size: isNarrow ? 16.5 : 17.5,
+                      color: fgColor,
+                    ),
+                    SizedBox(width: isNarrow ? 5.0 : 7.0),
+                    Expanded(
+                      child: _Labelled(
+                        label: l10n.dockSelectSurah,
+                        t: labelT,
+                        color: c.textSecondary,
+                        child: Text(
+                          surahName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: UiFont.display,
+                            fontFamilyFallback: UiFont.fallback,
+                            color: fgColor,
+                            fontSize: isNarrow
+                                ? 12.5
+                                : (AppState.instance.lang.isRtl ? 14.0 : 13.5),
+                            fontWeight: FontWeight.w600,
+                            height: 1.87 - 0.62 * labelT,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: c.textSecondary,
-                    size: isNarrow ? 15.0 : 16.5,
-                  ),
-                ],
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: c.textSecondary,
+                      size: isNarrow ? 15.0 : 16.5,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1253,7 +1259,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
             key: ValueKey(label),
             style: TextStyle(
               fontFamily: UiFont.display,
-                          fontFamilyFallback: UiFont.fallback,
+              fontFamilyFallback: UiFont.fallback,
               fontSize: 9.5,
               fontWeight: FontWeight.w800,
               height: 1.0,

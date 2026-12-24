@@ -7,14 +7,22 @@ import '../audio/quran_download_service.dart';
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
 import 'design/ui_style.dart';
+import 'hint_pointer.dart';
 import 'onboarding_screen.dart';
 import 'widgets/dialogs/dialog_base.dart';
 
-/// Where a hint belongs. The first four float over the page; the last two sit
-/// inside the sheet they explain.
+export 'hint_pointer.dart' show HintGlow, HintPointerHost;
+
+/// Where a hint belongs. The last two sit inside the sheet they explain; the
+/// others float over the page.
 enum HintPlace {
   reading,
   reciting,
+
+  /// In a meeting, before anyone else has joined.
+  meetingAlone,
+
+  /// In a meeting with others.
   meeting,
   yellowWord,
   surahSheet,
@@ -36,7 +44,8 @@ enum FeatureHint {
   hideVerses(Icons.visibility_off_rounded, HintPlace.reciting),
   tajweed(Icons.record_voice_over_rounded, HintPlace.reciting),
   yellowWord(Icons.lightbulb_outline_rounded, HintPlace.yellowWord),
-  invite(Icons.ios_share_rounded, HintPlace.meeting),
+  invite(Icons.ios_share_rounded, HintPlace.meetingAlone),
+  takeTurn(Icons.groups_rounded, HintPlace.meeting),
   searchBySpeaking(Icons.mic_rounded, HintPlace.surahSheet),
   startOrJoin(Icons.videocam_rounded, HintPlace.meetingSheet),
   inRoom(Icons.ios_share_rounded, HintPlace.meetingSheet);
@@ -59,6 +68,7 @@ enum FeatureHint {
     tajweed => l10n.hintTajweedTitle,
     yellowWord => l10n.hintYellowWordTitle,
     invite => l10n.hintInviteTitle,
+    takeTurn => l10n.meetingGuideReciteTitle,
     searchBySpeaking => l10n.voiceSearch,
     startOrJoin => l10n.hintStartOrJoinTitle,
     inRoom => l10n.hintInRoomTitle,
@@ -77,25 +87,28 @@ enum FeatureHint {
     tajweed => l10n.hintTajweedBody,
     yellowWord => l10n.hintYellowWordBody,
     invite => l10n.hintInviteBody,
+    takeTurn => l10n.meetingGuideReciteBody,
     searchBySpeaking => l10n.hintSearchBySpeakingBody,
-    startOrJoin => l10n.hintStartOrJoinBody,
+    // What a meeting is; the buttons below it already say how to begin.
+    startOrJoin => l10n.introMeetingBody,
     inRoom => l10n.hintInRoomBody,
   };
 }
 
 /// Teaches one feature at a time, always the next one in [FeatureHint] order
-/// that the reader has not learned: used [learnedAfter] times, or seen
+/// that the reader still needs. It is gone for good once its button was used or
+/// it was closed; one that was only ignored comes back until it was seen
 /// [maxShows] times.
 ///
 /// Hints never run on a clock. One is offered when something begins or ends:
-/// the app opens, a recitation starts or stops, a meeting is joined. A feature
-/// can also [suggest] the one that goes with it.
-class FeatureHints extends ValueNotifier<FeatureHint?> {
-  FeatureHints._() : super(null);
+/// the app opens, a recitation starts or stops, a meeting is joined; each of
+/// these places offers one hint until the app is opened again. A feature can
+/// also [suggest] the one that goes with it.
+class FeatureHints extends HintPointer {
+  FeatureHints._();
   static final FeatureHints instance = FeatureHints._();
 
-  static const int maxShows = 3;
-  static const int learnedAfter = 2;
+  static const int maxShows = 2;
   static const Duration _onScreen = Duration(seconds: 10);
   static const String _key = 'feature_hints';
 
@@ -106,6 +119,7 @@ class FeatureHints extends ValueNotifier<FeatureHint?> {
   final ValueNotifier<FeatureHint?> suggested = ValueNotifier(null);
 
   final Map<FeatureHint, ({int shown, int used})> _history = {};
+  final Set<HintPlace> _offered = {};
   bool _loaded = false;
   Timer? _hideTimer;
 
@@ -142,7 +156,7 @@ class FeatureHints extends ValueNotifier<FeatureHint?> {
   }
 
   bool isNeeded(FeatureHint hint) =>
-      _of(hint).shown < maxShows && _of(hint).used < learnedAfter;
+      _of(hint).shown < maxShows && !isLearned(hint);
 
   bool isLearned(FeatureHint hint) => _of(hint).used > 0;
 
@@ -153,6 +167,7 @@ class FeatureHints extends ValueNotifier<FeatureHint?> {
   /// Shows the next hint to learn at [place]. Returns whether there was one.
   Future<bool> offer(HintPlace place) async {
     await ensureLoaded();
+    if (_offered.contains(place)) return false;
     for (final hint in FeatureHint.values) {
       // Auto-scroll exists only in the verse list, which suggests it itself.
       if (hint.place != place || hint == FeatureHint.autoScroll) continue;
@@ -167,6 +182,7 @@ class FeatureHints extends ValueNotifier<FeatureHint?> {
     if (value != null && hint != FeatureHint.yellowWord) return false;
     if (!isNeeded(hint)) return false;
     _record(hint, shown: 1);
+    _offered.add(hint.place);
     value = hint;
     _hideTimer?.cancel();
     _hideTimer = Timer(_onScreen, dismiss);
@@ -185,22 +201,30 @@ class FeatureHints extends ValueNotifier<FeatureHint?> {
     return true;
   }
 
+  @override
   void dismiss() {
     _hideTimer?.cancel();
-    value = null;
+    super.dismiss();
   }
 
-  /// The reader used the feature, so its hint is needed less from now on.
+  /// The reader closed [hint], so it does not come back.
+  void close(FeatureHint hint) {
+    if (value == hint) dismiss();
+    _record(hint, shown: maxShows);
+  }
+
+  /// The reader used the feature, so its hint is not needed any more.
   Future<void> used(FeatureHint hint) async {
     if (value == hint) dismiss();
-    if (!_loaded) await _load();
-    if (_of(hint).used < learnedAfter) _record(hint, used: 1);
+    await ensureLoaded();
+    if (!isLearned(hint)) _record(hint, used: 1);
   }
 
   Future<void> reset() async {
     dismiss();
     if (!_loaded) await _load();
     _history.clear();
+    _offered.clear();
     await _save();
   }
 }
@@ -245,12 +269,15 @@ class DockLabels extends ValueNotifier<bool> {
   }
 }
 
-/// Floating hint above the dock. It waits until nothing covers the page and
-/// leaves by itself.
+/// Floating hint that points at the button it is about. It lies over the whole
+/// page, waits until nothing covers it, and leaves by itself.
 class FeatureHintCard extends StatefulWidget {
   final HintPlace place;
 
-  const FeatureHintCard({super.key, required this.place});
+  /// Where the hint rests when what it is about is not on the screen.
+  final double restBottom;
+
+  const FeatureHintCard({super.key, required this.place, this.restBottom = 0});
 
   @override
   State<FeatureHintCard> createState() => _FeatureHintCardState();
@@ -314,125 +341,122 @@ class _FeatureHintCardState extends State<FeatureHintCard> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<FeatureHint?>(
-      valueListenable: FeatureHints.instance,
-      builder: (context, hint, _) => AnimatedSwitcher(
-        duration: UiMotion.slow,
-        switchInCurve: UiMotion.curve,
-        switchOutCurve: Curves.easeIn,
-        transitionBuilder: (child, animation) => FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: Tween(
-              begin: const Offset(0, 0.18),
-              end: Offset.zero,
-            ).animate(animation),
-            child: child,
-          ),
-        ),
-        child: hint == null
-            ? const SizedBox.shrink()
-            : _HintBubble(key: ValueKey(hint), hint: hint),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => HintPointerLayer(
+    width: 420,
+    room: 190,
+    restBottom: widget.restBottom,
+    builder: (_, hint) => _HintBubble(hint),
+  );
 }
 
 class _HintBubble extends StatelessWidget {
   final FeatureHint hint;
 
-  const _HintBubble({super.key, required this.hint});
+  const _HintBubble(this.hint);
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
+    final bool isDark = app.isDarkMode;
     final hints = FeatureHints.instance;
     final action = hints.actions[hint];
-    // The opposite of the page, so it reads as a note and not as part of it.
-    final Color face = c.text;
-    final Color ink = app.isDarkMode ? c.bg : Colors.white;
+    final Color ink = UiGradient.noteInk(c, isDark);
 
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 420),
-        padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 4, 12),
-        decoration: BoxDecoration(
-          color: face,
-          borderRadius: BorderRadius.circular(UiRadius.button),
-          boxShadow: UiShadow.floating(app.isDarkMode),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(hint.title(context.l10n), style: UiType.display(ink, size: 15)),
-                  const SizedBox(height: 3),
-                  Text(
-                    hint.body(context.l10n),
-                    style: UiType.body(
-                      ink.withValues(alpha: 0.82),
-                      size: 13,
-                      height: 1.45,
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 14, 6, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: ink.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(UiRadius.sm),
+            ),
+            child: Icon(hint.icon, size: 22, color: ink),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  hint.title(context.l10n),
+                  style: UiType.display(ink, size: 15.5),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  hint.body(context.l10n),
+                  style: UiType.body(
+                    ink.withValues(alpha: 0.9),
+                    size: 13.5,
+                    height: 1.45,
+                  ),
+                ),
+                if (action != null) ...[
+                  const SizedBox(height: 10),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      backgroundColor: isDark ? c.primary : Colors.white,
+                      foregroundColor: isDark ? c.onPrimary : c.primary,
+                      minimumSize: const Size(72, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      shape: UiRadius.buttonShape,
+                    ),
+                    onPressed: () {
+                      unawaited(hints.used(hint));
+                      action();
+                    },
+                    child: Text(
+                      context.l10n.hintTry,
+                      style: UiType.button(
+                        isDark ? c.onPrimary : c.primary,
+                        size: 14,
+                      ),
                     ),
                   ),
                 ],
-              ),
+              ],
             ),
-            if (action != null) ...[
-              const SizedBox(width: 12),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.primary,
-                  foregroundColor: c.onPrimary,
-                  minimumSize: const Size(56, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  shape: UiRadius.buttonShape,
-                ),
-                onPressed: () {
-                  hints.dismiss();
-                  action();
-                },
-                child: Text(
-                  context.l10n.hintTry,
-                  style: UiType.button(c.onPrimary, size: 13.5),
-                ),
-              ),
-            ],
-            IconButton(
-              tooltip: context.l10n.close,
-              onPressed: hints.dismiss,
-              icon: Icon(
-                Icons.close_rounded,
-                size: 19,
-                color: ink.withValues(alpha: 0.7),
-              ),
+          ),
+          IconButton(
+            tooltip: context.l10n.close,
+            onPressed: () => hints.close(hint),
+            icon: Icon(
+              Icons.close_rounded,
+              size: 20,
+              color: ink.withValues(alpha: 0.8),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-/// One-line tip inside a sheet. Like the floating hints, it returns for a few
-/// visits instead of appearing once.
+/// Short tip inside a sheet. Like the floating hints, it points at its button and
+/// is gone for good once it is closed or its button was used.
 class InlineHint extends StatefulWidget {
   final FeatureHint hint;
   final EdgeInsetsGeometry padding;
 
-  const InlineHint(this.hint, {super.key, required this.padding});
+  /// Opens the full explanation, when there is one.
+  final VoidCallback? onMore;
+
+  const InlineHint(this.hint, {super.key, required this.padding, this.onMore});
 
   @override
   State<InlineHint> createState() => _InlineHintState();
 }
 
-class _InlineHintState extends State<InlineHint> {
+class _InlineHintState extends State<InlineHint> with HintFollower {
+  final GlobalKey _boxKey = GlobalKey();
   bool _visible = false;
+  double? _tip;
+  bool _pointsUp = false;
 
   @override
   void initState() {
@@ -440,9 +464,35 @@ class _InlineHintState extends State<InlineHint> {
     unawaited(_load());
   }
 
+  void _setVisible(bool visible) {
+    setState(() => _visible = visible);
+    HintPointerHost.maybeOf(context)?.value = visible ? widget.hint : null;
+    if (visible) follow();
+  }
+
+  @override
+  bool look() {
+    if (!_visible) return false;
+    final box = HintSpot.rectOf(_boxKey.currentContext);
+    final spots = HintPointerHost.maybeOf(context)?.spotsOf(widget.hint);
+    final button = HintSpot.rectOf(spots?.firstOrNull?.context());
+    if (box == null || button == null) return true;
+    final double tip = button.center.dx - box.left;
+    if (HintFollower.hasMoved(
+      _tip == null ? null : Offset(_tip!, 0),
+      Offset(tip, 0),
+    )) {
+      setState(() {
+        _tip = tip;
+        _pointsUp = button.top < box.top;
+      });
+    }
+    return true;
+  }
+
   Future<void> _load() async {
     final show = await FeatureHints.instance.showInline(widget.hint);
-    if (mounted && show) setState(() => _visible = true);
+    if (mounted && show) _setVisible(true);
   }
 
   @override
@@ -452,26 +502,58 @@ class _InlineHintState extends State<InlineHint> {
     return Padding(
       padding: widget.padding,
       child: Container(
-        padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 4, 6),
-        decoration: BoxDecoration(
-          color: c.primary.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(UiRadius.md),
+        key: _boxKey,
+        padding: const EdgeInsetsDirectional.fromSTEB(12, 12, 4, 12),
+        decoration: ShapeDecoration(
+          gradient: LinearGradient(
+            begin: AlignmentDirectional.topStart,
+            end: AlignmentDirectional.bottomEnd,
+            colors: [
+              c.primary.withValues(alpha: 0.14),
+              c.cyan.withValues(alpha: 0.07),
+            ],
+          ),
+          shape: HintBeakBorder(
+            radius: UiRadius.lg,
+            tip: _tip,
+            pointsUp: _pointsUp,
+          ),
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.lightbulb_outline_rounded, size: 18, color: c.primary),
-            const SizedBox(width: 10),
+            UiIconTile(widget.hint.icon, color: c.primary, size: 36),
+            const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                widget.hint.body(context.l10n),
-                style: UiType.body(c.textSecondary, size: 13, height: 1.4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.hint.body(context.l10n),
+                    style: UiType.body(c.text, size: 13.5, height: 1.45),
+                  ),
+                  if (widget.onMore case final onMore?)
+                    InkWell(
+                      onTap: onMore,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          context.l10n.meetingHowItWorks,
+                          style: UiType.button(c.primary, size: 13.5),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
             IconButton(
               tooltip: context.l10n.close,
               visualDensity: VisualDensity.compact,
-              onPressed: () => setState(() => _visible = false),
-              icon: Icon(Icons.close_rounded, size: 16, color: c.muted),
+              onPressed: () {
+                _setVisible(false);
+                FeatureHints.instance.close(widget.hint);
+              },
+              icon: Icon(Icons.close_rounded, size: 18, color: c.muted),
             ),
           ],
         ),
@@ -480,102 +562,53 @@ class _InlineHintState extends State<InlineHint> {
   }
 }
 
-/// Gold ring around the button a hint is talking about.
-class HintGlow extends StatelessWidget {
-  final Set<FeatureHint> hints;
-  final double radius;
-  final Widget child;
-
-  const HintGlow({
-    super.key,
-    required this.hints,
-    required this.radius,
-    required this.child,
-  });
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<FeatureHint?>(
-    valueListenable: FeatureHints.instance,
-    child: child,
-    builder: (context, shown, child) => Stack(
-      fit: StackFit.passthrough,
-      children: [
-        child!,
-        if (hints.contains(shown))
-          Positioned.fill(
-            child: IgnorePointer(child: _PulseRing(radius: radius)),
-          ),
-      ],
-    ),
-  );
-}
-
-class _PulseRing extends StatefulWidget {
-  final double radius;
-
-  const _PulseRing({required this.radius});
-
-  @override
-  State<_PulseRing> createState() => _PulseRingState();
-}
-
-class _PulseRingState extends State<_PulseRing>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-    value: 1,
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!MediaQuery.disableAnimationsOf(context) && !_pulse.isAnimating) {
-      // Five beats draw the eye; after that the ring just stays.
-      unawaited(
-        _pulse.repeat(reverse: true, count: 10).orCancel.catchError((_) {}),
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: Tween<double>(begin: 0.25, end: 1).animate(_pulse),
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(widget.radius),
-        border: Border.all(color: AppState.instance.colors.gold, width: 2.4),
-      ),
-    ),
-  );
-}
-
-/// "How to use": every feature in one list. What has been used is ticked,
-/// and anything with a screen of its own can be opened from here.
+/// "How to use": every feature, by what the reader wants to do. What has been
+/// used is ticked, and anything with a screen of its own can be opened here.
 class FeatureGuideSheet extends StatefulWidget {
   const FeatureGuideSheet({super.key});
 
   static Future<void> show(BuildContext context) =>
       AppSheets.show<void>(context, builder: (_) => const FeatureGuideSheet());
 
+  /// Every hint that floats over the page belongs to one of these.
+  static List<(String, Color, List<FeatureHint>)> sections(
+    AppLocalizations l10n,
+    ThemeColors c,
+  ) => [
+    (
+      l10n.dockRecite,
+      c.green,
+      const [
+        FeatureHint.recite,
+        FeatureHint.hideVerses,
+        FeatureHint.tajweed,
+        FeatureHint.yellowWord,
+      ],
+    ),
+    (
+      l10n.introListenTitle,
+      c.cyan,
+      const [
+        FeatureHint.playAyah,
+        FeatureHint.playWord,
+        FeatureHint.download,
+        FeatureHint.voiceSearch,
+        FeatureHint.readingView,
+        FeatureHint.autoScroll,
+      ],
+    ),
+    (
+      l10n.dockMeetingTooltip,
+      c.primary,
+      const [FeatureHint.meeting, FeatureHint.invite, FeatureHint.takeTurn],
+    ),
+  ];
+
   @override
   State<FeatureGuideSheet> createState() => _FeatureGuideSheetState();
 }
 
 class _FeatureGuideSheetState extends State<FeatureGuideSheet> {
-  static final List<FeatureHint> _all = [
-    for (final hint in FeatureHint.values)
-      if (hint.place != HintPlace.surahSheet &&
-          hint.place != HintPlace.meetingSheet)
-        hint,
-  ];
-
   @override
   void initState() {
     super.initState();
@@ -585,6 +618,12 @@ class _FeatureGuideSheetState extends State<FeatureGuideSheet> {
       }),
     );
   }
+
+  static const Set<HintPlace> _needsSession = {
+    HintPlace.reciting,
+    HintPlace.meetingAlone,
+    HintPlace.meeting,
+  };
 
   void _open(VoidCallback action) {
     Navigator.of(context).pop();
@@ -602,28 +641,51 @@ class _FeatureGuideSheetState extends State<FeatureGuideSheet> {
         shrinkWrap: true,
         padding: const EdgeInsets.only(bottom: 12),
         children: [
-          for (final hint in _all)
-            _GuideRow(
-              hint,
-              isLearned: hints.isLearned(hint),
-              onOpen: switch (hints.actions[hint]) {
-                // These belong to a recitation or a meeting in progress.
-                _
-                    when hint.place == HintPlace.reciting ||
-                        hint.place == HintPlace.meeting =>
-                  null,
-                final action? => () => _open(action),
-                null => null,
-              },
+          for (final (title, color, all) in FeatureGuideSheet.sections(
+            context.l10n,
+            c,
+          )) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 14, 22, 8),
+              child: Text(title, style: UiType.display(color, size: 14)),
             ),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: UiFill.card(c, isDark),
+                borderRadius: BorderRadius.circular(UiRadius.card),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    for (final hint in all) ...[
+                      if (hint != all.first)
+                        const UiDivider(indent: 68, endIndent: 14),
+                      _GuideRow(
+                        hint,
+                        color: color,
+                        isLearned: hints.isLearned(hint),
+                        onOpen: switch (hints.actions[hint]) {
+                          // These need a recitation or a meeting in progress.
+                          _ when _needsSession.contains(hint.place) => null,
+                          final action? => () => _open(action),
+                          null => null,
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Center(
             child: TextButton.icon(
               onPressed: () => OnboardingScreen.show(context),
               icon: const Icon(Icons.replay_rounded, size: 20),
-              label: Text(
-                context.l10n.guideShowIntro,
-              ),
+              label: Text(context.l10n.guideShowIntro),
             ),
           ),
         ],
@@ -634,10 +696,16 @@ class _FeatureGuideSheetState extends State<FeatureGuideSheet> {
 
 class _GuideRow extends StatelessWidget {
   final FeatureHint hint;
+  final Color color;
   final bool isLearned;
   final VoidCallback? onOpen;
 
-  const _GuideRow(this.hint, {required this.isLearned, required this.onOpen});
+  const _GuideRow(
+    this.hint, {
+    required this.color,
+    required this.isLearned,
+    required this.onOpen,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -645,35 +713,37 @@ class _GuideRow extends StatelessWidget {
     return InkWell(
       onTap: onOpen,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        padding: const EdgeInsets.all(14),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(
-              isLearned ? Icons.check_circle_rounded : hint.icon,
-              size: 24,
-              color: isLearned ? c.primary : c.textSecondary,
-            ),
+            UiIconTile(hint.icon, color: color),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(hint.title(context.l10n), style: UiType.display(c.text, size: 15.5)),
+                  Text(
+                    hint.title(context.l10n),
+                    style: UiType.rowTitle(c.text),
+                  ),
                   const SizedBox(height: 2),
                   Text(
                     hint.body(context.l10n),
                     style: UiType.body(
                       c.textSecondary,
                       size: 13.5,
-                      height: 1.5,
+                      height: 1.45,
                     ),
                   ),
                 ],
               ),
             ),
-            if (onOpen != null) ...[
+            if (isLearned) ...[
               const SizedBox(width: 8),
+              Icon(Icons.check_circle_rounded, size: 20, color: c.green),
+            ],
+            if (onOpen != null) ...[
+              const SizedBox(width: 6),
               const UiChevron(),
             ],
           ],

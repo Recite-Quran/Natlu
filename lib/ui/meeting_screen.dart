@@ -78,9 +78,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
               _join();
             }
           } else if (maglis.roomCode != extracted) {
-            _showToast(
-              context.l10n.meetingAlreadyInOther,
-            );
+            _showToast(context.l10n.meetingAlreadyInOther);
           }
         });
       }
@@ -126,9 +124,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
     if (ok) {
       unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
-      _showToast(
-        context.l10n.meetingStartFailed,
-      );
+      _showToast(context.l10n.meetingStartFailed);
     }
   }
 
@@ -160,12 +156,9 @@ class _MeetingScreenState extends State<MeetingScreen> {
       unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
       final String msg = switch (result) {
-        MaglisJoinResult.notFound =>
-          context.l10n.meetingNotFound,
-        MaglisJoinResult.full =>
-          context.l10n.meetingFullMax,
-        _ =>
-          context.l10n.meetingJoinFailed,
+        MaglisJoinResult.notFound => context.l10n.meetingNotFound,
+        MaglisJoinResult.full => context.l10n.meetingFullMax,
+        _ => context.l10n.meetingJoinFailed,
       };
       _showToast(msg);
     }
@@ -183,15 +176,11 @@ class _MeetingScreenState extends State<MeetingScreen> {
           selection: TextSelection.collapsed(offset: code.length),
         );
       } else {
-        _showToast(
-          context.l10n.meetingNoCode,
-        );
+        _showToast(context.l10n.meetingNoCode);
       }
     } catch (_) {
       if (!mounted) return;
-      _showToast(
-        context.l10n.meetingClipboardFailed,
-      );
+      _showToast(context.l10n.meetingClipboardFailed);
     }
   }
 
@@ -298,221 +287,234 @@ class _MeetingEntryBody extends StatelessWidget {
     final Color line = _hairlineBorder(c, isDark);
     final l10n = context.l10n;
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        AppSheetHeader(
-          title: l10n.meetingTitle,
-          action: AppSheetIconButton(
-            icon: Icons.help_outline_rounded,
-            tooltip: l10n.meetingHowItWorks,
-            onPressed: onHelp,
-          ),
-        ),
-
-        const InlineHint(
-          FeatureHint.startOrJoin,
-          padding: EdgeInsets.fromLTRB(18, 4, 18, 2),
-        ),
-
-        // 1. Primary "New meeting" button
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
-          child: SizedBox(
-            height: 54,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: c.primary,
-                foregroundColor: c.onPrimary,
-                disabledBackgroundColor: c.primary.withValues(alpha: 0.45),
-                elevation: 0,
-                shape: UiRadius.buttonShape,
-              ),
-              onPressed: (busy || joining) ? null : onNewMeeting,
-              child: busy
-                  ? SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        color: c.onPrimary,
-                      ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        MeetingLogoIcon(
-                          size: 20,
-                          color: c.onPrimary,
-                          lensColor: c.onPrimary,
-                        ),
-                        const SizedBox(width: 9),
-                        Text(
-                          l10n.meetingNew,
-                          style: UiType.button(c.onPrimary, size: 15),
-                        ),
-                      ],
-                    ),
+    return HintPointerHost(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AppSheetHeader(
+            title: l10n.meetingTitle,
+            action: AppSheetIconButton(
+              icon: Icons.help_outline_rounded,
+              tooltip: l10n.meetingHowItWorks,
+              onPressed: onHelp,
             ),
           ),
-        ),
 
-        // Clean "or" separator
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Row(
-            children: [
-              Expanded(child: Container(height: 1, color: line)),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Text(
-                  l10n.meetingOr,
-                  style: UiType.caption(c.muted, size: 12),
+          InlineHint(
+            FeatureHint.startOrJoin,
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 2),
+            onMore: onHelp,
+          ),
+
+          // 1. Primary "New meeting" button
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+            child: HintGlow(
+              hints: const {FeatureHint.startOrJoin},
+              radius: UiRadius.button,
+              child: SizedBox(
+                height: 54,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.primary,
+                    foregroundColor: c.onPrimary,
+                    disabledBackgroundColor: c.primary.withValues(alpha: 0.45),
+                    elevation: 0,
+                    shape: UiRadius.buttonShape,
+                  ),
+                  onPressed: (busy || joining) ? null : onNewMeeting,
+                  child: busy
+                      ? SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: c.onPrimary,
+                          ),
+                        )
+                      : Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            MeetingLogoIcon(
+                              size: 20,
+                              color: c.onPrimary,
+                              lensColor: c.onPrimary,
+                            ),
+                            const SizedBox(width: 9),
+                            Text(
+                              l10n.meetingNew,
+                              style: UiType.button(c.onPrimary, size: 15),
+                            ),
+                          ],
+                        ),
                 ),
               ),
-              Expanded(child: Container(height: 1, color: line)),
-            ],
+            ),
           ),
-        ),
 
-        // 2. Join with room code
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
-          child: ValueListenableBuilder<TextEditingValue>(
-            valueListenable: codeCtrl,
-            builder: (context, value, _) {
-              final String trimmed = value.text.trim();
-              final bool ready = trimmed.length == 5;
-              final bool hasText = trimmed.isNotEmpty;
+          // Clean "or" separator
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Row(
+              children: [
+                Expanded(child: Container(height: 1, color: line)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    l10n.meetingOr,
+                    style: UiType.caption(c.muted, size: 12),
+                  ),
+                ),
+                Expanded(child: Container(height: 1, color: line)),
+              ],
+            ),
+          ),
 
-              return Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
+          // 2. Join with room code
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: codeCtrl,
+              builder: (context, value, _) {
+                final String trimmed = value.text.trim();
+                final bool ready = trimmed.length == 5;
+                final bool hasText = trimmed.isNotEmpty;
+
+                return Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 50,
+                        child: TextField(
+                          controller: codeCtrl,
+                          focusNode: codeFocus,
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.done,
+                          textDirection: hasText
+                              ? TextDirection.ltr
+                              : Directionality.of(context),
+                          inputFormatters: const [_MeetingCodeInputFormatter()],
+                          onSubmitted: (_) {
+                            if (ready) onJoin();
+                          },
+                          style: UiType.display(
+                            c.text,
+                            size: 16,
+                            weight: FontWeight.w700,
+                            letterSpacing: hasText ? 3.0 : 0,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: l10n.meetingId,
+                            hintTextDirection: Directionality.of(context),
+                            hintStyle: UiType.caption(c.muted, size: 14),
+                            filled: true,
+                            fillColor: fieldFill,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 13,
+                            ),
+                            prefixIcon: Icon(
+                              Icons.dialpad_rounded,
+                              size: 19,
+                              color: ready ? c.primary : c.muted,
+                            ),
+                            suffixIcon: hasText
+                                ? IconButton(
+                                    icon: Icon(
+                                      Icons.cancel_rounded,
+                                      size: 18,
+                                      color: c.muted,
+                                    ),
+                                    onPressed: () {
+                                      HapticFeedback.selectionClick();
+                                      codeCtrl.clear();
+                                    },
+                                  )
+                                : TextButton(
+                                    onPressed: onPaste,
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: c.primary,
+                                      minimumSize: const Size(48, 40),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      l10n.meetingPaste,
+                                      style: UiType.display(
+                                        c.primary,
+                                        size: 13,
+                                        weight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(
+                                UiRadius.button,
+                              ),
+                              borderSide: BorderSide(color: line, width: 1),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(
+                                UiRadius.button,
+                              ),
+                              borderSide: BorderSide(color: line, width: 1),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(
+                                UiRadius.button,
+                              ),
+                              borderSide: BorderSide(
+                                color: c.primary,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
                       height: 50,
-                      child: TextField(
-                        controller: codeCtrl,
-                        focusNode: codeFocus,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.done,
-                        textDirection: hasText
-                            ? TextDirection.ltr
-                            : Directionality.of(context),
-                        inputFormatters: const [_MeetingCodeInputFormatter()],
-                        onSubmitted: (_) {
-                          if (ready) onJoin();
-                        },
-                        style: UiType.display(
-                          c.text,
-                          size: 16,
-                          weight: FontWeight.w700,
-                          letterSpacing: hasText ? 3.0 : 0,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.primary,
+                          foregroundColor: c.onPrimary,
+                          disabledBackgroundColor: c.muted.withValues(
+                            alpha: 0.14,
+                          ),
+                          disabledForegroundColor: c.muted,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          shape: UiRadius.buttonShape,
                         ),
-                        decoration: InputDecoration(
-                          hintText: l10n.meetingId,
-                          hintTextDirection: Directionality.of(context),
-                          hintStyle: UiType.caption(c.muted, size: 14),
-                          filled: true,
-                          fillColor: fieldFill,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 13,
-                          ),
-                          prefixIcon: Icon(
-                            Icons.dialpad_rounded,
-                            size: 19,
-                            color: ready ? c.primary : c.muted,
-                          ),
-                          suffixIcon: hasText
-                              ? IconButton(
-                                  icon: Icon(
-                                    Icons.cancel_rounded,
-                                    size: 18,
-                                    color: c.muted,
-                                  ),
-                                  onPressed: () {
-                                    HapticFeedback.selectionClick();
-                                    codeCtrl.clear();
-                                  },
-                                )
-                              : TextButton(
-                                  onPressed: onPaste,
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: c.primary,
-                                    minimumSize: const Size(48, 40),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    l10n.meetingPaste,
-                                    style: UiType.display(
-                                      c.primary,
-                                      size: 13,
-                                      weight: FontWeight.w700,
-                                    ),
-                                  ),
+                        onPressed: (!ready || busy || joining) ? null : onJoin,
+                        child: joining
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  color: c.onPrimary,
                                 ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(UiRadius.button),
-                            borderSide: BorderSide(color: line, width: 1),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(UiRadius.button),
-                            borderSide: BorderSide(color: line, width: 1),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(UiRadius.button),
-                            borderSide: BorderSide(
-                              color: c.primary,
-                              width: 1.5,
-                            ),
-                          ),
-                        ),
+                              )
+                            : Text(
+                                l10n.meetingJoin,
+                                style: UiType.button(
+                                  ready ? c.onPrimary : c.muted,
+                                  size: 14.5,
+                                ),
+                              ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    height: 50,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: c.primary,
-                        foregroundColor: c.onPrimary,
-                        disabledBackgroundColor: c.muted.withValues(
-                          alpha: 0.14,
-                        ),
-                        disabledForegroundColor: c.muted,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        shape: UiRadius.buttonShape,
-                      ),
-                      onPressed: (!ready || busy || joining) ? null : onJoin,
-                      child: joining
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: c.onPrimary,
-                              ),
-                            )
-                          : Text(
-                              l10n.meetingJoin,
-                              style: UiType.button(
-                                ready ? c.onPrimary : c.muted,
-                                size: 14.5,
-                              ),
-                            ),
-                    ),
-                  ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -528,7 +530,11 @@ class MeetingSessionSheet extends StatefulWidget {
   final VoidCallback onHide;
   final Future<void> Function() onLeave;
 
-  const MeetingSessionSheet({super.key, required this.onHide, required this.onLeave});
+  const MeetingSessionSheet({
+    super.key,
+    required this.onHide,
+    required this.onLeave,
+  });
 
   @override
   State<MeetingSessionSheet> createState() => _MeetingSessionSheetState();
@@ -660,304 +666,314 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
     final app = AppState.instance;
     final maglis = MaglisController.instance;
 
-    return ListenableBuilder(
-      listenable: _liveSessionListenable,
-      builder: (context, _) {
-        final ThemeColors c = app.colors;
-        final bool isDark = app.isDarkMode;
-        final l10n = context.l10n;
-        final bool isMobile = PlatformCapabilities.isMobile;
-        final bool micOn = !maglis.isMicMuted;
-        final bool speakerOn = MaglisPlatform.isSpeakerOn;
-        final int count =
-            (maglis.participantCount > 0 ? maglis.participantCount : 1).clamp(
-              1,
-              4,
-            );
-        final bool isFull = maglis.participantCount >= 4;
-        final double tintAlpha = isDark ? 0.20 : 0.12;
-        final String displayCode = maglis.roomCode.isEmpty
-            ? '-----'
-            : l10n.digits(maglis.roomCode);
-        final String countLabel = l10n.digits('$count/4');
-        final Color chipBg = _subtleFill(c, isDark);
+    return HintPointerHost(
+      child: ListenableBuilder(
+        listenable: _liveSessionListenable,
+        builder: (context, _) {
+          final ThemeColors c = app.colors;
+          final bool isDark = app.isDarkMode;
+          final l10n = context.l10n;
+          final bool isMobile = PlatformCapabilities.isMobile;
+          final bool micOn = !maglis.isMicMuted;
+          final bool speakerOn = MaglisPlatform.isSpeakerOn;
+          final int count =
+              (maglis.participantCount > 0 ? maglis.participantCount : 1).clamp(
+                1,
+                4,
+              );
+          final bool isFull = maglis.participantCount >= 4;
+          final double tintAlpha = isDark ? 0.20 : 0.12;
+          final String displayCode = maglis.roomCode.isEmpty
+              ? '-----'
+              : l10n.digits(maglis.roomCode);
+          final String countLabel = l10n.digits('$count/4');
+          final Color chipBg = _subtleFill(c, isDark);
 
-        return Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 1. Clean borderless typographic header (zero pills / zero grey boxes)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      return FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.center,
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minWidth: constraints.maxWidth,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              // Start: Zoom meeting badge · Room ID (tap to copy) | Live count
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 28,
-                                    height: 28,
-                                    decoration: BoxDecoration(
-                                      gradient: UiFill.accent(c.primary),
-                                      borderRadius: BorderRadius.circular(UiRadius.xs),
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 1. Clean borderless typographic header (zero pills / zero grey boxes)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.center,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minWidth: constraints.maxWidth,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                // Start: Zoom meeting badge · Room ID (tap to copy) | Live count
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        gradient: UiFill.accent(c.primary),
+                                        borderRadius: BorderRadius.circular(
+                                          UiRadius.xs,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: MeetingLogoIcon(
+                                        size: 16,
+                                        color: c.onPrimary,
+                                      ),
                                     ),
-                                    alignment: Alignment.center,
-                                    child: MeetingLogoIcon(
-                                      size: 16,
-                                      color: c.onPrimary,
+                                    const SizedBox(width: 8),
+                                    InkWell(
+                                      onTap: _copyCode,
+                                      borderRadius: BorderRadius.circular(
+                                        UiRadius.xs,
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 4,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Directionality(
+                                              textDirection: TextDirection.ltr,
+                                              child: Text(
+                                                displayCode,
+                                                style: UiType.display(
+                                                  _justCopied
+                                                      ? c.primary
+                                                      : c.text,
+                                                  size: 16,
+                                                  weight: FontWeight.w700,
+                                                  letterSpacing: 1.0,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Icon(
+                                              _justCopied
+                                                  ? Icons.check_rounded
+                                                  : Icons.copy_rounded,
+                                              size: 14,
+                                              color: _justCopied
+                                                  ? c.primary
+                                                  : c.muted,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  InkWell(
-                                    onTap: _copyCode,
-                                    borderRadius: BorderRadius.circular(UiRadius.xs),
-                                    child: Padding(
+                                    Padding(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 4,
+                                        horizontal: 10,
+                                      ),
+                                      child: Container(
+                                        width: 1,
+                                        height: 14,
+                                        color: _hairlineBorder(c, isDark),
+                                      ),
+                                    ),
+                                    Semantics(
+                                      label: l10n.digits(
+                                        l10n.meetingParticipants(count),
                                       ),
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Directionality(
-                                            textDirection: TextDirection.ltr,
-                                            child: Text(
-                                              displayCode,
-                                              style: UiType.display(
-                                                _justCopied
-                                                    ? c.primary
-                                                    : c.text,
-                                                size: 16,
-                                                weight: FontWeight.w700,
-                                                letterSpacing: 1.0,
-                                              ),
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(
+                                              color: c.green,
+                                              shape: BoxShape.circle,
                                             ),
                                           ),
-                                          const SizedBox(width: 5),
+                                          const SizedBox(width: 6),
                                           Icon(
-                                            _justCopied
-                                                ? Icons.check_rounded
-                                                : Icons.copy_rounded,
-                                            size: 14,
-                                            color: _justCopied
-                                                ? c.primary
-                                                : c.muted,
+                                            Icons.people_outline_rounded,
+                                            size: 16,
+                                            color: c.textSecondary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Directionality(
+                                            textDirection: TextDirection.ltr,
+                                            child: AnimatedSwitcher(
+                                              duration: UiMotion.fast,
+                                              child: Text(
+                                                countLabel,
+                                                key: ValueKey(countLabel),
+                                                style: UiType.display(
+                                                  c.textSecondary,
+                                                  size: 13.5,
+                                                  weight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                         ],
                                       ),
                                     ),
+                                  ],
+                                ),
+                                const SizedBox(width: 12),
+
+                                // End: Clean borderless Hide button
+                                InkWell(
+                                  onTap: widget.onHide,
+                                  borderRadius: BorderRadius.circular(
+                                    UiRadius.xs,
                                   ),
-                                  Padding(
+                                  child: Padding(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    child: Container(
-                                      width: 1,
-                                      height: 14,
-                                      color: _hairlineBorder(c, isDark),
-                                    ),
-                                  ),
-                                  Semantics(
-                                    label: l10n.digits(
-                                      l10n.meetingParticipants(count),
+                                      horizontal: 6,
+                                      vertical: 4,
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Container(
-                                          width: 6,
-                                          height: 6,
-                                          decoration: BoxDecoration(
-                                            color: c.green,
-                                            shape: BoxShape.circle,
+                                        Text(
+                                          l10n.hide,
+                                          style: UiType.display(
+                                            c.textSecondary,
+                                            size: 13.5,
+                                            weight: FontWeight.w600,
                                           ),
                                         ),
-                                        const SizedBox(width: 6),
+                                        const SizedBox(width: 2),
                                         Icon(
-                                          Icons.people_outline_rounded,
-                                          size: 16,
+                                          Icons.keyboard_arrow_down_rounded,
+                                          size: 18,
                                           color: c.textSecondary,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Directionality(
-                                          textDirection: TextDirection.ltr,
-                                          child: AnimatedSwitcher(
-                                            duration: UiMotion.fast,
-                                            child: Text(
-                                              countLabel,
-                                              key: ValueKey(countLabel),
-                                              style: UiType.display(
-                                                c.textSecondary,
-                                                size: 13.5,
-                                                weight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                ],
-                              ),
-                              const SizedBox(width: 12),
-
-                              // End: Clean borderless Hide button
-                              InkWell(
-                                onTap: widget.onHide,
-                                borderRadius: BorderRadius.circular(UiRadius.xs),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 4,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        l10n.hide,
-                                        style: UiType.display(
-                                          c.textSecondary,
-                                          size: 13.5,
-                                          weight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 2),
-                                      Icon(
-                                        Icons.keyboard_arrow_down_rounded,
-                                        size: 18,
-                                        color: c.textSecondary,
-                                      ),
-                                    ],
-                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
-                ),
-                Divider(
-                  height: 1,
-                  thickness: 0.7,
-                  color: _hairlineBorder(c, isDark),
-                ),
-                const SizedBox(height: 12),
+                  Divider(
+                    height: 1,
+                    thickness: 0.7,
+                    color: _hairlineBorder(c, isDark),
+                  ),
+                  const SizedBox(height: 12),
 
-                if (maglis.hasTrouble)
-                  _ReconnectBar(
-                    c: c,
-                    isDark: isDark,
-                    onRetry: _retryConnections,
+                  if (maglis.hasTrouble)
+                    _ReconnectBar(
+                      c: c,
+                      isDark: isDark,
+                      onRetry: _retryConnections,
+                    ),
+
+                  const InlineHint(
+                    FeatureHint.inRoom,
+                    padding: EdgeInsets.fromLTRB(14, 0, 14, 16),
                   ),
 
-                const InlineHint(
-                  FeatureHint.inRoom,
-                  padding: EdgeInsets.fromLTRB(14, 0, 14, 16),
-                ),
-
-                // 2. Compact 4-button dock: Audio · Mute · Invite · End/Leave
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _CallDockButton(
-                          icon: speakerOn
-                              ? Icons.volume_up_outlined
-                              : (isMobile
-                                    ? Icons.hearing_rounded
-                                    : Icons.volume_off_outlined),
-                          label: speakerOn
-                              ? l10n.meetingAudio
-                              : (isMobile
-                                    ? l10n.meetingEarpiece
-                                    : l10n.meetingAudioOff),
-                          bg: speakerOn
-                              ? c.primary.withValues(alpha: tintAlpha)
-                              : chipBg,
-                          fg: speakerOn ? c.primary : c.textSecondary,
-                          labelColor: speakerOn ? c.primary : c.textSecondary,
-                          onTap: _toggleSpeaker,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _CallDockButton(
-                          icon: micOn
-                              ? Icons.mic_none_rounded
-                              : Icons.mic_off_rounded,
-                          label: micOn
-                              ? l10n.meetingMute
-                              : l10n.meetingUnmute,
-                          bg: micOn
-                              ? chipBg
-                              : c.error.withValues(alpha: tintAlpha),
-                          fg: micOn ? c.text : c.error,
-                          labelColor: micOn ? c.textSecondary : c.error,
-                          line: _hairlineBorder(c, isDark),
-                          onTap: _toggleMic,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: KeyedSubtree(
-                          key: _inviteAnchorKey,
+                  // 2. Compact 4-button dock: Audio · Mute · Invite · End/Leave
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                    child: Row(
+                      children: [
+                        Expanded(
                           child: _CallDockButton(
-                            icon: isFull
-                                ? Icons.group_outlined
-                                : Icons.ios_share_rounded,
-                            label: isFull
-                                ? l10n.meetingFullShort
-                                : l10n.meetingInvite,
-                            bg: chipBg,
-                            fg: isFull ? c.muted : c.text,
-                            labelColor: c.textSecondary,
-                            line: _hairlineBorder(c, isDark),
-                            onTap: _invite,
+                            icon: speakerOn
+                                ? Icons.volume_up_outlined
+                                : (isMobile
+                                      ? Icons.hearing_rounded
+                                      : Icons.volume_off_outlined),
+                            label: speakerOn
+                                ? l10n.meetingAudio
+                                : (isMobile
+                                      ? l10n.meetingEarpiece
+                                      : l10n.meetingAudioOff),
+                            bg: speakerOn
+                                ? c.primary.withValues(alpha: tintAlpha)
+                                : chipBg,
+                            fg: speakerOn ? c.primary : c.textSecondary,
+                            labelColor: speakerOn ? c.primary : c.textSecondary,
+                            onTap: _toggleSpeaker,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _CallDockButton(
-                          icon: Icons.call_end_rounded,
-                          label: l10n.leave,
-                          bg: UiFill.stop,
-                          fg: Colors.white,
-                          labelColor: c.error,
-                          onTap: _leave,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _CallDockButton(
+                            icon: micOn
+                                ? Icons.mic_none_rounded
+                                : Icons.mic_off_rounded,
+                            label: micOn
+                                ? l10n.meetingMute
+                                : l10n.meetingUnmute,
+                            bg: micOn
+                                ? chipBg
+                                : c.error.withValues(alpha: tintAlpha),
+                            fg: micOn ? c.text : c.error,
+                            labelColor: micOn ? c.textSecondary : c.error,
+                            line: _hairlineBorder(c, isDark),
+                            onTap: _toggleMic,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: KeyedSubtree(
+                            key: _inviteAnchorKey,
+                            child: _CallDockButton(
+                              hints: const {FeatureHint.inRoom},
+                              icon: isFull
+                                  ? Icons.group_outlined
+                                  : Icons.ios_share_rounded,
+                              label: isFull
+                                  ? l10n.meetingFullShort
+                                  : l10n.meetingInvite,
+                              bg: chipBg,
+                              fg: isFull ? c.muted : c.text,
+                              labelColor: c.textSecondary,
+                              line: _hairlineBorder(c, isDark),
+                              onTap: _invite,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _CallDockButton(
+                            icon: Icons.call_end_rounded,
+                            label: l10n.leave,
+                            bg: UiFill.stop,
+                            fg: Colors.white,
+                            labelColor: c.error,
+                            onTap: _leave,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
-          ],
-        );
-      },
+                ],
+              ),
+              _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
+            ],
+          );
+        },
+      ),
     );
   }
 }
 
 class _CallDockButton extends StatelessWidget {
+  final Set<FeatureHint> hints;
   final IconData icon;
   final String label;
   final Color bg;
@@ -967,6 +983,7 @@ class _CallDockButton extends StatelessWidget {
   final VoidCallback onTap;
 
   const _CallDockButton({
+    this.hints = const {},
     required this.icon,
     required this.label,
     required this.bg,
@@ -987,17 +1004,21 @@ class _CallDockButton extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AnimatedContainer(
-              duration: UiMotion.fast,
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: bg,
-                shape: BoxShape.circle,
-                border: Border.all(color: line),
+            HintGlow(
+              hints: hints,
+              radius: UiRadius.pill,
+              child: AnimatedContainer(
+                duration: UiMotion.fast,
+                width: 58,
+                height: 58,
+                decoration: BoxDecoration(
+                  color: bg,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: line),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 24, color: fg),
               ),
-              alignment: Alignment.center,
-              child: Icon(icon, size: 24, color: fg),
             ),
             const SizedBox(height: 6),
             Text(
@@ -1180,8 +1201,9 @@ class _MeetingCodeInputFormatter extends TextInputFormatter {
         selection: TextSelection.collapsed(offset: extracted.length),
       );
     }
-    final normalized =
-        _normalizeAllDigits(raw).replaceAll(_nonDigitPattern, '');
+    final normalized = _normalizeAllDigits(
+      raw,
+    ).replaceAll(_nonDigitPattern, '');
     final clamped = normalized.length > 5
         ? normalized.substring(0, 5)
         : normalized;

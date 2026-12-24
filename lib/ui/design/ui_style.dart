@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 
@@ -12,6 +10,18 @@ import '../../core/app_state.dart';
 abstract final class UiFont {
   static const String display = 'onest';
   static const List<String> fallback = ['vazirmatn'];
+}
+
+/// The colours of the app, for a widget that has to follow a theme change.
+///
+/// A `const` widget is skipped when its parent rebuilds, so one that only reads
+/// [AppState.colors] stays in the old theme. Reading them here also makes it
+/// depend on the [Theme], which rebuilds it.
+extension UiColorsOf on BuildContext {
+  ThemeColors get colors {
+    Theme.of(this);
+    return AppState.instance.colors;
+  }
 }
 
 /// Black or white, whichever reads better on a coloured fill.
@@ -288,8 +298,7 @@ class UiNumber extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
-    final c = app.colors;
+    final c = context.colors;
     return Container(
       width: size,
       height: size,
@@ -316,78 +325,27 @@ class UiNumber extends StatelessWidget {
   }
 }
 
-/// The calm surface behind the pictures of the introduction: a soft wash of the
-/// accent under a faint girih pattern.
-class UiBackdrop extends StatelessWidget {
-  final Widget child;
-  final BorderRadius borderRadius;
-
-  const UiBackdrop({
-    super.key,
-    required this.child,
-    this.borderRadius = BorderRadius.zero,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color.alphaBlend(c.primary.withValues(alpha: 0.20), c.bg),
-            Color.alphaBlend(c.primary.withValues(alpha: 0.07), c.bg),
-          ],
-        ),
-      ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: CustomPaint(
-          painter: _GirihPainter(c.primary.withValues(alpha: 0.10)),
-          child: child,
-        ),
-      ),
-    );
-  }
-}
-
-/// Eight-pointed stars, two squares each, joined point to point.
-class _GirihPainter extends CustomPainter {
+/// Icon on a soft square of its own colour, at the start of a tip or a row.
+class UiIconTile extends StatelessWidget {
+  final IconData icon;
   final Color color;
+  final double size;
 
-  const _GirihPainter(this.color);
-
-  static const double _cell = 76;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = color;
-    final path = Path();
-    const double r = _cell / 2;
-    const double half = r * math.sqrt1_2;
-    for (double y = size.height % _cell / 2 - r; y < size.height + r; y += _cell) {
-      for (double x = size.width % _cell / 2 - r; x < size.width + r; x += _cell) {
-        path
-          ..addRect(Rect.fromLTRB(x - half, y - half, x + half, y + half))
-          ..addPolygon([
-            Offset(x, y - r),
-            Offset(x + r, y),
-            Offset(x, y + r),
-            Offset(x - r, y),
-          ], true);
-      }
-    }
-    canvas.drawPath(path, paint);
-  }
+  const UiIconTile(this.icon, {super.key, required this.color, this.size = 40});
 
   @override
-  bool shouldRepaint(_GirihPainter old) => old.color != color;
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: color.withValues(
+        alpha: AppState.instance.isDarkMode ? 0.18 : 0.12,
+      ),
+      borderRadius: BorderRadius.circular(UiRadius.sm),
+    ),
+    child: Icon(icon, size: size * 0.52, color: color),
+  );
 }
 
 /// Checkbox mark; the whole row around it is the touch target.
@@ -428,13 +386,13 @@ class UiDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppState.instance;
+    final c = context.colors;
     return Container(
       height: 1,
       margin: EdgeInsetsDirectional.only(start: indent, end: endIndent),
-      color: app.isDarkMode
+      color: AppState.instance.isDarkMode
           ? Colors.white.withValues(alpha: 0.08)
-          : app.colors.border.withValues(alpha: 0.7),
+          : c.border.withValues(alpha: 0.7),
     );
   }
 }
@@ -453,8 +411,7 @@ class UiChevron extends StatelessWidget {
     return Icon(
       Icons.chevron_right_rounded,
       size: 20,
-      color: color ??
-          AppState.instance.colors.muted.withValues(alpha: 0.75),
+      color: color ?? context.colors.muted.withValues(alpha: 0.75),
     );
   }
 }
@@ -534,11 +491,55 @@ abstract final class UiFill {
   );
 
   /// Stop reciting, leave a meeting. White ink on every theme.
-  static const Color stop = Color(0xFFB5434A);
+  static const Color stop = Color(0xFFA34A48);
 
   static Color line(ThemeColors c, bool isDark) => isDark
       ? Colors.white.withValues(alpha: 0.07)
       : c.border.withValues(alpha: 0.7);
+}
+
+/// The colours of the tutorials: plain gradients, with nothing drawn on them.
+abstract final class UiGradient {
+  /// A full page that starts in [first], passes through [second] and ends in
+  /// the page colour, where the text is.
+  static LinearGradient page(
+    ThemeColors c,
+    bool isDark,
+    Color first,
+    Color second,
+  ) => LinearGradient(
+    begin: const Alignment(-0.7, -1),
+    end: const Alignment(0.7, 1),
+    stops: const [0, 0.38, 0.72],
+    colors: [
+      Color.alphaBlend(_bright(first, isDark ? 0.30 : 0.34), c.bg),
+      Color.alphaBlend(_bright(second, isDark ? 0.14 : 0.16), c.bg),
+      c.bg,
+    ],
+  );
+
+  /// The same hue, light and still soft: the ink colours of the themes are made
+  /// for text and look grey when they are spread thin.
+  static Color _bright(Color color, double alpha) => HSLColor.fromColor(color)
+      .withSaturation(0.40)
+      .withLightness(0.60)
+      .toColor()
+      .withValues(alpha: alpha);
+
+  /// A note floating over the page. Its ink is [noteInk].
+  static LinearGradient note(ThemeColors c, bool isDark) => LinearGradient(
+    begin: AlignmentDirectional.topStart,
+    end: AlignmentDirectional.bottomEnd,
+    colors: isDark
+        ? [
+            Color.alphaBlend(c.primary.withValues(alpha: 0.34), c.surfaceHigh),
+            Color.alphaBlend(c.secondary.withValues(alpha: 0.16), c.surfaceHigh),
+          ]
+        : [c.primary, Color.lerp(c.primary, c.secondary, 0.75)!],
+  );
+
+  static Color noteInk(ThemeColors c, bool isDark) =>
+      isDark ? c.text : c.onPrimary;
 }
 
 class UiPressable extends StatefulWidget {

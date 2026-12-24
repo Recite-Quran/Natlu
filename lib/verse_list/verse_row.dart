@@ -11,6 +11,8 @@ import 'package:quran_tarteel/quran_tarteel.dart'
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
 import '../ui/design/ui_style.dart' show UiRadius;
+import '../ui/feature_hints.dart';
+import '../ui/hint_pointer.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'verse_span_builder.dart';
 
@@ -114,12 +116,40 @@ class _VerseRowState extends State<VerseRow> {
     widget.controller.activeAyah.addListener(_onActiveAyahChanged);
     AppState.instance.blurModeNotifier.addListener(_onStateChanged);
     AppState.instance.fontSizeNotifier.addListener(_onFontSizeChanged);
+    _hintSpots.forEach(FeatureHints.instance.addSpot);
     _updateSubscription();
     if (_getActiveTargetIndex() >= 0) {
       _scheduleWordPositionCheck();
       _scheduleWordPositionCheck(delay: const Duration(milliseconds: 450));
     }
   }
+
+  final GlobalKey _numberKey = GlobalKey();
+
+  /// What hints about verses point at.
+  late final Map<FeatureHint, HintSpot> _hintSpots = {
+    FeatureHint.playAyah: HintSpot(
+      () => _numberKey.currentContext,
+      radius: UiRadius.xs,
+    ),
+    FeatureHint.playWord: HintSpot(
+      () => _textKey.currentContext,
+      radius: UiRadius.sm,
+    ),
+    FeatureHint.yellowWord: HintSpot(
+      () => _textKey.currentContext,
+      radius: UiRadius.xs,
+      part: () {
+        final QuranVerse(:surah, :ayah) = widget.verse;
+        for (int i = 0; i < _words.length; i++) {
+          if (widget.controller.isWordYellow(ayah, i, surah: surah)) {
+            return _calculateWordRect(i, _textKey.currentContext!.size!.width);
+          }
+        }
+        return null;
+      },
+    ),
+  };
 
   void _onFontSizeChanged() {
     _wordLayout?.dispose();
@@ -168,6 +198,7 @@ class _VerseRowState extends State<VerseRow> {
     }
     AppState.instance.blurModeNotifier.removeListener(_onStateChanged);
     AppState.instance.fontSizeNotifier.removeListener(_onFontSizeChanged);
+    _hintSpots.forEach(FeatureHints.instance.removeSpot);
     _delayedWordPositionTimer?.cancel();
     _disposeRecognizers();
     _wordLayout?.dispose();
@@ -559,9 +590,7 @@ class _VerseRowState extends State<VerseRow> {
               vertical: 3.5,
             ),
             decoration: BoxDecoration(
-              color: isActive
-                  ? palette.activeAyahBand.withValues(alpha: 0.06)
-                  : null,
+              color: isActive ? palette.activeAyahBand : null,
               borderRadius: BorderRadius.circular(UiRadius.md),
               border: Border.all(
                 color: isActive ? palette.activeAyahBorder : Colors.transparent,
@@ -651,6 +680,7 @@ class _VerseRowState extends State<VerseRow> {
                           onExplicitToggle: widget.onAudioPlayToggle,
                         ),
                         child: Container(
+                          key: _numberKey,
                           width: 38,
                           padding: const EdgeInsets.symmetric(vertical: 2),
                           color: Colors.transparent,
@@ -665,7 +695,7 @@ class _VerseRowState extends State<VerseRow> {
                                 fontWeight: FontWeight.bold,
                                 height: 1.0,
                                 color: isActive
-                                    ? c.gold
+                                    ? c.primary
                                     : c.textSecondary.withValues(alpha: 0.75),
                               ),
                             ),

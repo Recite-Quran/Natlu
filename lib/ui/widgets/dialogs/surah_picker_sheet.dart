@@ -57,15 +57,14 @@ class SurahListTile extends StatelessWidget {
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
-                    color: isSelected ? c.primary.withValues(alpha: 0.10) : null,
+                    color: isSelected
+                        ? c.primary.withValues(alpha: 0.10)
+                        : null,
                     borderRadius: BorderRadius.circular(UiRadius.md),
                   ),
                   child: Row(
                     children: [
-                      UiNumber(
-                        l10n.digits(surahNumber),
-                        filled: isSelected,
-                      ),
+                      UiNumber(l10n.digits(surahNumber), filled: isSelected),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
@@ -240,9 +239,11 @@ class _SurahBrowserState extends State<SurahBrowser> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _listenable,
-      builder: (context, _) => _buildBody(context),
+    return HintPointerHost(
+      child: ListenableBuilder(
+        listenable: _listenable,
+        builder: (context, _) => _buildBody(context),
+      ),
     );
   }
 
@@ -357,29 +358,31 @@ class _SurahBrowserState extends State<SurahBrowser> {
                   );
                   widget.onVoiceSearchToggle();
                 },
-                child: Container(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    gradient: UiFill.accent(c.primary),
-                    borderRadius: BorderRadius.circular(UiRadius.button),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.mic_rounded, color: c.onPrimary, size: 19),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          isTight
-                              ? l10n.voiceSearchShort
-                              : l10n.voiceSearch,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: UiType.button(c.onPrimary, size: 12.5),
+                child: HintGlow(
+                  hints: const {FeatureHint.searchBySpeaking},
+                  radius: UiRadius.button,
+                  child: Container(
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    decoration: BoxDecoration(
+                      gradient: UiFill.accent(c.primary),
+                      borderRadius: BorderRadius.circular(UiRadius.button),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.mic_rounded, color: c.onPrimary, size: 19),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            isTight ? l10n.voiceSearchShort : l10n.voiceSearch,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: UiType.button(c.onPrimary, size: 12.5),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -388,7 +391,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
         ),
         const InlineHint(
           FeatureHint.searchBySpeaking,
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: EdgeInsets.fromLTRB(16, 6, 16, 8),
         ),
         Flexible(
           child: ValueListenableBuilder<String>(
@@ -405,7 +408,11 @@ class _SurahBrowserState extends State<SurahBrowser> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.search_off_rounded, size: 40, color: c.muted),
+                        Icon(
+                          Icons.search_off_rounded,
+                          size: 40,
+                          color: c.muted,
+                        ),
                         const SizedBox(height: 14),
                         Text(
                           l10n.surahNotFound,

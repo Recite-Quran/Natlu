@@ -104,7 +104,7 @@ class AppDragHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = AppState.instance.colors;
+    final c = context.colors;
     return Center(
       child: Padding(
         padding: padding,

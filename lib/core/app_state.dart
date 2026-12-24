@@ -697,41 +697,45 @@ class AppState extends ChangeNotifier {
     AppTheme.black => _blackColors,
   };
 
-  // Every text colour below keeps at least 4.5:1 on its own surfaces (amber,
-  // which marks whole words, at least 3.7:1). Pages are never pure white or
-  // pure black: both tire the eye over a long reading.
+  // Every ink below keeps at least 4.5:1 on its own surfaces and on the current
+  // verse, and at least 3.7:1 on the current word. Pages are never pure white or
+  // pure black, and page, ink and greys share one warm hue: a cold ink on warm
+  // paper tires the eye over a long reading.
+  //
+  // Each hue has one meaning: green is correct, amber a tajweed note, red a
+  // skipped word, blue the word being waited for. So the accent is never green
+  // and the current verse is only a shade of the page.
 
-  /// Light: matte ivory paper, soft graphite ink and a denim accent. The accent is never
-  /// green, because green marks a word that was recited correctly.
+  /// Light: matte cream paper, warm graphite ink and a deep lagoon accent.
   static const ThemeColors _whiteColors = ThemeColors(
-    bg: Color(0xFFF5F4F0),
-    surface: Color(0xFFFDFCFA),
-    surfaceHigh: Color(0xFFEBE9E3),
-    surfaceVariant: Color(0xFFDFDCD4),
-    glassSurface: Color(0xEEF5F4F0),
-    border: Color(0xFFDCD9D0),
-    cardBorder: Color(0xFFDCD9D0),
-    primary: Color(0xFF335C86),
+    bg: Color(0xFFF3F0E9),
+    surface: Color(0xFFFBF8F3),
+    surfaceHigh: Color(0xFFEBE7DE),
+    surfaceVariant: Color(0xFFDFD9CE),
+    glassSurface: Color(0xEEF3F0E9),
+    border: Color(0xFFDAD4C8),
+    cardBorder: Color(0xFFDAD4C8),
+    primary: Color(0xFF29596D),
     onPrimary: Color(0xFFFFFFFF),
-    secondary: Color(0xFF0B7285),
-    gold: Color(0xFF9A6410),
-    green: Color(0xFF1B7A43),
-    red: Color(0xFFB83A42),
-    muted: Color(0xFF64676A),
-    currentWord: Color(0xFF0B7285),
-    wordHighlight: Color(0xFF0B7285),
-    text: Color(0xFF26292D),
-    textSecondary: Color(0xFF4E5358),
-    tashkeel: Color(0xFF64676A),
-    ayahOutline: Color(0x2E9A6410),
-    ambientGlow: Color(0x18335C86),
-    success: Color(0xFF1B7A43),
-    warning: Color(0xFFA36000),
-    error: Color(0xFFB83A42),
-    info: Color(0xFF2C62B8),
-    cyan: Color(0xFF0B7285),
-    indigo: Color(0xFF4A4FA8),
-    emerald: Color(0xFF335C86),
+    secondary: Color(0xFF29656B),
+    gold: Color(0xFF7F6232),
+    green: Color(0xFF29633C),
+    red: Color(0xFF9A232C),
+    muted: Color(0xFF686058),
+    currentWord: Color(0xFF206C89),
+    wordHighlight: Color(0xFF206C89),
+    text: Color(0xFF322D28),
+    textSecondary: Color(0xFF554E48),
+    tashkeel: Color(0xFF686058),
+    ayahBand: Color(0xFF93753B),
+    ambientGlow: Color(0x1829596D),
+    success: Color(0xFF29633C),
+    warning: Color(0xFF885C03),
+    error: Color(0xFF9A232C),
+    info: Color(0xFF2F5A89),
+    cyan: Color(0xFF29656B),
+    indigo: Color(0xFF514D85),
+    emerald: Color(0xFF29596D),
     tajweed: TajweedPalette(
       madd: Color(0xFFC92A4E),
       iqlab: Color(0xFFB26A00),
@@ -742,36 +746,36 @@ class AppState extends ChangeNotifier {
     ),
   );
 
-  /// Sepia: warm parchment, coffee ink and a leather accent.
+  /// Sepia: deeper parchment, coffee ink and a leather accent.
   static const ThemeColors _sepiaColors = ThemeColors(
-    bg: Color(0xFFF0E7D6),
-    surface: Color(0xFFF8F1E4),
-    surfaceHigh: Color(0xFFE7DCC8),
-    surfaceVariant: Color(0xFFDBCEB6),
-    glassSurface: Color(0xEEF0E7D6),
-    border: Color(0xFFD8CBB3),
-    cardBorder: Color(0xFFD8CBB3),
-    primary: Color(0xFF74492B),
+    bg: Color(0xFFEEE4D1),
+    surface: Color(0xFFF6EEE0),
+    surfaceHigh: Color(0xFFE5DAC5),
+    surfaceVariant: Color(0xFFDACCB4),
+    glassSurface: Color(0xEEEEE4D1),
+    border: Color(0xFFD6C8AF),
+    cardBorder: Color(0xFFD6C8AF),
+    primary: Color(0xFF6B462F),
     onPrimary: Color(0xFFFFFFFF),
-    secondary: Color(0xFF8C5A16),
-    gold: Color(0xFF8C5A16),
-    green: Color(0xFF356A2C),
-    red: Color(0xFFAF3A2C),
-    muted: Color(0xFF6B573C),
-    currentWord: Color(0xFF1C6A78),
-    wordHighlight: Color(0xFF1C6A78),
-    text: Color(0xFF3B2D1F),
-    textSecondary: Color(0xFF584732),
-    tashkeel: Color(0xFF6B573C),
-    ayahOutline: Color(0x2E8C5A16),
-    ambientGlow: Color(0x1874492B),
-    success: Color(0xFF356A2C),
-    warning: Color(0xFF9C5606),
-    error: Color(0xFFAF3A2C),
-    info: Color(0xFF34599C),
-    cyan: Color(0xFF1C6A78),
-    indigo: Color(0xFF4F4A94),
-    emerald: Color(0xFF74492B),
+    secondary: Color(0xFF7A552C),
+    gold: Color(0xFF795828),
+    green: Color(0xFF2B5B32),
+    red: Color(0xFF901F24),
+    muted: Color(0xFF67543E),
+    currentWord: Color(0xFF1C6478),
+    wordHighlight: Color(0xFF1C6478),
+    text: Color(0xFF3C2D21),
+    textSecondary: Color(0xFF564634),
+    tashkeel: Color(0xFF67543E),
+    ayahBand: Color(0xFF956F3A),
+    ambientGlow: Color(0x186B462F),
+    success: Color(0xFF2B5B32),
+    warning: Color(0xFF7F5500),
+    error: Color(0xFF901F24),
+    info: Color(0xFF2F557D),
+    cyan: Color(0xFF7A552C),
+    indigo: Color(0xFF514B7C),
+    emerald: Color(0xFF6B462F),
     tajweed: TajweedPalette(
       madd: Color(0xFFAF2F45),
       iqlab: Color(0xFFA85F08),
@@ -782,37 +786,37 @@ class AppState extends ChangeNotifier {
     ),
   );
 
-  /// Dark: neutral charcoal instead of pure black, with softened white text, so
+  /// Dark: warm charcoal instead of pure black, with parchment-toned text, so
   /// letters do not glow against the page.
   static const ThemeColors _blackColors = ThemeColors(
-    bg: Color(0xFF161819),
-    surface: Color(0xFF1C1F21),
-    surfaceHigh: Color(0xFF232628),
-    surfaceVariant: Color(0xFF303437),
-    glassSurface: Color(0xE0161819),
-    border: Color(0xFF34383B),
-    cardBorder: Color(0xFF34383B),
-    primary: Color(0xFFA3BBD6),
-    onPrimary: Color(0xFF14263A),
-    secondary: Color(0xFF82BCD4),
-    gold: Color(0xFFD8B56E),
-    green: Color(0xFF74C294),
-    red: Color(0xFFE8948C),
-    muted: Color(0xFF969B9E),
-    currentWord: Color(0xFF82BCD4),
-    wordHighlight: Color(0xFF82BCD4),
-    text: Color(0xFFD6D8D7),
-    textSecondary: Color(0xFFB2B6B8),
-    tashkeel: Color(0xFF969B9E),
-    ayahOutline: Color(0x35E0B65C),
-    ambientGlow: Color(0x25A3BBD6),
-    success: Color(0xFF74C294),
-    warning: Color(0xFFE3B063),
-    error: Color(0xFFE8948C),
-    info: Color(0xFF86B4F2),
-    cyan: Color(0xFF82BCD4),
-    indigo: Color(0xFFA3A8F0),
-    emerald: Color(0xFFA3BBD6),
+    bg: Color(0xFF191815),
+    surface: Color(0xFF201E1C),
+    surfaceHigh: Color(0xFF282522),
+    surfaceVariant: Color(0xFF37342F),
+    glassSurface: Color(0xE0191815),
+    border: Color(0xFF3B3833),
+    cardBorder: Color(0xFF3B3833),
+    primary: Color(0xFF80A9B9),
+    onPrimary: Color(0xFF10252D),
+    secondary: Color(0xFF85B9BF),
+    gold: Color(0xFFCBAF7B),
+    green: Color(0xFF7ABB8F),
+    red: Color(0xFFE58680),
+    muted: Color(0xFF9B968E),
+    currentWord: Color(0xFF74B9D4),
+    wordHighlight: Color(0xFF74B9D4),
+    text: Color(0xFFD3CFC5),
+    textSecondary: Color(0xFFB5B0A8),
+    tashkeel: Color(0xFF9B968E),
+    ayahBand: Color(0xFFD8CEBA),
+    ambientGlow: Color(0x2580A9B9),
+    success: Color(0xFF7ABB8F),
+    warning: Color(0xFFE4AF57),
+    error: Color(0xFFE58680),
+    info: Color(0xFF8AB2DC),
+    cyan: Color(0xFF85B9BF),
+    indigo: Color(0xFFA8A8DC),
+    emerald: Color(0xFF80A9B9),
     tajweed: TajweedPalette(
       madd: Color(0xFFF08A9B),
       iqlab: Color(0xFFEDB04E),
@@ -964,7 +968,8 @@ class ThemeColors {
   final Color textSecondary;
   final Color tashkeel;
   final TajweedPalette tajweed;
-  final Color ayahOutline;
+  /// Neutral shade behind the current verse; never the hue of a verdict.
+  final Color ayahBand;
   final Color ambientGlow;
   final Color success;
   final Color warning;
@@ -995,7 +1000,7 @@ class ThemeColors {
     required this.textSecondary,
     required this.tashkeel,
     required this.tajweed,
-    required this.ayahOutline,
+    required this.ayahBand,
     required this.ambientGlow,
     required this.success,
     required this.warning,
@@ -1040,16 +1045,15 @@ class QuranHighlightPalette {
       return _memoPalette!;
     }
     final palette = QuranHighlightPalette(
-      greenBand: colors.green.withValues(alpha: isDark ? 0.18 : 0.14),
-      yellowBand: colors.warning.withValues(alpha: isDark ? 0.18 : 0.20),
-      redBand: colors.red.withValues(alpha: isDark ? 0.18 : 0.14),
-      leadWordBand: colors.wordHighlight.withValues(
-        alpha: isDark ? 0.20 : 0.18,
+      // Green covers most of a recited page, so it is the faintest.
+      greenBand: colors.green.withValues(alpha: isDark ? 0.11 : 0.12),
+      yellowBand: colors.warning.withValues(alpha: isDark ? 0.17 : 0.20),
+      redBand: colors.red.withValues(alpha: isDark ? 0.20 : 0.16),
+      leadWordBand: colors.wordHighlight.withValues(alpha: 0.215),
+      activeAyahBorder: colors.ayahBand.withValues(alpha: isDark ? 0.18 : 0.30),
+      activeAyahBand: colors.ayahBand.withValues(
+        alpha: isDark ? 0.065 : 0.115,
       ),
-      activeAyahBorder: colors.gold.withValues(alpha: isDark ? 0.45 : 0.35),
-      activeAyahBand: isDark
-          ? colors.gold.withValues(alpha: 0.14)
-          : colors.gold.withValues(alpha: 0.09),
     );
     _memoColors = colors;
     _memoIsDark = isDark;
