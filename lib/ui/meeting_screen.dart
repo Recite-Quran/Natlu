@@ -11,6 +11,7 @@ import '../l10n/l10n.dart';
 import '../maglis/maglis.dart';
 import 'design/ui_style.dart';
 import 'feature_hints.dart';
+import 'widgets/app_banner.dart';
 import 'widgets/dialogs/app_guide_dialogs.dart';
 import 'widgets/dialogs/dialog_base.dart';
 
@@ -26,19 +27,14 @@ class MeetingScreen extends StatefulWidget {
 
   const MeetingScreen({super.key, this.initialCode});
 
-  /// Mirrors [MaglisPlatform.isSpeakerOn] for backward compatibility.
-  static bool get speakerEnabled => MaglisPlatform.isSpeakerOn;
-  static set speakerEnabled(bool value) {
-    unawaited(MaglisPlatform.setUserSpeaker(value));
-  }
-
   /// Opens the meeting entry sheet over the Mushaf.
   static Future<void> open(BuildContext context, {String? initialCode}) {
     return AppSheets.show<void>(
       context,
       useRootNavigator: true,
       constraints: const BoxConstraints(maxWidth: 560),
-      builder: (_) => MeetingScreen(initialCode: initialCode),
+      builder: (_) =>
+          BannerAboveSheet(sheet: MeetingScreen(initialCode: initialCode)),
     );
   }
 
@@ -50,8 +46,6 @@ class _MeetingScreenState extends State<MeetingScreen> {
   final TextEditingController _codeCtrl = TextEditingController();
   final FocusNode _codeFocus = FocusNode();
 
-  bool _busy = false;
-  bool _joining = false;
   bool _hadFiveDigits = false;
 
   String? _toast;
@@ -102,34 +96,26 @@ class _MeetingScreenState extends State<MeetingScreen> {
     super.dispose();
   }
 
-  bool get _isLocked =>
-      _busy || _joining || MaglisController.instance.isLeaving;
-
   // ── Actions ────────────────────────────────────────────────────────────────
 
   Future<void> _startNewMeeting() async {
-    if (_isLocked) return;
+    final maglis = MaglisController.instance;
+    if (maglis.isStarting) return;
     _codeFocus.unfocus();
     unawaited(FeatureHints.instance.used(FeatureHint.startOrJoin));
-    setState(() => _busy = true);
     unawaited(HapticFeedback.mediumImpact());
     final app = AppState.instance;
-    final ok = await MaglisController.instance.startSession(
+    final ok = await maglis.startSession(
       page: app.currentMushafPage.value,
       surah: app.lastSurah,
       ayah: app.lastAyah,
     );
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (ok) {
-      unawaited(MaglisPlatform.applyPreferredSpeaker());
-    } else {
-      _showToast(context.l10n.meetingStartFailed);
-    }
+    if (!ok && mounted) _showToast(context.l10n.meetingStartFailed);
   }
 
   Future<void> _join() async {
-    if (_isLocked) return;
+    final maglis = MaglisController.instance;
+    if (maglis.isStarting) return;
     final code = extractMeetingCode(_codeCtrl.text) ?? _codeCtrl.text.trim();
     if (code.length != 5) {
       _codeFocus.requestFocus();
@@ -141,19 +127,16 @@ class _MeetingScreenState extends State<MeetingScreen> {
     }
     _codeFocus.unfocus();
     unawaited(FeatureHints.instance.used(FeatureHint.startOrJoin));
-    setState(() => _joining = true);
     final app = AppState.instance;
-    final result = await MaglisController.instance.verifyAndJoinRoom(
+    final result = await maglis.verifyAndJoinRoom(
       code: code,
       page: app.currentMushafPage.value,
       surah: app.lastSurah,
       ayah: app.lastAyah,
     );
     if (!mounted) return;
-    setState(() => _joining = false);
     if (result == MaglisJoinResult.success) {
       unawaited(HapticFeedback.mediumImpact());
-      unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else {
       final String msg = switch (result) {
         MaglisJoinResult.notFound => context.l10n.meetingNotFound,
@@ -215,7 +198,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
     final maglis = MaglisController.instance;
     return AppBottomSheet(
       isFixed: false,
-      extraListenable: maglis,
+      extraListenable: maglis.sessionListenable,
       builder: (context, c, isDark) {
         return Stack(
           clipBehavior: Clip.none,
@@ -236,8 +219,8 @@ class _MeetingScreenState extends State<MeetingScreen> {
                       isDark: isDark,
                       codeCtrl: _codeCtrl,
                       codeFocus: _codeFocus,
-                      busy: _busy,
-                      joining: _joining,
+                      busy: maglis.isStarting && !maglis.isJoining,
+                      joining: maglis.isJoining,
                       onNewMeeting: _startNewMeeting,
                       onJoin: _join,
                       onPaste: _pasteCode,
@@ -622,10 +605,9 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
     }
   }
 
-  Future<void> _toggleMic() async {
+  void _toggleMic() {
     unawaited(HapticFeedback.lightImpact());
-    await MaglisController.instance.toggleMic();
-    if (mounted) setState(() {});
+    unawaited(MaglisController.instance.toggleMic());
   }
 
   Future<void> _toggleSpeaker() async {
@@ -657,7 +639,7 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
 
   late final Listenable _liveSessionListenable = Listenable.merge([
     AppState.instance.themeAndLanguageListenable,
-    MaglisController.instance,
+    MaglisController.instance.sessionListenable,
     MaglisPlatform.speakerNotifier,
   ]);
 
@@ -1151,21 +1133,12 @@ class _ToastPillOverlay extends StatelessWidget {
 // INPUT HELPERS
 // ══════════════════════════════════════════════════════════════════════════════
 
-String _normalizeAllDigits(String input) {
-  String out = normalizeArabicDigits(input);
-  const String persian = '۰۱۲۳۴۵۶۷۸۹';
-  for (int i = 0; i < persian.length; i++) {
-    out = out.replaceAll(persian[i], '$i');
-  }
-  return out;
-}
-
 final RegExp _meetingUriPattern = RegExp(r'(?:https?://|natlu://)\S+');
 final RegExp _exactFiveDigitsPattern = RegExp(r'(?<!\d)(\d{5})(?!\d)');
 final RegExp _nonDigitPattern = RegExp(r'\D');
 
 String? extractMeetingCode(String raw) {
-  final normalized = _normalizeAllDigits(raw).trim();
+  final normalized = QuranTypography.toWesternDigits(raw).trim();
   if (normalized.isEmpty) return null;
 
   final uriMatch = _meetingUriPattern.firstMatch(normalized);
@@ -1201,7 +1174,7 @@ class _MeetingCodeInputFormatter extends TextInputFormatter {
         selection: TextSelection.collapsed(offset: extracted.length),
       );
     }
-    final normalized = _normalizeAllDigits(
+    final normalized = QuranTypography.toWesternDigits(
       raw,
     ).replaceAll(_nonDigitPattern, '');
     final clamped = normalized.length > 5

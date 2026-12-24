@@ -103,7 +103,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   DateTime? _refusedAt;
 
   /// While above zero, audio is only kept for the engine that is taking over.
-  int _handovers = 0;
+  final ValueNotifier<int> handovers = ValueNotifier(0);
 
   /// When the active engine was started again after a failure.
   DateTime? _restartedAt;
@@ -174,7 +174,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       _primaryAttempt == null &&
       (_primary?.isInitialized ?? false);
 
-  bool get _handingOver => _handovers > 0;
+  bool get _handingOver => handovers.value > 0;
 
   bool get _isBusy =>
       _preparing != null ||
@@ -496,7 +496,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// Primary opened after this take began on Fallback. Before the first word
   /// is placed nothing on screen depends on Fallback, so move over right away.
   Future<void> _upgradeTake() async {
-    _handovers++;
+    handovers.value++;
     try {
       final promoted = await _promotePrimary(midTake: true);
       if (!promoted && !_disposed && isUsingFallback) {
@@ -505,7 +505,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     } catch (e) {
       if (!_disposed) _errorCtrl.add(e);
     } finally {
-      _handovers--;
+      handovers.value--;
     }
   }
 
@@ -531,7 +531,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     _log('Primary tripped and is started again: $error');
     _restartedAt = _clock();
     _restarting = true;
-    _handovers++;
+    handovers.value++;
     Object? failure;
     try {
       // One fault often reports itself more than once: let those reports pass.
@@ -545,7 +545,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       failure = e;
     } finally {
       _restarting = false;
-      _handovers--;
+      handovers.value--;
     }
     if (failure != null && !_disposed && identical(_active, primary)) {
       _leavePrimary(failure);
@@ -576,7 +576,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// Goes on with the running take on Primary if it is open, else on Fallback.
   /// Only when neither can is the app told about [error].
   Future<void> _rescueTake(Object error) async {
-    _handovers++;
+    handovers.value++;
     try {
       if (_primaryReady && await _promotePrimary(midTake: true)) return;
       if (!await _isFallbackOnDevice()) throw error;
@@ -590,7 +590,7 @@ class FallbackRecitationEngine extends RecitationEngine {
       // A new press may have put Primary back to work meanwhile.
       if (!_disposed && isUsingFallback && _capturing) _errorCtrl.add(e);
     } finally {
-      _handovers--;
+      handovers.value--;
     }
   }
 

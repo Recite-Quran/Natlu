@@ -1,454 +1,365 @@
 import 'dart:async';
 import 'dart:developer' show log;
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart' show AudioSource, UriAudioSource;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
-import 'quran_audio_service.dart';
 
-/// Production-grade Quran audio & timing download manager matching `alquranalkareem`.
-///
-/// Features:
-/// - Full offline support: caches both 64kbps Ayah audio files (Husary) and word-by-word
-///   timing JSON so recitation plays offline with 100% frame-accurate word highlighting.
-/// - Atomic disk writing (.tmp -> rename) to guarantee zero file corruption on power loss.
-/// - Resilient to network cuts and low internet speeds (automatic retries + backoff).
-/// - Resumable across app closures: remembers pending downloads and skips existing files in 0ms.
-/// - Non-blocking background execution with full progress tracking and minimization support.
+/// Al-Husary's recitation, one 64 kbps file per ayah: where it comes from and
+/// what is saved on this device. A browser saves nothing here and streams.
+abstract final class AyahAudioFiles {
+  static const String _baseUrl = 'https://everyayah.com/data/Husary_64kbps';
+
+  /// A connection that delivers nothing for this long is given up.
+  static const Duration _stall = Duration(seconds: 20);
+
+  /// No recitation is this short; a smaller file is damaged.
+  static const int _minBytes = 1024;
+
+  static final http.Client _client = http.Client();
+  static final Map<String, Future<bool>> _fetching = {};
+  static Future<Set<String>>? _saved;
+  static String? _dir;
+
+  /// Why the last download that failed did.
+  static AudioFailureReason lastFailure = AudioFailureReason.networkOffline;
+
+  static String nameOf(int surah, int ayah) =>
+      '${'$surah'.padLeft(3, '0')}${'$ayah'.padLeft(3, '0')}.mp3';
+
+  /// Names of the saved files. The folder is read once, then kept up to date.
+  static Future<Set<String>> saved() async {
+    if (kIsWeb) return const {};
+    try {
+      return await (_saved ??= _openFolder());
+    } catch (e) {
+      log('Cannot open the audio folder: $e', name: 'AyahAudioFiles');
+      _saved = null;
+      return const {};
+    }
+  }
+
+  static Future<Set<String>> _openFolder() async {
+    final support = await getApplicationSupportDirectory();
+    final dir = '${support.path}/quran_audio/Husary_64kbps';
+    await Directory(dir).create(recursive: true);
+    _dir = dir;
+    return _list(dir);
+  }
+
+  /// Up to 6236 files, so not on the UI's thread.
+  static Future<Set<String>> _list(String dir) => Isolate.run(() {
+    final Set<String> names = {};
+    for (final file in Directory(dir).listSync().whereType<File>()) {
+      if (file.path.endsWith('.tmp')) {
+        file.deleteSync(); // The app was closed in the middle of a download.
+      } else if (file.path.endsWith('.mp3') && file.lengthSync() > _minBytes) {
+        names.add(file.uri.pathSegments.last);
+      }
+    }
+    return names;
+  });
+
+  /// What the player should open: the saved file, or else the stream.
+  static Future<List<UriAudioSource>> sourcesOf(
+    int surah,
+    Iterable<int> ayahs,
+  ) async {
+    final names = await saved();
+    return [
+      for (final name in ayahs.map((ayah) => nameOf(surah, ayah)))
+        AudioSource.uri(
+          names.contains(name)
+              ? Uri.file('$_dir/$name')
+              : Uri.parse('$_baseUrl/$name'),
+        ),
+    ];
+  }
+
+  /// Saves an ayah unless it already is. Returns whether it is saved now.
+  static Future<bool> ensure(
+    int surah,
+    int ayah, {
+    http.Client? client,
+  }) async {
+    if (kIsWeb) return false;
+    final name = nameOf(surah, ayah);
+    if ((await saved()).contains(name)) return true;
+    return _fetching[name] ??= _fetch(name, client ?? _client).whenComplete(() {
+      _fetching.remove(name);
+    });
+  }
+
+  static Future<bool> _fetch(String name, http.Client client) async {
+    try {
+      final request = http.Request('GET', Uri.parse('$_baseUrl/$name'))
+        ..headers['User-Agent'] = 'Flutter/Natlu';
+      final response = await client.send(request).timeout(_stall);
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.stream.timeout(_stall)) {
+        bytes.add(chunk);
+      }
+      if (response.statusCode != 200 || bytes.length <= _minBytes) {
+        lastFailure = response.statusCode == 429
+            ? AudioFailureReason.rateLimited
+            : AudioFailureReason.serverUnavailable;
+        return false;
+      }
+      // Renamed only once complete, so a saved file is never half a file.
+      final file = File('$_dir/$name.tmp');
+      await file.writeAsBytes(bytes.takeBytes(), flush: true);
+      await file.rename('$_dir/$name');
+      (await saved()).add(name);
+      return true;
+    } catch (e) {
+      log('$name: $e', name: 'AyahAudioFiles');
+      lastFailure = e is FileSystemException
+          ? AudioFailureReason.storageFull
+          : AudioFailureReason.networkOffline;
+      return false;
+    }
+  }
+}
+
+/// Downloads whole surahs for listening offline. It goes on while the app is
+/// used, waits for a lost connection, and continues after a restart.
 class QuranDownloadService {
   QuranDownloadService._();
   static final QuranDownloadService instance = QuranDownloadService._();
 
-  static const String _prefActiveDownloadSurahs = 'audio_download_active_surahs';
-  static const double _avgAyahSizeKb = 95.0; // Husary 64kbps average size
+  static const String _queueKey = 'audio_download_queue';
+  static const String _pausedKey = 'audio_download_paused';
+  static const int _workers = 3;
+  static const int _attempts = 5;
+  static const double _mbPerAyah = 95 / 1024; // Average, for estimates.
 
-  // ── Reactive State ──
-  final ValueNotifier<bool> isDownloading = ValueNotifier<bool>(false);
-  final ValueNotifier<bool> isPaused = ValueNotifier<bool>(false);
-  final ValueNotifier<bool> isMinimized = ValueNotifier<bool>(false);
-  final ValueNotifier<double> progress = ValueNotifier<double>(0.0);
-  final ValueNotifier<int> completedAyahs = ValueNotifier<int>(0);
-  final ValueNotifier<int> totalAyahs = ValueNotifier<int>(0);
-  final ValueNotifier<double> downloadedMb = ValueNotifier<double>(0.0);
-  final ValueNotifier<double> totalMb = ValueNotifier<double>(0.0);
-  final ValueNotifier<L10nText?> statusMessage = ValueNotifier<L10nText?>(null);
-  final ValueNotifier<int?> currentSurah = ValueNotifier<int?>(null);
-  final ValueNotifier<int?> currentAyah = ValueNotifier<int?>(null);
+  final ValueNotifier<bool> isDownloading = ValueNotifier(false);
+  final ValueNotifier<bool> isPaused = ValueNotifier(false);
 
-  bool _isCancelled = false;
-  int _downloadRunId = 0;
-  Completer<void>? _pauseCompleter;
-  http.Client? _activeClient;
+  /// Whether the download shows only as a small pill over the page.
+  final ValueNotifier<bool> isMinimized = ValueNotifier(false);
+  final ValueNotifier<double> progress = ValueNotifier(0);
+  final ValueNotifier<int> completedAyahs = ValueNotifier(0);
+  final ValueNotifier<int> totalAyahs = ValueNotifier(0);
+  final ValueNotifier<double> downloadedMb = ValueNotifier(0);
+  final ValueNotifier<double> totalMb = ValueNotifier(0);
+  final ValueNotifier<L10nText?> statusMessage = ValueNotifier(null);
 
-  /// Initializes the service and checks for interrupted downloads from prior sessions.
+  /// Changes with every start and cancel, which ends the download before it.
+  int _run = 0;
+  List<int> _queue = const [];
+  http.Client? _client;
+  Completer<void>? _resumed;
+
+  /// Continues the download that was running when the app was closed.
   Future<void> init() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList(_prefActiveDownloadSurahs);
-      if (saved != null && saved.isNotEmpty) {
-        // A prior download was interrupted when the app was closed.
-        // Files downloaded before the close remain intact on disk.
-        log('Found interrupted download queue of ${saved.length} surahs',
-            name: 'QuranDownloadService');
-      }
-    } catch (_) {}
+    if (kIsWeb) return;
+    final prefs = await SharedPreferences.getInstance();
+    final queue = prefs.getStringList(_queueKey) ?? const [];
+    if (queue.isEmpty || isDownloading.value) return;
+    final bool wasPaused = prefs.getBool(_pausedKey) ?? false;
+    isMinimized.value = true;
+    final download = startDownload(
+      surahs: queue.map(int.tryParse).nonNulls.toList(),
+    );
+    if (wasPaused) pauseDownload();
+    await download;
   }
 
-  /// High-performance batch check of all 114 Surahs via in-memory cached file index.
-  static Future<({Set<int> downloadedSurahs, Map<int, double> remainingMb})> getCachedStatus() async {
-    final Set<int> downloaded = {};
-    final Map<int, double> remaining = {};
-
-    if (kIsWeb) {
-      for (int s = 1; s <= 114; s++) {
-        remaining[s] = (QuranMetadata.getAyahCount(s) * _avgAyahSizeKb) / 1024.0;
-      }
-      return (downloadedSurahs: downloaded, remainingMb: remaining);
-    }
-
-    try {
-      final cachedNames = await VerseAudioPlayer.getCachedFileNames();
-      final Map<int, int> countMap = {};
-
-      for (final name in cachedNames) {
-        if (name.length >= 6 && name.endsWith('.mp3')) {
-          final s = int.tryParse(name.substring(0, 3));
-          if (s != null && s >= 1 && s <= 114) {
-            countMap[s] = (countMap[s] ?? 0) + 1;
-          }
-        }
-      }
-
-      for (int s = 1; s <= 114; s++) {
-        final total = QuranMetadata.getAyahCount(s);
-        final cached = countMap[s] ?? 0;
-        if (cached >= total) {
-          downloaded.add(s);
-          remaining[s] = 0.0;
-        } else {
-          remaining[s] = ((total - cached) * _avgAyahSizeKb) / 1024.0;
-        }
-      }
-    } catch (_) {
-      for (int s = 1; s <= 114; s++) {
-        remaining[s] = (QuranMetadata.getAyahCount(s) * _avgAyahSizeKb) / 1024.0;
-      }
-    }
-    return (downloadedSurahs: downloaded, remainingMb: remaining);
+  Future<void> _remember() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_queueKey, [for (final s in _queue) '$s']);
+    await prefs.setBool(_pausedKey, isPaused.value);
   }
 
-  /// Estimates download size in megabytes for a list of Surahs based on Ayah counts.
-  static double estimateSizeMb(Iterable<int> surahs) {
-    int totalAyahCount = 0;
-    for (final s in surahs) {
-      totalAyahCount += QuranMetadata.getAyahCount(s);
+  /// The surahs saved completely, and roughly what each one still needs.
+  static Future<({Set<int> downloadedSurahs, Map<int, double> remainingMb})>
+  getCachedStatus() async {
+    final Map<int, int> missing = {
+      for (int s = 1; s <= 114; s++) s: QuranMetadata.getAyahCount(s),
+    };
+    for (final name in await AyahAudioFiles.saved()) {
+      final surah = int.tryParse(name.substring(0, 3));
+      if (missing[surah] case final count?) missing[surah!] = count - 1;
     }
-    return (totalAyahCount * _avgAyahSizeKb) / 1024.0;
+    return (
+      downloadedSurahs: {
+        for (final MapEntry(:key, :value) in missing.entries)
+          if (value <= 0) key,
+      },
+      remainingMb: missing.map((s, count) => MapEntry(s, count * _mbPerAyah)),
+    );
   }
 
-  /// Starts or resumes batch downloading of the specified [surahs].
+  static int _ayahsIn(Iterable<int> surahs) =>
+      surahs.fold(0, (sum, s) => sum + QuranMetadata.getAyahCount(s));
+
+  static double estimateSizeMb(Iterable<int> surahs) =>
+      _ayahsIn(surahs) * _mbPerAyah;
+
+  void _report(int done) {
+    completedAyahs.value = done;
+    downloadedMb.value = done * _mbPerAyah;
+    progress.value = done / totalAyahs.value;
+  }
+
   Future<void> startDownload({required List<int> surahs}) async {
-    if (isDownloading.value) return;
-    final List<int> uniqueSurahs = surahs
-        .where((s) => s >= 1 && s <= 114)
-        .toSet()
-        .toList(growable: false);
-    if (uniqueSurahs.isEmpty) return;
+    final queue = surahs.where(QuranMetadata.isValidSurah).toSet().toList();
+    if (isDownloading.value || queue.isEmpty) return;
 
-    final int runId = ++_downloadRunId;
-    _isCancelled = false;
-    _pauseCompleter = null;
-    isDownloading.value = true;
+    final int run = ++_run;
+    final client = _client = http.Client();
+    statusMessage.value = null;
+    totalAyahs.value = _ayahsIn(queue);
+    totalMb.value = estimateSizeMb(queue);
+    _report(0);
+    _queue = queue;
     isPaused.value = false;
-    progress.value = 0.0;
-    completedAyahs.value = 0;
+    isDownloading.value = true;
 
-    // Calculate total ayahs to process
-    int total = 0;
-    for (final s in uniqueSurahs) {
-      total += QuranMetadata.getAyahCount(s);
-    }
-    totalAyahs.value = total;
-    totalMb.value = estimateSizeMb(uniqueSurahs);
-    downloadedMb.value = 0.0;
-
-    // Persist active queue
+    int done = 0;
+    int failed = 0;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        _prefActiveDownloadSurahs,
-        uniqueSurahs.map((s) => s.toString()).toList(),
-      );
-    } catch (_) {}
+      await _remember();
+      final saved = await AyahAudioFiles.saved();
+      for (final surah in queue) {
+        final int count = QuranMetadata.getAyahCount(surah);
+        final missing = [
+          for (int a = 1; a <= count; a++)
+            if (!saved.contains(AyahAudioFiles.nameOf(surah, a))) a,
+        ];
+        _report(done += count - missing.length);
 
-    if (_isCancelled || runId != _downloadRunId) return;
-
-    final http.Client client = http.Client();
-    _activeClient = client;
-    int currentCompleted = 0;
-    int failedCount = 0;
-
-    try {
-      final Set<String> cachedNames = kIsWeb
-          ? const <String>{}
-          : await VerseAudioPlayer.getCachedFileNames();
-
-      for (final surah in uniqueSurahs) {
-        if (_isCancelled || runId != _downloadRunId) break;
-
-        final maxAyahs = QuranMetadata.getAyahCount(surah);
-
-        currentSurah.value = surah;
-
-        // Download each missing Ayah audio file with 3-worker concurrency (3x speed)
-        final List<int> missingAyahs = [];
-        for (int a = 1; a <= maxAyahs; a++) {
-          if (cachedNames.contains(
-              VerseAudioPlayer.formatAyahAudioFileName(surah, a))) {
-            currentCompleted++;
-          } else {
-            missingAyahs.add(a);
+        final next = missing.iterator;
+        Future<void> work() async {
+          while (true) {
+            await _resumed?.future;
+            if (run != _run || !next.moveNext()) return;
+            final int ayah = next.current;
+            statusMessage.value = (l) =>
+                l.downloadSurah(l.surahName(surah), ayah, count);
+            final bool isSaved = await _download(surah, ayah, client, run);
+            if (run != _run) return;
+            isSaved ? _report(++done) : failed++;
           }
         }
-        completedAyahs.value = currentCompleted;
-        downloadedMb.value = (currentCompleted * _avgAyahSizeKb) / 1024.0;
-        progress.value =
-            total > 0 ? (currentCompleted / total).clamp(0.0, 1.0) : 1.0;
 
-        if (missingAyahs.isNotEmpty &&
-            !_isCancelled &&
-            runId == _downloadRunId) {
-          const int concurrency = 3;
-          int nextIndex = 0;
-
-          Future<void> worker() async {
-            while (!_isCancelled && runId == _downloadRunId) {
-              if (isPaused.value && _pauseCompleter != null) {
-                statusMessage.value = (l) => l.downloadPaused;
-                await _pauseCompleter!.future;
-                if (_isCancelled || runId != _downloadRunId) return;
-              }
-
-              if (nextIndex >= missingAyahs.length) return;
-              final a = missingAyahs[nextIndex++];
-
-              currentAyah.value = a;
-              statusMessage.value =
-                  (l) => l.downloadSurah(l.surahName(surah), a, maxAyahs);
-
-              final success = await _downloadAyahWithRetry(
-                surah,
-                a,
-                client: client,
-                runId: runId,
-              );
-              if (_isCancelled || runId != _downloadRunId) return;
-              if (success) {
-                currentCompleted++;
-                completedAyahs.value = currentCompleted;
-                downloadedMb.value =
-                    (currentCompleted * _avgAyahSizeKb) / 1024.0;
-                progress.value = total > 0
-                    ? (currentCompleted / total).clamp(0.0, 1.0)
-                    : 1.0;
-              } else {
-                failedCount++;
-              }
-            }
-          }
-
-          final workers = List.generate(
-            concurrency.clamp(1, missingAyahs.length),
-            (_) => worker(),
-          );
-          await Future.wait(workers);
-        }
+        await Future.wait([for (int i = 0; i < _workers; i++) work()]);
+        if (run != _run) return;
       }
-
-      if (!_isCancelled && runId == _downloadRunId) {
-        if (failedCount == 0) {
-          progress.value = 1.0;
-          statusMessage.value = (l) => l.downloadComplete;
-          AppState.instance.showBanner(
-            AppBannerInfo(
-              id: 'download_complete',
-              message: (l) => l.digits(
-                l.downloadCompleteBanner(uniqueSurahs.length),
-              ),
-              icon: Icons.check_circle_rounded,
-              customDuration: const Duration(milliseconds: 4000),
-            ),
-          );
-        } else {
-          final int failed = failedCount;
-          statusMessage.value = (l) => l.downloadPartial(failed);
-          AppState.instance.showBanner(
-            AppBannerInfo(
-              id: 'download_partial',
-              message: (l) => l.digits(l.downloadPartialBanner(failed)),
-              icon: Icons.warning_amber_rounded,
-              isWarning: true,
-              customDuration: const Duration(milliseconds: 4500),
-            ),
-          );
-        }
-      }
-    } catch (e, stack) {
-      log('Error during batch download: $e',
-          name: 'QuranDownloadService', error: e, stackTrace: stack);
-      if (runId == _downloadRunId) {
-        statusMessage.value = (l) => l.downloadError('$e');
-      }
+      _announce(queue.length, failed);
     } finally {
       client.close();
-      if (identical(_activeClient, client)) {
-        _activeClient = null;
-      }
-      if (runId == _downloadRunId) {
-        isDownloading.value = false;
-        isPaused.value = false;
-        currentSurah.value = null;
-        currentAyah.value = null;
-
-        // Clear saved queue on completion or cancellation
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.remove(_prefActiveDownloadSurahs);
-        } catch (_) {}
-      }
+      if (run == _run) await _finish();
     }
   }
 
-  /// Checks DNS reachability to verify if internet is alive.
-  static Future<bool> _checkInternetConnection() async {
-    if (kIsWeb) return true;
+  void _announce(int surahs, int failed) => AppState.instance.showBanner(
+    AppBannerInfo(
+      id: failed == 0 ? 'download_complete' : 'download_partial',
+      message: (l) => l.digits(
+        failed == 0
+            ? l.downloadCompleteBanner(surahs)
+            : l.downloadPartialBanner(failed),
+      ),
+      icon: failed == 0
+          ? Icons.check_circle_rounded
+          : Icons.warning_amber_rounded,
+      isWarning: failed > 0,
+      customDuration: Duration(milliseconds: failed == 0 ? 4000 : 4500),
+    ),
+  );
+
+  Future<void> _finish() {
+    _queue = const [];
+    isPaused.value = false;
+    isDownloading.value = false;
+    return _remember();
+  }
+
+  Future<bool> _download(
+    int surah,
+    int ayah,
+    http.Client client,
+    int run,
+  ) async {
+    for (int attempt = 1; ; attempt++) {
+      await _resumed?.future;
+      if (run != _run) return false;
+      if (await AyahAudioFiles.ensure(surah, ayah, client: client)) return true;
+      if (run != _run) return false;
+
+      if (AyahAudioFiles.lastFailure == AudioFailureReason.storageFull) {
+        // Every other ayah would fail the same way.
+        cancelDownload();
+        AppState.instance.triggerAudioError(AudioFailureReason.storageFull);
+        return false;
+      }
+      if (!await _isOnline()) {
+        // Costs no attempt: it goes on by itself once there is a connection.
+        while (run == _run && !await _isOnline()) {
+          statusMessage.value = (l) => l.downloadOffline;
+          await Future<void>.delayed(const Duration(seconds: 3));
+        }
+        if (run == _run) statusMessage.value = (l) => l.downloadBackOnline;
+        attempt = 0;
+        continue;
+      }
+      if (attempt == _attempts) return false;
+      final int current = attempt;
+      statusMessage.value = (l) => l.downloadRetrying(current, _attempts);
+      await Future<void>.delayed(Duration(milliseconds: 1200 * attempt));
+    }
+  }
+
+  static Future<bool> _isOnline() async {
     try {
-      final res = await InternetAddress.lookup('everyayah.com')
-          .timeout(const Duration(seconds: 4));
-      return res.isNotEmpty && res[0].rawAddress.isNotEmpty;
+      final found = await InternetAddress.lookup(
+        'everyayah.com',
+      ).timeout(const Duration(seconds: 4));
+      return found.isNotEmpty;
     } catch (_) {
       return false;
     }
   }
 
-  /// Downloads a single Ayah audio file with robust retries, backoff, and atomic file write.
-  /// Handles low internet speed, socket disconnections, and network drops seamlessly.
-  Future<bool> _downloadAyahWithRetry(
-    int surah,
-    int ayah, {
-    required http.Client client,
-    required int runId,
-  }) async {
-    if (kIsWeb) return true;
-    final file = await VerseAudioPlayer.getLocalAyahFile(surah, ayah);
-    final url = VerseAudioPlayer.getAyahAudioUrl(surah, ayah);
-
-    const int maxAttempts = 5;
-    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (_isCancelled || runId != _downloadRunId) return false;
-
-      // Handle pause during retry loop
-      if (isPaused.value && _pauseCompleter != null) {
-        await _pauseCompleter!.future;
-        if (_isCancelled || runId != _downloadRunId) return false;
-      }
-
-      final tmpFile = File('${file.path}.dl.$runId.tmp');
-      try {
-        final request = http.Request('GET', Uri.parse(url));
-        request.headers['User-Agent'] = 'Flutter/Natlu';
-
-        final streamedResponse = await client.send(request).timeout(
-              const Duration(seconds: 40),
-            );
-
-        if (streamedResponse.statusCode != 200) {
-          await streamedResponse.stream.drain<void>().catchError((_) {});
-          throw HttpException('HTTP ${streamedResponse.statusCode}');
-        }
-
-        final sink = tmpFile.openWrite();
-        bool streamFailed = false;
-        StreamSubscription<List<int>>? sub;
-        try {
-          sub = streamedResponse.stream.listen(
-            (chunk) {
-              if (!_isCancelled && runId == _downloadRunId) {
-                sink.add(chunk);
-              }
-            },
-            cancelOnError: true,
-          );
-          await sub.asFuture<void>().timeout(const Duration(seconds: 35));
-          if (!_isCancelled && runId == _downloadRunId) {
-            await sink.flush();
-          }
-        } catch (_) {
-          streamFailed = true;
-          rethrow;
-        } finally {
-          await sub?.cancel();
-          await sink.close();
-          if (streamFailed || _isCancelled || runId != _downloadRunId) {
-            try {
-              if (await tmpFile.exists()) await tmpFile.delete();
-            } catch (_) {}
-          }
-        }
-
-        if (_isCancelled || runId != _downloadRunId) {
-          return false;
-        }
-
-        if (await tmpFile.exists() && await tmpFile.length() > 1024) {
-          if (await file.exists()) {
-            try {
-              await file.delete();
-            } catch (_) {}
-          }
-          await tmpFile.rename(file.path);
-          VerseAudioPlayer.markAyahCached(surah, ayah);
-          return true;
-        } else {
-          try {
-            if (await tmpFile.exists()) await tmpFile.delete();
-          } catch (_) {}
-          throw const HttpException('Downloaded audio file too small');
-        }
-      } catch (e) {
-        log('Attempt $attempt failed for $surah:$ayah: $e',
-            name: 'QuranDownloadService');
-
-        // If all attempts failed or connection severed, check if internet is dead
-        if (attempt == maxAttempts && !_isCancelled && runId == _downloadRunId) {
-          final isOnline = await _checkInternetConnection();
-          if (!isOnline && !_isCancelled && runId == _downloadRunId) {
-            statusMessage.value = (l) => l.downloadOffline;
-            while (!_isCancelled &&
-                runId == _downloadRunId &&
-                !await _checkInternetConnection()) {
-              await Future.delayed(const Duration(seconds: 3));
-            }
-            if (!_isCancelled && runId == _downloadRunId) {
-              statusMessage.value = (l) => l.downloadBackOnline;
-              attempt = 0; // Reset and continue seamlessly!
-              continue;
-            }
-          }
-        }
-
-        if (attempt < maxAttempts && !_isCancelled && runId == _downloadRunId) {
-          final int current = attempt;
-          statusMessage.value =
-              (l) => l.downloadRetrying(current, maxAttempts);
-          await Future.delayed(Duration(milliseconds: 1200 * attempt));
-        }
-      }
-    }
-    return false;
-  }
-
-  /// Pauses the current download.
   void pauseDownload() {
     if (!isDownloading.value || isPaused.value) return;
+    _resumed = Completer();
     isPaused.value = true;
-    _pauseCompleter = Completer<void>();
     statusMessage.value = (l) => l.downloadPaused;
+    unawaited(_remember());
   }
 
-  /// Resumes the paused download.
   void resumeDownload() {
-    if (!isDownloading.value || !isPaused.value) return;
+    if (!isPaused.value) return;
     isPaused.value = false;
-    final c = _pauseCompleter;
-    _pauseCompleter = null;
-    if (c != null && !c.isCompleted) {
-      c.complete();
-    }
+    statusMessage.value = null;
+    _release();
+    unawaited(_remember());
   }
 
-  /// Cancels the active download and cleans up temporary files.
+  void _release() {
+    _resumed?.complete();
+    _resumed = null;
+  }
+
   void cancelDownload() {
-    _downloadRunId++;
-    _isCancelled = true;
-    final c = _pauseCompleter;
-    _pauseCompleter = null;
-    if (c != null && !c.isCompleted) {
-      c.complete();
-    }
-    _activeClient?.close();
-    _activeClient = null;
-    isDownloading.value = false;
-    isPaused.value = false;
+    _run++;
+    _client?.close();
+    _release();
     isMinimized.value = false;
-    statusMessage.value = (l) => l.downloadCancelled;
+    unawaited(_finish());
   }
 
-  /// Sets whether the active download UI is minimized to a floating pill.
-  void setMinimized(bool minimized) {
-    isMinimized.value = minimized;
-  }
+  void setMinimized(bool minimized) => isMinimized.value = minimized;
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -166,6 +167,54 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('the finished picture of a page looks like the page itself', (
+    tester,
+  ) async {
+    Future<List<Uint8List>> looks(TargetPlatform platform) async {
+      debugDefaultTargetPlatformOverride = platform;
+      await open(tester);
+      final all = <Uint8List>[];
+      Future<void> look() async {
+        await tester.pump();
+        final view = tester.element(find.byType(MushafView));
+        final image = await captureImage(view);
+        final data = await tester.runAsync(image.toByteData);
+        all.add(data!.buffer.asUint8List());
+        image.dispose();
+      }
+
+      final page = provider.getCachedPage(50)!;
+      await look();
+      judge(page.words[0], WordEvaluationVerdict.correct);
+      await look();
+      judge(page.words[1], WordEvaluationVerdict.skipped);
+      await look();
+      setHifz(true);
+      await look();
+      setHifz(false);
+      app.setTheme(AppTheme.black);
+      await look();
+      await tester.drag(find.byType(PageView), const Offset(390, 0));
+      await settle(tester);
+      await look();
+      await close(tester);
+      debugDefaultTargetPlatformOverride = null;
+      return all;
+    }
+
+    final pictures = await looks(TargetPlatform.android);
+    final texts = await looks(TargetPlatform.iOS);
+    for (int i = 0; i < texts.length; i++) {
+      int different = 0;
+      for (int b = 0; b < texts[i].length; b++) {
+        // One step in 255 is only how the colors were rounded.
+        if ((texts[i][b] - pictures[i][b]).abs() > 1) different++;
+      }
+      expect(different, lessThan(50), reason: 'look $i');
+      if (i > 0) expect(listEquals(texts[i], texts[i - 1]), isFalse);
+    }
+  });
+
   testWidgets('progress that changes nothing draws nothing', (tester) async {
     await open(tester);
     await tester.pumpAndSettle();
@@ -195,6 +244,21 @@ void main() {
     await tester.dragFrom(const Offset(80, 400), const Offset(300, 0));
     await settle(tester);
     expect(app.currentMushafPage.value, 53);
+    await close(tester);
+  });
+
+  testWidgets('it opens with the surah of its page, not the last one', (
+    tester,
+  ) async {
+    await open(tester); // A controller at Al Imran, which page 50 opens.
+    await close(tester);
+    controller = HighlightingController(initialSurah: 1);
+    await tester.pumpWidget(
+      MaterialApp(home: MushafView(controller: controller, isRecording: false)),
+    );
+    await settle(tester);
+    expect(app.currentMushafPage.value, 50);
+    expect(controller.targetSurah, 3);
     await close(tester);
   });
 

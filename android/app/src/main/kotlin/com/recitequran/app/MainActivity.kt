@@ -6,20 +6,28 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
 import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 // TODO(playstore-fgs): Restore AudioServiceActivity when re-enabling FOREGROUND_SERVICE_MEDIA_PLAYBACK.
 // import com.ryanheise.audioservice.AudioServiceActivity
+import com.ryanheise.audioservice.AudioServicePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
@@ -67,6 +75,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        // audio_service looks for the app's engine under this name. Without it, it
+        // starts a second one, which runs the whole app again, unseen.
+        FlutterEngineCache.getInstance().put(AudioServicePlugin.getFlutterEngineId(), flutterEngine)
         super.configureFlutterEngine(flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -113,6 +124,10 @@ class MainActivity : FlutterActivity() {
                     // stopService(Intent(this, MaglisCallService::class.java))
                     result.success(true)
                 }
+                "setEarpiece" -> {
+                    sendVoiceToEarpiece(call.arguments == true)
+                    result.success(null)
+                }
                 "resetAudioToNormal" -> {
                     try {
                         AudioSwitchManager.instance?.stop()
@@ -152,6 +167,81 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // Unless a new activity has already put its own engine there.
+        val engines = FlutterEngineCache.getInstance()
+        val name = AudioServicePlugin.getFlutterEngineId()
+        if (engines.get(name) === flutterEngine) engines.remove(name)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private val voiceHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * The voices of a meeting play as media, for full volume and quality, and Android
+     * plays media on the loudspeaker whatever its call settings say. Only the track
+     * itself can be sent to the earpiece, and WebRTC keeps it private (proguard-rules.pro
+     * keeps the names). Every new track starts on the loudspeaker.
+     */
+    private fun sendVoiceToEarpiece(on: Boolean) {
+        voiceHandler.removeCallbacksAndMessages(null)
+        val track = voiceTrack() ?: return
+        val earpiece = (getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { on && it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        track.setPreferredDevice(earpiece)
+        if (earpiece != null) moveVoice(track, earpiece, 5)
+    }
+
+    /**
+     * Android moves the sound only when something starts to play, and not while what
+     * was playing before the choice is still going out. So start a moment of silence
+     * once that is over.
+     */
+    private fun moveVoice(track: AudioTrack, to: AudioDeviceInfo, tries: Int) {
+        voiceHandler.postDelayed({
+            if (tries > 0 && track.routedDevice?.id != to.id) {
+                playSilence(to)
+                moveVoice(track, to, tries - 1)
+            }
+        }, 400)
+    }
+
+    private fun playSilence(on: AudioDeviceInfo) {
+        try {
+            val silence = AudioTrack(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+                AudioFormat.Builder()
+                    .setSampleRate(48000)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+                9600, AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE
+            )
+            silence.write(ByteArray(9600), 0, 9600)
+            silence.setPreferredDevice(on)
+            silence.play()
+            Handler(Looper.getMainLooper()).postDelayed({ silence.release() }, 300)
+        } catch (e: Exception) {
+            Log.w("Maglis", "Earpiece: $e")
+        }
+    }
+
+    private fun voiceTrack(): AudioTrack? = try {
+        val module = FlutterWebRTCPlugin::class.java.getMethod("getAudioDeviceModule")
+            .invoke(FlutterWebRTCPlugin.sharedSingleton)!!
+        val output = module.javaClass.getField("audioOutput").get(module)!!
+        output.javaClass.getDeclaredField("audioTrack")
+            .apply { isAccessible = true }
+            .get(output) as AudioTrack?
+    } catch (e: Exception) {
+        Log.w("Maglis", "Earpiece: $e")
+        null
     }
 
     private fun isPackageInstalled(packageName: String): Boolean {

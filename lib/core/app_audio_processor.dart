@@ -9,9 +9,16 @@ import 'package:record/record.dart';
 /// - In Maglis Mode: Harmonizes with active WebRTC room using [AndroidAudioSource.mic]
 ///   without forcing [AudioManagerMode.modeInCommunication] so WebRTC stays in MODE_NORMAL.
 class AppAudioProcessor {
-  AppAudioProcessor({this.onAfterStop});
+  AppAudioProcessor({
+    this.onAfterStop,
+    this.maxPause = const Duration(seconds: 4),
+  });
 
   final void Function()? onAfterStop;
+
+  /// How long another sound may hold the microphone. A short one, like a
+  /// notification, only leaves a gap; after a longer one the take is over.
+  final Duration maxPause;
 
   static const int recordSampleRate = 16000;
   static const int numChannels = 1;
@@ -26,6 +33,9 @@ class AppAudioProcessor {
     autoGain: false,
     echoCancel: false,
     noiseSuppress: false,
+    audioInterruption: AudioInterruptionMode.pauseResume,
+    // Unplugged headphones hand over to the microphone of the device.
+    audioRouteChange: AudioRouteChangeMode.follow,
   );
 
   static const RecordConfig _maglisRecordConfig = RecordConfig(
@@ -36,6 +46,7 @@ class AppAudioProcessor {
     echoCancel: false,
     noiseSuppress: false,
     audioInterruption: AudioInterruptionMode.none,
+    audioRouteChange: AudioRouteChangeMode.follow,
     androidConfig: AndroidRecordConfig(
       audioSource: AndroidAudioSource.mic,
       manageBluetooth: false,
@@ -53,6 +64,8 @@ class AppAudioProcessor {
   int? _carryByte;
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _subscription;
+  StreamSubscription<RecordState>? _stateSubscription;
+  Timer? _pauseTimer;
   Future<void>? _activeOp;
   bool _disposed = false;
 
@@ -65,8 +78,10 @@ class AppAudioProcessor {
     }
   }
 
+  /// [onLost] is called when the device takes the microphone away for good.
   Future<void> start({
     required void Function(Int16List chunk) onChunk,
+    void Function()? onLost,
     bool inMaglisSession = false,
     void Function()? onSilentCaptureDetected,
   }) async {
@@ -129,8 +144,21 @@ class AppAudioProcessor {
             onChunk(samples);
           }
         },
+        // A failure also ends the take, which the state below reports.
+        onError: (_) {},
         cancelOnError: false,
       );
+      _stateSubscription = recorder.onStateChanged().listen((state) {
+        _pauseTimer?.cancel();
+        switch (state) {
+          case RecordState.pause:
+            _pauseTimer = Timer(maxPause, () => onLost?.call());
+          case RecordState.stop:
+            onLost?.call();
+          case RecordState.record:
+            break;
+        }
+      }, onError: (_) {});
     } finally {
       completer.complete();
       _activeOp = null;
@@ -190,6 +218,9 @@ class AppAudioProcessor {
 
   Future<void> _stopInternal({bool notifyAfterStop = true}) async {
     final bool hadActive = _subscription != null || _recorder != null;
+    _pauseTimer?.cancel();
+    await _stateSubscription?.cancel();
+    _stateSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
 

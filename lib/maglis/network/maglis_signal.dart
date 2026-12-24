@@ -6,7 +6,6 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart' hide Hmac;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import '../../core/quran_coordinate.dart';
 
 /// How peers find each other and set up their direct links. Carries a few
 /// short messages, never voice or recitation.
@@ -153,9 +152,8 @@ class MaglisCrypto {
   /// Derives blinded tag using HMAC-SHA256 with 256-bit app pepper and dynamic 15-minute epoch.
   static String blindedTag(String code, {int? epoch}) {
     final ep = epoch ?? currentEpoch;
-    final cleanCode = normalizeArabicDigits(code.trim());
     final hmac = Hmac(sha256, _appPepper);
-    final digest = hmac.convert(utf8.encode('${_version}_${ep}_$cleanCode'));
+    final digest = hmac.convert(utf8.encode('${_version}_${ep}_$code'));
     return digest.toString().substring(0, 32);
   }
 
@@ -172,23 +170,20 @@ class MaglisCrypto {
   static final Map<String, SecretKey> _keyCache = {};
 
   static SecretKey _deriveKey(String code) {
-    final trimmed = normalizeArabicDigits(code.trim());
-    if (_keyCache.length > 64 && !_keyCache.containsKey(trimmed)) {
+    if (_keyCache.length > 64 && !_keyCache.containsKey(code)) {
       _keyCache.remove(_keyCache.keys.first);
     }
-    return _keyCache.putIfAbsent(trimmed, () {
+    return _keyCache.putIfAbsent(code, () {
       final hmac = Hmac(sha256, _appPepper);
-      final bytes = hmac.convert(utf8.encode('${_version}_aes_$trimmed')).bytes;
+      final bytes = hmac.convert(utf8.encode('${_version}_aes_$code')).bytes;
       return SecretKey(bytes);
     });
   }
 
   /// Generates a HMAC admission token proving knowledge of the room code and peer identity
   static String admissionToken(String code, String peerId) {
-    final cleanCode = normalizeArabicDigits(code.trim());
     final hmac = Hmac(sha256, _appPepper);
-    final digest =
-        hmac.convert(utf8.encode('${_version}_auth_${cleanCode}_$peerId'));
+    final digest = hmac.convert(utf8.encode('${_version}_auth_${code}_$peerId'));
     return digest.toString().substring(0, 16);
   }
 
@@ -264,7 +259,3 @@ class MaglisCrypto {
     ]);
   }
 }
-
-/// Converts Eastern Arabic digits in [input] to 0-9.
-String normalizeArabicDigits(String input) =>
-    QuranTypography.toWesternDigits(input);

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../core/highlight_packet.dart';
+import '../core/quran_coordinate.dart' show QuranTypography;
 import '../engine/recitation_engine.dart' show WordJudged;
 import 'maglis_network.dart';
 import 'maglis_packet.dart';
@@ -36,6 +37,15 @@ class MaglisController extends ChangeNotifier {
   @visibleForTesting
   void peerLeftForTesting(String peerId) => _onPeerLeft(peerId);
 
+  @visibleForTesting
+  void peerJoinedForTesting() => _onPeerJoined();
+
+  @visibleForTesting
+  void showSessionForTesting(MaglisActiveSession? session) {
+    _session = session;
+    _notifySessionChanged();
+  }
+
   /// The page an ayah is on, for following the reciter across pages.
   int? Function(int surah, int ayah)? onFindPage;
   void Function(int page)? onSessionStarted;
@@ -51,23 +61,39 @@ class MaglisController extends ChangeNotifier {
   Future<void> Function()? onPrepareSession;
   void Function(HighlightPacket packet)? onRemoteRecitationProgress;
 
+  /// How long after joining somebody new to us counts as already in the room.
+  static const int _arrivalMs = 8000;
+
   /// How long leaving waits for the device to stop recording or playing.
   static const Duration _patience = Duration(seconds: 3);
 
   MaglisActiveSession? _session;
   MaglisActiveSession? _pendingSession;
-  bool _isStarting = false;
-  bool _startCancelled = false;
-  bool _isLeaving = false;
 
-  bool get isStarting => _isStarting;
-  bool get isLeaving => _isLeaving;
+  /// While a start is running: whether it is a room of our own.
+  bool? _startsOwn;
+  bool _startCancelled = false;
+  Future<void>? _leaving;
+
+  /// From the first press until we are in the room, or know why not.
+  bool get isStarting => _startsOwn != null;
+
+  /// The same, for somebody else's room.
+  bool get isJoining => _startsOwn == false;
+  bool get isLeaving => _leaving != null;
 
   final ChangeNotifier _sessionNotifier = ChangeNotifier();
   Listenable get sessionListenable => _sessionNotifier;
 
   void _notifySessionChanged() {
     _sessionNotifier.notifyListeners();
+  }
+
+  /// Tells of everyone who comes, but not of those we found here on joining.
+  void _onPeerJoined() {
+    final joinedTs = _session?.joinedTs;
+    if (joinedTs != null && now() - joinedTs < _arrivalMs) return;
+    onPeerJoined?.call();
   }
 
   void _onPeerLeft(String peerId) {
@@ -99,16 +125,10 @@ class MaglisController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> toggleMic() async {
-    final next = !isMicMuted;
-    await setMicMuted(next);
-  }
+  Future<void> toggleMic() => setMicMuted(!isMicMuted);
 
   /// Reconnects whatever was lost, e.g. after returning from the background.
   void retryConnections() => _session?.net.retryConnections();
-
-  int get remoteSurah => _session?.cursor.surah ?? 1;
-  int get remoteAyah => _session?.cursor.ayah ?? 1;
 
   /// Joins an existing meeting, or tells why that is not possible.
   Future<MaglisJoinResult> verifyAndJoinRoom({
@@ -117,60 +137,80 @@ class MaglisController extends ChangeNotifier {
     required int surah,
     required int ayah,
   }) async {
-    if (normalizeArabicDigits(code.trim()).length != 5) {
+    if (QuranTypography.toWesternDigits(code.trim()).length != 5) {
       return MaglisJoinResult.notFound;
     }
-    await MaglisConfig.load();
-    final relays = _newRelays(code);
-    var result = await relays.findRoom();
-    if (result == MaglisJoinResult.success &&
-        !await _start(relays, page: page, surah: surah, ayah: ayah)) {
-      result = MaglisJoinResult.error;
-    }
-    if (result != MaglisJoinResult.success) relays.dispose();
-    return result;
+    return _enter(code, page: page, surah: surah, ayah: ayah, isOurs: false);
   }
 
   /// Opens a new meeting under a random code.
   Future<bool> startSession({int page = 1, int surah = 1, int ayah = 1}) async {
-    await MaglisConfig.load();
     final code = 10000 + Random.secure().nextInt(90000);
-    final relays = _newRelays('$code');
-    final started = await _start(relays,
+    final result = await _enter('$code',
         page: page, surah: surah, ayah: ayah, isOurs: true);
-    if (!started) relays.dispose();
-    return started;
+    return result == MaglisJoinResult.success;
   }
 
-  static MaglisRelayFleet _newRelays(String code) => MaglisRelayFleet(
+  /// One attempt at a time, whoever asks: the sheet can be closed and opened
+  /// again meanwhile.
+  Future<MaglisJoinResult> _enter(
+    String code, {
+    required int page,
+    required int surah,
+    required int ayah,
+    required bool isOurs,
+  }) async {
+    if (isStarting) return MaglisJoinResult.error;
+    _startsOwn = isOurs;
+    _startCancelled = false;
+    _notifySessionChanged();
+    MaglisRelayFleet? relays;
+    var result = MaglisJoinResult.error;
+    try {
+      await _leaving;
+      await MaglisConfig.load();
+      relays = MaglisRelayFleet(
         roomCode: code,
         localPeerId: MaglisCrypto.randomHex32().substring(0, 10),
       );
+      if (!isOurs) result = await relays.findRoom();
+      if (isOurs || result == MaglisJoinResult.success) {
+        result = await _start(relays,
+                page: page, surah: surah, ayah: ayah, isOurs: isOurs)
+            ? MaglisJoinResult.success
+            : MaglisJoinResult.error;
+      }
+      return result;
+    } finally {
+      if (result != MaglisJoinResult.success) relays?.dispose();
+      _startsOwn = null;
+      _notifySessionChanged();
+    }
+  }
 
   Future<bool> _start(
     MaglisRelayFleet relays, {
     required int page,
     required int surah,
     required int ayah,
-    bool isOurs = false,
+    required bool isOurs,
   }) async {
-    if (_isStarting || _isLeaving) return false;
-    _isStarting = true;
-    _startCancelled = false;
-    MaglisActiveSession? pendingSession;
-    try {
-      final granted = await MaglisPlatform.requestPermissions();
-      if (!granted || _startCancelled) return false;
+    if (_startCancelled) return false;
+    if (!await MaglisPlatform.requestPermissions() || _startCancelled) {
+      return false;
+    }
+    void stopIfCancelled() {
+      if (_startCancelled) throw StateError('Left while joining');
+    }
 
-      await leaveSession(
-        resetHardwareAudio: false,
-        cancelPending: false,
-      );
+    MaglisNetworkEngine? net;
+    try {
+      await leaveSession(resetHardwareAudio: false, cancelPending: false);
       await onPrepareSession?.call();
-      if (_startCancelled) return false;
+      stopIfCancelled();
 
       late final MaglisActiveSession session;
-      final net = MaglisNetworkEngine(
+      net = MaglisNetworkEngine(
         localPeerId: relays.localPeerId,
         signaling: relays,
         onBuildSnapshot: _buildSnapshot,
@@ -180,7 +220,9 @@ class MaglisController extends ChangeNotifier {
         onChanged: () {
           if (_session == session) _notifySessionChanged();
         },
-        onParticipantJoined: () => onPeerJoined?.call(),
+        onParticipantJoined: () {
+          if (_session == session) _onPeerJoined();
+        },
         onParticipantLeft: _onPeerLeft,
       );
       session = MaglisActiveSession(
@@ -190,27 +232,15 @@ class MaglisController extends ChangeNotifier {
         page: page,
         cursor: (surah: surah, ayah: ayah, word: null),
       );
-      pendingSession = session;
       _pendingSession = session;
 
-      // Connect and establish room presence across relays (throws if offline or unreachable)
+      // Throws when no relay can be reached.
       if (isOurs) relays.openReserve();
       await net.start();
+      stopIfCancelled();
 
-      // If leaveSession() cancelled startup while net.start() was in flight,
-      // abort cleanly instead of publishing a disposed session.
-      if (_startCancelled || !identical(_pendingSession, session)) {
-        if (identical(_pendingSession, session)) {
-          _pendingSession = null;
-        }
-        try {
-          await net.dispose();
-        } catch (_) {}
-        return false;
-      }
-
-      // Publish session atomically only after relay quorum is confirmed connected!
       _pendingSession = null;
+      if (!isOurs) session.joinedTs = now();
       _session = session;
       onSessionStarted?.call(page);
 
@@ -220,21 +250,8 @@ class MaglisController extends ChangeNotifier {
     } catch (e, st) {
       if (kDebugMode) debugPrint('Maglis startSession failed: $e\n$st');
       _pendingSession = null;
-      if (pendingSession != null) {
-        try {
-          await pendingSession.net.dispose();
-        } catch (_) {}
-      }
-      try {
-        await MaglisPlatform.resetAudio().timeout(_patience);
-      } catch (_) {}
+      await _close(net, resetHardwareAudio: true);
       return false;
-    } finally {
-      if (identical(_pendingSession, pendingSession)) {
-        _pendingSession = null;
-      }
-      _isStarting = false;
-      _startCancelled = false;
     }
   }
 
@@ -262,7 +279,9 @@ class MaglisController extends ChangeNotifier {
       // A newcomer keeps older highlights of their own on their own screen.
       words: [
         for (final w in _shown)
-          if (!_isCleared(_idOf(w), s.marks[_idOf(w)]?.take ?? 0, s.clears)) w,
+          if (_idOf(w) case final id
+              when !_isCleared(id, s.marks[id]?.take ?? 0, s.clears))
+            w,
       ],
       takes: s.takes,
       marks: s.marks,
@@ -346,7 +365,9 @@ class MaglisController extends ChangeNotifier {
   }
 
   void _onFloorRelease(MaglisActiveSession s, MaglisPacket pkt) {
-    s.releasedTs[pkt.senderId] = pkt.ts;
+    // One that comes late must not hide a newer one.
+    s.releasedTs.update(pkt.senderId, (known) => max(known, pkt.ts),
+        ifAbsent: () => pkt.ts);
     if (s.activeReciterId == pkt.senderId && pkt.ts > s.claimTs) {
       _clearRemoteFloor(s);
     }
@@ -400,8 +421,9 @@ class MaglisController extends ChangeNotifier {
     final words = [
       for (final w in pkt.words)
         // Highlights from before the meeting only fill gaps.
-        if ((pkt.marks[_idOf(w)]!.take > 0 || !shown.contains(_idOf(w))) &&
-            _isNewer(s, _idOf(w), pkt.marks[_idOf(w)]!))
+        if ((_idOf(w), pkt.marks[_idOf(w)]!) case (final id, final mark)
+            when (mark.take > 0 || !shown.contains(id)) &&
+                _isNewer(s, id, mark))
           w,
     ];
 
@@ -447,7 +469,9 @@ class MaglisController extends ChangeNotifier {
     s.clears.addAll(news);
     final cleared = [
       for (final w in _shown)
-        if (_isCleared(_idOf(w), s.marks[_idOf(w)]?.take ?? 0, news)) w,
+        if (_idOf(w) case final id
+            when _isCleared(id, s.marks[id]?.take ?? 0, news))
+          w,
     ];
     s.marks.removeWhere((id, mark) => _isCleared(id, mark.take, news));
     return cleared;
@@ -631,53 +655,47 @@ class MaglisController extends ChangeNotifier {
     );
   }
 
+  /// Leaves the meeting, and one that is being joined unless [cancelPending] is
+  /// off. Asked again meanwhile, it answers when the first one is done.
   Future<void> leaveSession({
     bool resetHardwareAudio = true,
     bool cancelPending = true,
   }) async {
-    MaglisActiveSession? pending;
-    if (cancelPending) {
-      if (_isStarting) {
-        _startCancelled = true;
-      }
-      pending = _pendingSession;
-      _pendingSession = null;
+    if (cancelPending && isStarting) {
+      _startCancelled = true;
+      // Ends its wait for the relays; [_start] cleans up the rest.
+      unawaited(_pendingSession?.net.dispose());
     }
-
-    final oldSession = _session;
-    if (oldSession == null && pending == null) return;
-
-    _isLeaving = true;
-    if (oldSession != null) {
-      try {
-        await onBeforeSessionDisposed?.call().timeout(_patience);
-      } catch (_) {}
-
-      _session = null;
-      onSessionEnded?.call();
-      onRemoteRecitationProgress?.call(
-        const HighlightPacket(source: HighlightSource.maglis, isActive: false),
-      );
-    }
-
+    final session = _session;
+    if (session == null || _leaving != null) return _leaving;
+    final left = Completer<void>();
+    _leaving = left.future;
     try {
-      if (oldSession != null) {
-        await oldSession.net.dispose();
-      }
-      if (pending != null && !identical(pending, oldSession)) {
-        await pending.net.dispose();
-      }
-    } catch (_) {
-    } finally {
-      if (resetHardwareAudio) {
-        try {
-          await MaglisPlatform.resetAudio().timeout(_patience);
-        } catch (_) {}
-      }
-      _isLeaving = false;
-      _notifySessionChanged();
-      notifyListeners();
-    }
+      await onBeforeSessionDisposed?.call().timeout(_patience);
+    } catch (_) {}
+    _session = null;
+    onSessionEnded?.call();
+    onRemoteRecitationProgress?.call(
+      const HighlightPacket(source: HighlightSource.maglis, isActive: false),
+    );
+    await _close(session.net, resetHardwareAudio: resetHardwareAudio);
+    _leaving = null;
+    left.complete();
+    _notifySessionChanged();
+    notifyListeners();
+  }
+
+  static Future<void> _close(
+    MaglisNetworkEngine? net, {
+    required bool resetHardwareAudio,
+  }) async {
+    try {
+      await net?.dispose();
+    } catch (_) {}
+    if (!resetHardwareAudio) return;
+    try {
+      await MaglisPlatform.resetAudio().timeout(_patience);
+    } catch (_) {}
   }
 }
 
@@ -736,6 +754,9 @@ class MaglisActiveSession {
   void learnTake(String peerId, int seq, int ts) =>
       (takes[peerId] ??= {}).update(seq, (known) => max(known, ts),
           ifAbsent: () => ts);
+
+  /// When we entered somebody else's room (local ms), null in our own.
+  int? joinedTs;
 
   int page;
   MaglisCursor cursor;

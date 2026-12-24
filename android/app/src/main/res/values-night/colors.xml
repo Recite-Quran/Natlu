@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Deep night surface matching the app's Black theme background. -->
-    <color name="splash_background">#161819</color>
+    <!-- The page color of the Black theme. -->
+    <color name="app_background">#191815</color>
 </resources>

@@ -21,7 +21,6 @@ class MaglisAudio {
     MaglisPlatform.onAudioInterrupted = (interrupted) {
       _interrupted = interrupted;
       _applyMicrophone();
-      if (!interrupted) MaglisPlatform.setSpeaker(true);
     };
   }
 
@@ -70,12 +69,11 @@ class MaglisAudio {
     _applyMicrophone();
   }
 
+  /// Only silences what this meeting sends. `Helper.setMicrophoneMute` would
+  /// mute the whole Android phone, for every app and our own recording too.
   void _applyMicrophone() {
     for (final track in _microphone?.getAudioTracks() ?? const []) {
       track.enabled = !_muted && !_interrupted;
-      if (!kIsWeb) {
-        unawaited(Helper.setMicrophoneMute(_muted, track).catchError((_) {}));
-      }
     }
   }
 

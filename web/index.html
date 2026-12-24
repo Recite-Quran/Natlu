@@ -77,6 +77,52 @@
       overflow: hidden;
     }
 
+    /* The first picture of SplashScreen (lib/ui/splash_screen.dart). */
+    #splash {
+      position: fixed;
+      inset: 0;
+      max-width: 480px;
+      margin: 0 auto;
+      background: linear-gradient(#0d2129, #123640, #2c6470);
+      color: #f6f0e3;
+      font: 800 54px/1.18 'Vazirmatn', sans-serif;
+      text-align: center;
+    }
+
+    #splash p {
+      position: absolute;
+      inset: min(50%, 100% - 230px) 0 auto;
+      margin: 0;
+      transform: translateY(-50%);
+    }
+
+    #splash span {
+      color: #8cc3d1;
+    }
+
+    #splash small {
+      position: absolute;
+      inset: auto 0 68px;
+      color: #cfe0e3;
+      font: 400 17px/1.9 'Vazirmatn', sans-serif;
+    }
+
+    #splash i {
+      position: absolute;
+      left: calc(50% - 22px);
+      bottom: 156px;
+      width: 44px;
+      height: 3px;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #f6f0e3 50%, #f6f0e324 0) 0 0 / 200% 100%;
+      animation: splash 1.4s linear infinite;
+    }
+
+    @keyframes splash {
+      from { background-position: 100% 0; }
+      to { background-position: -100% 0; }
+    }
+
     /* PWA Banner — glassy card matching the in-app surfaces. */
     .pwa-banner {
       position: fixed;
@@ -364,9 +410,11 @@
         return null;
       };
 
-      // Instant Boot: Start Flutter immediately on page load with zero splash or loading screen
+      // Flutter starts at once; its first frame takes over from the splash.
       window.bootFlutterApp();
-      window.hideAppSplash = function () { };
+      window.addEventListener('flutter-first-frame', () => {
+        document.getElementById('splash')?.remove();
+      });
 
       window.clearAppCacheAndReload = async function () {
         try {
@@ -386,6 +434,12 @@
 </head>
 
 <body>
+  <div id="splash" lang="ar" dir="rtl">
+    <p>القرآن<br><span>العظيم</span></p>
+    <i></i>
+    <small>وما أسألكم عليه من أجر<br>إن أجري إلا على رب العالمين</small>
+  </div>
+
   <!-- Chromium / Android PWA Install Banner -->
   <div id="pwa-install-banner" class="pwa-banner" style="display: none;">
     <div class="pwa-banner-content">

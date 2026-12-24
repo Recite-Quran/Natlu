@@ -78,7 +78,7 @@ abstract final class UiMotion {
 
 /// The Natlu type scale.
 abstract final class UiType {
-  static TextStyle _display(
+  static TextStyle display(
     Color color, {
     required double size,
     FontWeight weight = FontWeight.w600,
@@ -97,28 +97,11 @@ abstract final class UiType {
         fontFeatures: fontFeatures,
       );
 
-  static TextStyle display(
-    Color color, {
-    required double size,
-    FontWeight weight = FontWeight.w600,
-    double height = 1.25,
-    double letterSpacing = 0,
-    List<FontFeature>? fontFeatures,
-  }) =>
-      _display(
-        color,
-        size: size,
-        weight: weight,
-        height: height,
-        letterSpacing: letterSpacing,
-        fontFeatures: fontFeatures,
-      );
-
   /// Joined letters, as in Arabic, must keep their natural spacing.
   static double _spacing(double latin) =>
       AppState.instance.lang.direction == TextDirection.rtl ? 0 : latin;
 
-  static TextStyle hero(Color color) => _display(
+  static TextStyle hero(Color color) => display(
         color,
         size: 26,
         weight: FontWeight.w700,
@@ -127,7 +110,7 @@ abstract final class UiType {
       );
 
   static TextStyle title(Color color, {double size = 19}) =>
-      _display(
+      display(
         color,
         size: size,
         weight: FontWeight.w600,
@@ -135,14 +118,14 @@ abstract final class UiType {
         letterSpacing: _spacing(-0.25),
       );
 
-  static TextStyle button(Color color, {double size = 14.5}) => _display(
+  static TextStyle button(Color color, {double size = 14.5}) => display(
         color,
         size: size,
         weight: FontWeight.w600,
         height: 1.2,
       );
 
-  static TextStyle rowTitle(Color color) => _display(
+  static TextStyle rowTitle(Color color) => display(
         color,
         size: 15,
         weight: FontWeight.w600,
@@ -186,7 +169,7 @@ abstract final class UiType {
     FontWeight weight = FontWeight.w700,
     double letterSpacing = 1.2,
   }) =>
-      _display(
+      display(
         color,
         size: size,
         weight: weight,
@@ -492,6 +475,14 @@ abstract final class UiFill {
 
   /// Stop reciting, leave a meeting. White ink on every theme.
   static const Color stop = Color(0xFFA34A48);
+
+  /// A note that floats above the bottom bar.
+  static BoxDecoration note(ThemeColors c, bool isDark) => BoxDecoration(
+    color: isDark ? c.surfaceHigh : c.surface,
+    borderRadius: BorderRadius.circular(UiRadius.button),
+    border: Border.all(color: line(c, isDark)),
+    boxShadow: UiShadow.floating(isDark),
+  );
 
   static Color line(ThemeColors c, bool isDark) => isDark
       ? Colors.white.withValues(alpha: 0.07)

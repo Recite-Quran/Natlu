@@ -9,7 +9,6 @@ library;
 
 import 'dart:async';
 
-import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,31 +35,8 @@ void main() {
         } catch (_) {}
       }
 
-      // Initialize audio session for standard media/recitation playback (STREAM_MUSIC)
-      if (PlatformCapabilities.isMobile) {
-        try {
-          final session = await AudioSession.instance;
-          await session.configure(
-            const AudioSessionConfiguration(
-              avAudioSessionCategory: AVAudioSessionCategory.playback,
-              avAudioSessionCategoryOptions:
-                  AVAudioSessionCategoryOptions.duckOthers,
-              avAudioSessionMode: AVAudioSessionMode.spokenAudio,
-              androidAudioAttributes: AndroidAudioAttributes(
-                contentType: AndroidAudioContentType.music,
-                usage: AndroidAudioUsage.media,
-              ),
-              androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
-            ),
-          );
-        } catch (e) {
-          if (kDebugMode) {
-            debugPrint('[AudioSession] Failed to configure AudioSession: $e');
-          }
-        }
-        unawaited(QuranAudioHandler.ensureInitialized());
-      }
-
+      // The player sets up the phone's audio itself, each time it starts.
+      unawaited(QuranAudioHandler.ensureInitialized());
       unawaited(QuranDownloadService.instance.init());
 
       if (kReleaseMode) {
@@ -85,7 +61,7 @@ void main() {
     },
     (error, stack) {
       if (kDebugMode) {
-        debugPrint('[Error] Uncaught Error: $error');
+        debugPrint('[Error] Uncaught Error: $error\n$stack');
       }
     },
     zoneSpecification: ZoneSpecification(

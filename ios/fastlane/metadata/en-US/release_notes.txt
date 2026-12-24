@@ -1,3 +1,6 @@
 What's new in this version:
-• Offline Audio Download: Download Quran recitation audio for offline playback with word-by-word highlighting.
-• Performance improvements and bug fixes.
+• A new opening screen, and a faster start.
+• Short hints for every feature, which stay until you try or close them.
+• The app opens where you stopped, in the Mushaf and in the verse list.
+• Tajweed checking is off until you choose its rules.
+• Recording and audio fixes for calls, headphones and leaving the app.

@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../audio/quran_audio_service.dart';
 import '../audio/quran_download_service.dart';
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
@@ -13,8 +15,8 @@ import 'widgets/dialogs/dialog_base.dart';
 
 export 'hint_pointer.dart' show HintGlow, HintPointerHost;
 
-/// Where a hint belongs. The last two sit inside the sheet they explain; the
-/// others float over the page.
+/// Where a hint belongs. Those of a sheet sit inside it; the others float over
+/// the page.
 enum HintPlace {
   reading,
   reciting,
@@ -27,6 +29,9 @@ enum HintPlace {
   yellowWord,
   surahSheet,
   meetingSheet,
+
+  /// Only explained on the "How to use" page.
+  guide,
 }
 
 /// Every feature worth discovering, described once, in the order a new reader
@@ -38,9 +43,9 @@ enum FeatureHint {
   playWord(Icons.touch_app_rounded, HintPlace.reading),
   voiceSearch(Icons.manage_search_rounded, HintPlace.reading),
   meeting(Icons.videocam_rounded, HintPlace.reading),
-  readingView(Icons.auto_stories_rounded, HintPlace.reading),
+  readingView(Icons.auto_stories_rounded, HintPlace.guide),
   download(Icons.headphones_rounded, HintPlace.reading),
-  autoScroll(Icons.keyboard_double_arrow_down_rounded, HintPlace.reading),
+  autoScroll(Icons.keyboard_double_arrow_down_rounded, HintPlace.guide),
   hideVerses(Icons.visibility_off_rounded, HintPlace.reciting),
   tajweed(Icons.record_voice_over_rounded, HintPlace.reciting),
   yellowWord(Icons.lightbulb_outline_rounded, HintPlace.yellowWord),
@@ -96,21 +101,14 @@ enum FeatureHint {
 }
 
 /// Teaches one feature at a time, always the next one in [FeatureHint] order
-/// that the reader still needs. It is gone for good once its button was used or
-/// it was closed; one that was only ignored comes back until it was seen
-/// [maxShows] times.
-///
-/// Hints never run on a clock. One is offered when something begins or ends:
-/// the app opens, a recitation starts or stops, a meeting is joined; each of
-/// these places offers one hint until the app is opened again. A feature can
-/// also [suggest] the one that goes with it.
+/// that the reader still needs. Only using its button or closing it removes a
+/// hint, for good; being seen, or making room for another one, never does.
 class FeatureHints extends HintPointer {
   FeatureHints._();
   static final FeatureHints instance = FeatureHints._();
 
-  static const int maxShows = 2;
-  static const Duration _onScreen = Duration(seconds: 10);
-  static const String _key = 'feature_hints';
+  /// A new name shows every hint again, to readers of earlier versions too.
+  static const String _key = 'hints_done';
 
   /// How to open a feature straight from its hint or from the guide.
   Map<FeatureHint, VoidCallback> actions = const {};
@@ -118,47 +116,40 @@ class FeatureHints extends HintPointer {
   /// The hint waiting for the reader to be back on the page.
   final ValueNotifier<FeatureHint?> suggested = ValueNotifier(null);
 
-  final Map<FeatureHint, ({int shown, int used})> _history = {};
-  final Set<HintPlace> _offered = {};
+  /// The hints that are gone, and whether that is because they were used.
+  final Map<FeatureHint, bool> _done = {};
   bool _loaded = false;
-  Timer? _hideTimer;
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     if (_loaded) return;
     _loaded = true;
     for (final entry in prefs.getStringList(_key) ?? const <String>[]) {
-      final parts = entry.split(':');
-      final hint = FeatureHint.values.asNameMap()[parts.first];
-      if (hint == null || parts.length != 3) continue;
-      _history[hint] = (
-        shown: int.tryParse(parts[1]) ?? 0,
-        used: int.tryParse(parts[2]) ?? 0,
-      );
+      final [name, how] = entry.split(':');
+      final hint = FeatureHint.values.asNameMap()[name];
+      if (hint != null) _done[hint] = how == 'used';
     }
   }
 
-  ({int shown, int used}) _of(FeatureHint hint) =>
-      _history[hint] ?? (shown: 0, used: 0);
-
-  void _record(FeatureHint hint, {int shown = 0, int used = 0}) {
-    final past = _of(hint);
-    _history[hint] = (shown: past.shown + shown, used: past.used + used);
-    unawaited(_save());
+  Future<void> _finish(FeatureHint hint, {required bool used}) async {
+    if (value == hint) dismiss();
+    await ensureLoaded();
+    if (isLearned(hint) || _done[hint] == used) return;
+    _done[hint] = used;
+    await _save();
   }
 
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_key, [
-      for (final MapEntry(:key, :value) in _history.entries)
-        '${key.name}:${value.shown}:${value.used}',
+      for (final MapEntry(:key, :value) in _done.entries)
+        '${key.name}:${value ? 'used' : 'closed'}',
     ]);
   }
 
-  bool isNeeded(FeatureHint hint) =>
-      _of(hint).shown < maxShows && !isLearned(hint);
+  bool isNeeded(FeatureHint hint) => !_done.containsKey(hint);
 
-  bool isLearned(FeatureHint hint) => _of(hint).used > 0;
+  bool isLearned(FeatureHint hint) => _done[hint] ?? false;
 
   Future<void> ensureLoaded() async {
     if (!_loaded) await _load();
@@ -167,10 +158,9 @@ class FeatureHints extends HintPointer {
   /// Shows the next hint to learn at [place]. Returns whether there was one.
   Future<bool> offer(HintPlace place) async {
     await ensureLoaded();
-    if (_offered.contains(place)) return false;
     for (final hint in FeatureHint.values) {
-      // Auto-scroll exists only in the verse list, which suggests it itself.
-      if (hint.place != place || hint == FeatureHint.autoScroll) continue;
+      if (hint.place != place) continue;
+      if (kIsWeb && hint == FeatureHint.download) continue;
       if (isNeeded(hint)) return show(hint);
     }
     return false;
@@ -181,50 +171,23 @@ class FeatureHints extends HintPointer {
     // A yellow word is on the page right now, so its hint takes over.
     if (value != null && hint != FeatureHint.yellowWord) return false;
     if (!isNeeded(hint)) return false;
-    _record(hint, shown: 1);
-    _offered.add(hint.place);
     value = hint;
-    _hideTimer?.cancel();
-    _hideTimer = Timer(_onScreen, dismiss);
     return true;
   }
 
   /// Asks for [hint] once the reader is back on the page.
   void suggest(FeatureHint hint) => suggested.value = hint;
 
-  /// Counts one appearance of a tip inside a sheet; false when it has been
-  /// learned already.
-  Future<bool> showInline(FeatureHint hint) async {
-    await ensureLoaded();
-    if (!isNeeded(hint)) return false;
-    _record(hint, shown: 1);
-    return true;
-  }
-
-  @override
-  void dismiss() {
-    _hideTimer?.cancel();
-    super.dismiss();
-  }
-
   /// The reader closed [hint], so it does not come back.
-  void close(FeatureHint hint) {
-    if (value == hint) dismiss();
-    _record(hint, shown: maxShows);
-  }
+  Future<void> close(FeatureHint hint) => _finish(hint, used: false);
 
   /// The reader used the feature, so its hint is not needed any more.
-  Future<void> used(FeatureHint hint) async {
-    if (value == hint) dismiss();
-    await ensureLoaded();
-    if (!isLearned(hint)) _record(hint, used: 1);
-  }
+  Future<void> used(FeatureHint hint) => _finish(hint, used: true);
 
   Future<void> reset() async {
     dismiss();
-    if (!_loaded) await _load();
-    _history.clear();
-    _offered.clear();
+    await ensureLoaded();
+    _done.clear();
     await _save();
   }
 }
@@ -270,9 +233,10 @@ class DockLabels extends ValueNotifier<bool> {
 }
 
 /// Floating hint that points at the button it is about. It lies over the whole
-/// page, waits until nothing covers it, and leaves by itself.
+/// page and waits until nothing covers it. When it is done, the next one comes.
 class FeatureHintCard extends StatefulWidget {
-  final HintPlace place;
+  /// Null while something else has the reader's attention.
+  final HintPlace? place;
 
   /// Where the hint rests when what it is about is not on the screen.
   final double restBottom;
@@ -293,6 +257,7 @@ class _FeatureHintCardState extends State<FeatureHintCard> {
   void initState() {
     super.initState();
     _hints.suggested.addListener(_onSuggested);
+    _hints.addListener(_onHint);
     _wait();
   }
 
@@ -310,12 +275,17 @@ class _FeatureHintCardState extends State<FeatureHintCard> {
   @override
   void dispose() {
     _hints.suggested.removeListener(_onSuggested);
+    _hints.removeListener(_onHint);
     _timer?.cancel();
     super.dispose();
   }
 
   void _onSuggested() {
     if (_hints.suggested.value != null) _wait();
+  }
+
+  void _onHint() {
+    if (_hints.value == null) _wait();
   }
 
   void _wait() {
@@ -326,17 +296,21 @@ class _FeatureHintCardState extends State<FeatureHintCard> {
   void _show() {
     final app = AppState.instance;
     final download = QuranDownloadService.instance;
+    final audio = QuranAudioService.instance;
     final bool isBusy =
         app.isBannerVisible ||
+        audio.isPlaying ||
+        audio.isBuffering ||
         (download.isDownloading.value && download.isMinimized.value) ||
         !(ModalRoute.of(context)?.isCurrent ?? true);
-    if (isBusy) return _wait();
+    final place = widget.place;
+    if (isBusy || place == null) return _wait();
     final suggested = _hints.suggested.value;
     _hints.suggested.value = null;
-    if (suggested != null && suggested.place == widget.place) {
+    if (suggested != null && suggested.place == place) {
       unawaited(_hints.show(suggested));
     } else {
-      unawaited(_hints.offer(widget.place));
+      unawaited(_hints.offer(place));
     }
   }
 
@@ -368,14 +342,16 @@ class _HintBubble extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: ink.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(UiRadius.sm),
+          IgnorePointer(
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: ink.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(UiRadius.sm),
+              ),
+              child: Icon(hint.icon, size: 22, color: ink),
             ),
-            child: Icon(hint.icon, size: 22, color: ink),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -383,17 +359,24 @@ class _HintBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  hint.title(context.l10n),
-                  style: UiType.display(ink, size: 15.5),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  hint.body(context.l10n),
-                  style: UiType.body(
-                    ink.withValues(alpha: 0.9),
-                    size: 13.5,
-                    height: 1.45,
+                IgnorePointer(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hint.title(context.l10n),
+                        style: UiType.display(ink, size: 15.5),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        hint.body(context.l10n),
+                        style: UiType.body(
+                          ink.withValues(alpha: 0.9),
+                          size: 13.5,
+                          height: 1.45,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 if (action != null) ...[
@@ -424,7 +407,7 @@ class _HintBubble extends StatelessWidget {
           ),
           IconButton(
             tooltip: context.l10n.close,
-            onPressed: () => hints.close(hint),
+            onPressed: () => unawaited(hints.close(hint)),
             icon: Icon(
               Icons.close_rounded,
               size: 20,
@@ -491,8 +474,10 @@ class _InlineHintState extends State<InlineHint> with HintFollower {
   }
 
   Future<void> _load() async {
-    final show = await FeatureHints.instance.showInline(widget.hint);
-    if (mounted && show) _setVisible(true);
+    await FeatureHints.instance.ensureLoaded();
+    if (mounted && FeatureHints.instance.isNeeded(widget.hint)) {
+      _setVisible(true);
+    }
   }
 
   @override
@@ -551,7 +536,7 @@ class _InlineHintState extends State<InlineHint> with HintFollower {
               visualDensity: VisualDensity.compact,
               onPressed: () {
                 _setVisible(false);
-                FeatureHints.instance.close(widget.hint);
+                unawaited(FeatureHints.instance.close(widget.hint));
               },
               icon: Icon(Icons.close_rounded, size: 18, color: c.muted),
             ),
@@ -591,7 +576,7 @@ class FeatureGuideSheet extends StatefulWidget {
       const [
         FeatureHint.playAyah,
         FeatureHint.playWord,
-        FeatureHint.download,
+        if (!kIsWeb) FeatureHint.download,
         FeatureHint.voiceSearch,
         FeatureHint.readingView,
         FeatureHint.autoScroll,

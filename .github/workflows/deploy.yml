@@ -13,7 +13,27 @@ concurrency:
   group: deploy-web
   cancel-in-progress: true
 
+env:
+  FLUTTER_VERSION: "3.44.8" # the same as the iOS workflow
+
 jobs:
+  # Runs beside the deploy and does not hold it back.
+  check:
+    runs-on: ubuntu-latest
+    name: Analyze & Test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+      # The model is not in the repository, but pubspec.yaml names it.
+      - run: mkdir -p assets/model && touch assets/model/zipformer_p_arabic_v3.int8.onnx
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos lib test
+      - run: flutter test
+
   deploy:
     runs-on: ubuntu-latest
     name: Build & Deploy
@@ -24,6 +44,7 @@ jobs:
       - name: Set up Flutter SDK
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
 

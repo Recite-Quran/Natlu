@@ -9,173 +9,7 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:recite_quran/recite_quran.dart' as rq_legacy;
 import 'package:the_great_quran/engine/recitation_engine.dart';
 
-class _FakeEngine extends RecitationEngine {
-  bool cached;
-  Object? initError;
-  Object? verifyError;
-  Object? prepareError;
-  Object? searchError;
-  Future<void> Function()? onFinish;
-  Completer<void>? initGate;
-  Completer<void>? cacheGate;
-  Completer<void>? destroyGate;
-
-  bool initialized = false;
-  bool destroyed = false;
-  int searches = 0;
-  int initCalls = 0;
-  int cacheChecks = 0;
-  int purges = 0;
-  int verifies = 0;
-  TrackerConfig? config;
-  ({int surah, int ayah, int word})? target;
-
-  /// Set by [_App]: the real engines both need the Quran text to track.
-  late QuranRepository repository;
-
-  final List<PageAnchorScope> armed = [];
-
-  /// First sample of every chunk received, to follow audio across engines.
-  final List<int> heard = [];
-
-  final _transcripts =
-      StreamController<({String text, bool isFinal})>.broadcast(sync: true);
-  final _events = StreamController<EngineEvent>.broadcast(sync: true);
-  // ignore: close_sinks
-  final _searchLoading = StreamController<bool>.broadcast();
-  // ignore: close_sinks
-  final _searchResults = StreamController<VoiceSearchResult?>.broadcast();
-  final _errors = StreamController<Object>.broadcast(sync: true);
-
-  _FakeEngine({
-    this.cached = true,
-    this.initError,
-    this.verifyError,
-    this.prepareError,
-    this.searchError,
-    this.initGate,
-    this.cacheGate,
-    this.destroyGate,
-  });
-
-  void fail(Object error) => _errors.add(error);
-  void say(String text) => _transcripts.add((text: text, isFinal: false));
-  void place(int surah, int ayah, int word) =>
-      _events.add(WordPlaced(surah: surah, ayah: ayah, wordInAyah: word));
-
-  @override
-  bool get isInitialized => initialized && !destroyed;
-  @override
-  Stream<({String text, bool isFinal})> get onTranscript => _transcripts.stream;
-  @override
-  Stream<EngineEvent> get onRecitationEvent => _events.stream;
-  @override
-  Stream<PageAnchorEvent> get onPageAnchored => const Stream.empty();
-  @override
-  Stream<bool> get onSearchLoadingChanged => _searchLoading.stream;
-  @override
-  Stream<VoiceSearchResult?> get onSearchResult => _searchResults.stream;
-  @override
-  Stream<Object> get onEngineError => _errors.stream;
-  @override
-  VoiceSearchResult? get currentSearchResult => null;
-  @override
-  bool get isPageAnchorArmed => false;
-  @override
-  void armPageAnchor(PageAnchorScope scope) => armed.add(scope);
-  @override
-  void cancelPageAnchor() {}
-
-  @override
-  Future<bool> isModelCached() async {
-    cacheChecks++;
-    await cacheGate?.future;
-    return cached;
-  }
-
-  @override
-  Future<void> removeCachedModels() async {
-    purges++;
-    cached = false;
-  }
-
-  @override
-  Future<void> initialize({
-    void Function(int done, int total)? onDownloadProgress,
-  }) async {
-    initCalls++;
-    onDownloadProgress?.call(1, 2);
-    await initGate?.future;
-    if (initError != null) throw initError!;
-    cached = true;
-    initialized = true;
-  }
-
-  @override
-  Future<void> cancelPendingDownload() async => initGate?.completeError(
-    const TajweedError(TajweedErrorCode.cancelled, 'cancelled'),
-  );
-
-  @override
-  Future<void> verify() async {
-    verifies++;
-    if (verifyError != null) throw verifyError!;
-  }
-
-  @override
-  Future<void> prepareTracker({
-    int? surah,
-    int? ayah,
-    required TrackerConfig config,
-    required bool isTajweed,
-  }) async {
-    await ensureQuranRepositoryLoaded(repository);
-    if (prepareError != null) throw prepareError!;
-    this.config = config;
-  }
-
-  @override
-  void transcribe(Int16List audioChunk) =>
-      heard.add(audioChunk.first);
-  @override
-  void resetBuffer() {}
-  @override
-  Future<void> finishTake() async => onFinish?.call();
-  @override
-  void setTarget({required int surah, int? ayah, int wordInAyah = 0}) =>
-      target = (surah: surah, ayah: ayah ?? 1, word: wordInAyah);
-  @override
-  void finalize() {}
-  @override
-  void updateConfig(TrackerConfig config) => this.config = config;
-  @override
-  void updateTajweedConfig(TajweedConfig config) =>
-      this.config = this.config?.copyWith(tajweed: config);
-  @override
-  void setTajweedMode(bool active) {}
-  @override
-  Future<void> startSearch() async {
-    if (searchError != null) throw searchError!;
-    searches++;
-  }
-
-  @override
-  Future<({int surah, int ayah})?> processRealtimeSearch(String text) async =>
-      null;
-  @override
-  Future<({int surah, int ayah})?> stopSearch(String finalText) async => null;
-  @override
-  void clearSearch() {}
-
-  @override
-  Future<void> destroyAsync({bool closeClient = true}) async {
-    destroyed = true;
-    await destroyGate?.future;
-  }
-
-  @override
-  void destroy() => unawaited(destroyAsync());
-}
+import 'fakes.dart';
 
 /// The Quran text of the app, which can be unreadable for a while.
 class _FakeRepository extends QuranRepository {
@@ -198,8 +32,8 @@ class _FakeRepository extends QuranRepository {
 /// The app around the engine: counts what is built, asked and reported.
 class _App {
   final repository = _FakeRepository();
-  final List<_FakeEngine> primaries = [];
-  final List<_FakeEngine> fallbacks = [];
+  final List<FakeEngine> primaries = [];
+  final List<FakeEngine> fallbacks = [];
   final List<Object> errors = [];
   final List<PageAnchorEvent> anchors = [];
   final List<String> transcripts = [];
@@ -211,8 +45,8 @@ class _App {
   late final FallbackRecitationEngine engine;
 
   _App({
-    required _FakeEngine Function(int build) primary,
-    _FakeEngine Function(int build)? fallback,
+    required FakeEngine Function(int build) primary,
+    FakeEngine Function(int build)? fallback,
     bool hasBundledFallback = true,
     String apiKey = 'key',
     Duration headStart = const Duration(milliseconds: 40),
@@ -239,7 +73,7 @@ class _App {
       },
       fallbackFactory: (_, _) {
         fallbacks.add(
-          (fallback ?? (_) => _FakeEngine())(fallbacks.length)
+          (fallback ?? (_) => FakeEngine())(fallbacks.length)
             ..repository = repository,
         );
         return fallbacks.last;
@@ -314,7 +148,7 @@ void main() {
 
   group('Primary works', () {
     test('a model on the device is used, with no prompt and no Fallback', () async {
-      final app = _App(primary: (_) => _FakeEngine())..online = false;
+      final app = _App(primary: (_) => FakeEngine())..online = false;
       await app.engine.warmUp();
       expect(await app.press(), isTrue);
       expect(app.engine.isUsingFallback, isFalse);
@@ -324,7 +158,7 @@ void main() {
     });
 
     test('a press right at app start shares the warm-up attempt', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       final warmUp = app.engine.warmUp();
       expect(await app.press(), isTrue);
       await warmUp;
@@ -333,7 +167,7 @@ void main() {
     });
 
     test('a microphone error is reported and does not blame Primary', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.single.fail(
         const TajweedError(TajweedErrorCode.microphoneUnavailable, ''),
@@ -346,7 +180,7 @@ void main() {
 
   group('The Quran text cannot be read', () {
     test('it blames no engine, and the next press works on Primary', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       app.repository.readable = false;
       await app.engine.warmUp();
       await expectLater(app.press(), throwsA(isA<QuranDataException>()));
@@ -405,8 +239,8 @@ void main() {
         final gate = Completer<void>();
         final app = _App(
           primary: (build) => build == 0
-              ? _FakeEngine(initGate: gate, prepareError: StateError('tripped'))
-              : _FakeEngine(),
+              ? FakeEngine(initGate: gate, prepareError: StateError('tripped'))
+              : FakeEngine(),
         );
         final warmUp = app.engine.warmUp();
         await _settle();
@@ -431,7 +265,7 @@ void main() {
 
   group('Primary fails in the middle of a take', () {
     test('after Stop, Primary waits until Fallback scored the last word', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       final words = <int>[];
       app.engine.onRecitationEvent.listen((e) => words.add(e.wordInAyah));
       await app.press();
@@ -457,7 +291,7 @@ void main() {
     });
 
     test('Fallback goes on from the last word with the unanswered audio', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.hear(1);
       app.hear(2);
@@ -478,8 +312,25 @@ void main() {
       expect(app.primaries.single.destroyed, isTrue);
     });
 
+    test('the app can tell while Fallback is still loading', () async {
+      final gate = Completer<void>();
+      final app = _App(
+        primary: (_) => FakeEngine(),
+        fallback: (_) => FakeEngine(initGate: gate),
+      );
+      await app.press();
+      expect(app.engine.handovers.value, 0);
+      app.primaries.single.fail(_stuck);
+      await _settle();
+      expect(app.engine.handovers.value, 1);
+      gate.complete();
+      await _settle();
+      expect(app.engine.handovers.value, 0);
+      expect(app.engine.isUsingFallback, isTrue);
+    });
+
     test('the reported bug: the next press is back on Primary', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.first.fail(TimeoutException('8 s'));
       await _settle();
@@ -495,7 +346,7 @@ void main() {
     });
 
     test('Primary is back already when the take ended, before any press', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.first.fail(TimeoutException('8 s'));
       await _settle();
@@ -507,7 +358,7 @@ void main() {
 
     test('a Primary that opens but takes no audio does not come back', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(verifyError: TimeoutException('stuck')),
+        primary: (n) => FakeEngine(verifyError: TimeoutException('stuck')),
       );
       await app.press();
       app.primaries.first.fail(TimeoutException('8 s'));
@@ -519,7 +370,7 @@ void main() {
     });
 
     test('while searching a page, Fallback goes on searching it', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.engine.armPageAnchor(
         const PageAnchorScope(pageNumber: 3, ayahs: {(2, 6), (2, 7)}),
@@ -535,7 +386,7 @@ void main() {
     });
 
     test('Fallback can be forced on a working Primary and set back', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       expect(app.engine.isUsingFallback, isFalse);
       app.engine.forceFallback = true;
@@ -558,8 +409,8 @@ void main() {
 
     test('when Fallback fails too the app is told, and a press recovers', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(initError: n == 0 ? null : _crashed),
-        fallback: (n) => _FakeEngine(initError: n == 0 ? StateError('x') : null),
+        primary: (n) => FakeEngine(initError: n == 0 ? null : _crashed),
+        fallback: (n) => FakeEngine(initError: n == 0 ? StateError('x') : null),
       );
       await app.press();
       app.primaries.first.fail(_stuck);
@@ -571,7 +422,7 @@ void main() {
     });
 
     test('only the active engine is listened to', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.single.say('p');
       app.primaries.single.fail(_stuck);
@@ -587,7 +438,7 @@ void main() {
     test('every press tries it again, however often it failed', () async {
       var works = false;
       final app = _App(
-        primary: (_) => _FakeEngine(initError: works ? null : _offline),
+        primary: (_) => FakeEngine(initError: works ? null : _offline),
       );
       await app.engine.warmUp();
       expect(app.engine.isUsingFallback, isTrue);
@@ -608,7 +459,7 @@ void main() {
     });
 
     test('a press never waits for a hung Primary', () async {
-      final app = _App(primary: (_) => _FakeEngine(initGate: Completer()));
+      final app = _App(primary: (_) => FakeEngine(initGate: Completer()));
       final watch = Stopwatch()..start();
       expect(await app.press(), isTrue);
       expect(watch.elapsedMilliseconds, lessThan(500));
@@ -623,7 +474,7 @@ void main() {
     test('a press does not wait for the teardown of the old Primary', () async {
       final teardown = Completer<void>();
       final app = _App(
-        primary: (n) => _FakeEngine(destroyGate: n == 0 ? teardown : null),
+        primary: (n) => FakeEngine(destroyGate: n == 0 ? teardown : null),
       );
       await app.press();
       app.primaries.first.fail(_stuck);
@@ -640,14 +491,14 @@ void main() {
     });
 
     test('a Primary that fails while taking over leaves Fallback in charge', () async {
-      final app = _App(primary: (_) => _FakeEngine(prepareError: _crashed));
+      final app = _App(primary: (_) => FakeEngine(prepareError: _crashed));
       expect(await app.press(), isTrue);
       expect(app.engine.isUsingFallback, isTrue);
       expect(app.errors, isEmpty);
     });
 
     test('without an API key Fallback serves alone', () async {
-      final app = _App(primary: (_) => _FakeEngine(), apiKey: ' ');
+      final app = _App(primary: (_) => FakeEngine(), apiKey: ' ');
       await app.engine.warmUp();
       expect(await app.press(), isTrue);
       expect(app.engine.isUsingFallback, isTrue);
@@ -660,8 +511,8 @@ void main() {
     test('a Primary that opens first starts the take', () async {
       final opening = Completer<void>();
       final app = _App(
-        primary: (_) => _FakeEngine(initGate: opening),
-        fallback: (_) => _FakeEngine(initGate: Completer()),
+        primary: (_) => FakeEngine(initGate: opening),
+        fallback: (_) => FakeEngine(initGate: Completer()),
       );
       final press = app.press();
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -672,8 +523,8 @@ void main() {
 
     test('one that never loads ends the press, and the next starts over', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(initError: _offline),
-        fallback: (n) => _FakeEngine(initGate: n == 0 ? Completer() : null),
+        primary: (_) => FakeEngine(initError: _offline),
+        fallback: (n) => FakeEngine(initGate: n == 0 ? Completer() : null),
         loadTimeout: const Duration(milliseconds: 100),
       );
       await expectLater(app.press(), throwsA(isA<TimeoutException>()));
@@ -684,8 +535,8 @@ void main() {
     test('an old handover does not disturb a new take on Primary', () async {
       final loading = Completer<void>();
       final app = _App(
-        primary: (_) => _FakeEngine(),
-        fallback: (_) => _FakeEngine(initGate: loading),
+        primary: (_) => FakeEngine(),
+        fallback: (_) => FakeEngine(initGate: loading),
       );
       await app.press();
       app.primaries.first.fail(_stuck);
@@ -705,7 +556,7 @@ void main() {
     const page = PageAnchorScope(pageNumber: 3, ayahs: {(2, 6), (2, 7)});
 
     test('it is started again where the take stands, without Fallback', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.hear(1);
       app.hear(2);
@@ -726,7 +577,7 @@ void main() {
     });
 
     test('one fault that reports itself often counts once', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.hear(1);
       for (var i = 0; i < 5; i++) {
@@ -738,7 +589,7 @@ void main() {
     });
 
     test('failing again soon means broken, much later means tripped', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       for (var i = 0; i < 3; i++) {
         app.primaries.single.fail(_crashed);
@@ -756,7 +607,7 @@ void main() {
     });
 
     test('silence after the new start goes to Fallback, no audio lost', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.hear(1);
       app.primaries.single.fail(_crashed);
@@ -772,7 +623,7 @@ void main() {
     });
 
     test('one answer after the new start is enough to stay', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.single.fail(_crashed);
       await _settle();
@@ -786,7 +637,7 @@ void main() {
     });
 
     test('a page search goes on on the whole page', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.engine.armPageAnchor(page);
       app.hear(1);
@@ -799,7 +650,7 @@ void main() {
     });
 
     test('a voice search goes on', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       await app.engine.startSearch();
       app.hear(1);
@@ -811,7 +662,7 @@ void main() {
     });
 
     test('a voice search that cannot start again goes to Fallback', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       await app.engine.startSearch();
       app.primaries.single
@@ -825,7 +676,7 @@ void main() {
 
     test('a crash while opening is tried once more at once', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(initError: n == 0 ? _crashed : null),
+        primary: (n) => FakeEngine(initError: n == 0 ? _crashed : null),
       );
       expect(await app.press(), isTrue);
       expect(app.engine.isUsingFallback, isFalse);
@@ -834,7 +685,7 @@ void main() {
     });
 
     test('a lost lease or connection does not wait for a new start', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.hear(1);
       app.primaries.single.fail(_offline);
@@ -847,11 +698,11 @@ void main() {
 
   group('Fallback breaks in the middle of a take', () {
     Future<_App> onFallback({
-      _FakeEngine Function(int build)? fallback,
-      _FakeEngine Function(int build)? primary,
+      FakeEngine Function(int build)? fallback,
+      FakeEngine Function(int build)? primary,
     }) async {
       final app = _App(
-        primary: primary ?? (_) => _FakeEngine(initError: _offline),
+        primary: primary ?? (_) => FakeEngine(initError: _offline),
         fallback: fallback,
       );
       expect(await app.press(), isTrue);
@@ -891,7 +742,7 @@ void main() {
 
     test('a Primary that opened meanwhile takes over', () async {
       final gate = Completer<void>();
-      final app = await onFallback(primary: (_) => _FakeEngine(initGate: gate));
+      final app = await onFallback(primary: (_) => FakeEngine(initGate: gate));
       app.hear(1);
       app.fallbacks.single.place(2, 5, 0);
       gate.complete();
@@ -946,7 +797,7 @@ void main() {
           ? null
           : failures[random.nextInt(failures.length)];
       final app = _App(
-        primary: (_) => _FakeEngine(
+        primary: (_) => FakeEngine(
           cached: healthy || random.nextInt(4) > 0,
           initError: failure(),
           verifyError: failure(),
@@ -954,7 +805,7 @@ void main() {
           initGate: delay(),
           destroyGate: delay(),
         ),
-        fallback: (_) => _FakeEngine(initGate: delay()),
+        fallback: (_) => FakeEngine(initGate: delay()),
         headStart: const Duration(milliseconds: 4),
       );
       var fallbackFault = DateTime(2026);
@@ -1009,7 +860,7 @@ void main() {
   group('Primary comes back', () {
     test('before the first word the running take moves to it', () async {
       final gate = Completer<void>();
-      final app = _App(primary: (_) => _FakeEngine(initGate: gate));
+      final app = _App(primary: (_) => FakeEngine(initGate: gate));
       await app.press();
       app.hear(1);
       gate.complete();
@@ -1025,7 +876,7 @@ void main() {
 
     test('after a word the take stays, and Primary takes over when it ends', () async {
       final gate = Completer<void>();
-      final app = _App(primary: (_) => _FakeEngine(initGate: gate));
+      final app = _App(primary: (_) => FakeEngine(initGate: gate));
       await app.press();
       app.hear(1);
       app.fallbacks.single.place(2, 5, 0);
@@ -1044,7 +895,7 @@ void main() {
 
     test('changed Tajweed rules survive both switches', () async {
       const rules = TajweedConfig(checkMadd: false, checkShaddah: false);
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.engine.updateTajweedConfig(rules);
       app.primaries.first.fail(_stuck);
@@ -1060,7 +911,7 @@ void main() {
 
   group('Model download', () {
     test('"Later" records on Fallback, and the next press asks again', () async {
-      final app = _App(primary: (_) => _FakeEngine(cached: false))
+      final app = _App(primary: (_) => FakeEngine(cached: false))
         ..consent = false;
       for (var i = 1; i <= 3; i++) {
         expect(await app.press(), isTrue);
@@ -1077,7 +928,7 @@ void main() {
 
     test('a failed download records on Fallback, and the next press asks again', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(
+        primary: (n) => FakeEngine(
           cached: false,
           initError: n == 0 ? TimeoutException('link down') : null,
         ),
@@ -1091,7 +942,7 @@ void main() {
     });
 
     test('offline there is no prompt; back online there is', () async {
-      final app = _App(primary: (_) => _FakeEngine(cached: false))
+      final app = _App(primary: (_) => FakeEngine(cached: false))
         ..online = false;
       expect(await app.press(), isTrue);
       expect(app.prompts, 0);
@@ -1106,7 +957,7 @@ void main() {
 
     test('cancelling goes to Fallback and keeps the Primary engine', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(cached: false, initGate: Completer()),
+        primary: (_) => FakeEngine(cached: false, initGate: Completer()),
       );
       final press = app.press();
       await _settle();
@@ -1121,8 +972,8 @@ void main() {
     test('a Fallback that loads late does not push out Primary', () async {
       final slow = Completer<void>();
       final app = _App(
-        primary: (_) => _FakeEngine(cached: false),
-        fallback: (_) => _FakeEngine(initGate: slow),
+        primary: (_) => FakeEngine(cached: false),
+        fallback: (_) => FakeEngine(initGate: slow),
       );
       final press = app.press();
       await _settle();
@@ -1134,7 +985,7 @@ void main() {
 
     test('a damaged model is deleted only with the yes to a new download', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(initError: n < 2 ? _damaged : null),
+        primary: (n) => FakeEngine(initError: n < 2 ? _damaged : null),
       )..online = false;
       int purges() => app.primaries.fold(0, (sum, p) => sum + p.purges);
       expect(await app.press(), isTrue);
@@ -1151,7 +1002,7 @@ void main() {
 
     test('a model that opens after all needs no new download', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(initError: n == 0 ? _damaged : null),
+        primary: (n) => FakeEngine(initError: n == 0 ? _damaged : null),
       )..online = false;
       await app.press();
       app
@@ -1166,8 +1017,8 @@ void main() {
     test('a finished download whose open failed is found again, offline too', () async {
       final app = _App(
         primary: (n) => n == 0
-            ? _FakeEngine(cached: false, initError: TimeoutException('open'))
-            : _FakeEngine(),
+            ? FakeEngine(cached: false, initError: TimeoutException('open'))
+            : FakeEngine(),
       );
       await app.press();
       expect(app.engine.isUsingFallback, isTrue);
@@ -1182,7 +1033,7 @@ void main() {
 
     test('a refused key asks for no download, for an hour', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(cached: false, initError: _refused),
+        primary: (_) => FakeEngine(cached: false, initError: _refused),
       );
       await app.press();
       app.stop();
@@ -1197,7 +1048,7 @@ void main() {
 
     test('a refused key with the model here is retried at every press', () async {
       final app = _App(
-        primary: (n) => _FakeEngine(initError: n < 2 ? _refused : null),
+        primary: (n) => FakeEngine(initError: n < 2 ? _refused : null),
       );
       for (var i = 0; i < 2; i++) {
         expect(await app.press(), isTrue);
@@ -1211,7 +1062,7 @@ void main() {
     });
 
     test('presses while one is being prepared share its prompt', () async {
-      final app = _App(primary: (_) => _FakeEngine(cached: false));
+      final app = _App(primary: (_) => FakeEngine(cached: false));
       expect(await Future.wait([app.press(), app.press()]), [true, true]);
       expect(app.prompts, 1);
       expect(app.primaries.single.initCalls, 1);
@@ -1220,7 +1071,7 @@ void main() {
 
   group('Voice search', () {
     test('moves to Fallback when Primary cannot start it', () async {
-      final app = _App(primary: (_) => _FakeEngine(searchError: _crashed));
+      final app = _App(primary: (_) => FakeEngine(searchError: _crashed));
       await app.press();
       await app.engine.startSearch();
       expect(app.engine.isUsingFallback, isTrue);
@@ -1228,7 +1079,7 @@ void main() {
     });
 
     test('goes on when Primary fails during it', () async {
-      final app = _App(primary: (_) => _FakeEngine());
+      final app = _App(primary: (_) => FakeEngine());
       await app.press();
       await app.engine.startSearch();
       app.hear(1);
@@ -1242,8 +1093,8 @@ void main() {
   group('Web, where Fallback is a download too', () {
     test('an unreachable Primary does not hold up the press', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(cacheGate: Completer()),
-        fallback: (_) => _FakeEngine(cached: false),
+        primary: (_) => FakeEngine(cacheGate: Completer()),
+        fallback: (_) => FakeEngine(cached: false),
         hasBundledFallback: false,
       );
       expect(
@@ -1257,8 +1108,8 @@ void main() {
     test('a Primary on the device that opens slowly is waited for', () async {
       final gate = Completer<void>();
       final app = _App(
-        primary: (_) => _FakeEngine(initGate: gate),
-        fallback: (_) => _FakeEngine(cached: false),
+        primary: (_) => FakeEngine(initGate: gate),
+        fallback: (_) => FakeEngine(cached: false),
         hasBundledFallback: false,
       );
       final press = app.press();
@@ -1271,8 +1122,8 @@ void main() {
 
     test('declining downloads nothing, and the next press asks again', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(cached: false),
-        fallback: (_) => _FakeEngine(cached: false),
+        primary: (_) => FakeEngine(cached: false),
+        fallback: (_) => FakeEngine(cached: false),
         hasBundledFallback: false,
       )..consent = false;
       expect(await app.press(), isFalse);
@@ -1283,8 +1134,8 @@ void main() {
 
     test('one consent covers Fallback when Primary fails to download', () async {
       final app = _App(
-        primary: (_) => _FakeEngine(cached: false, initError: _offline),
-        fallback: (_) => _FakeEngine(cached: false),
+        primary: (_) => FakeEngine(cached: false, initError: _offline),
+        fallback: (_) => FakeEngine(cached: false),
         hasBundledFallback: false,
       );
       expect(await app.press(), isTrue);

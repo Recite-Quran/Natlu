@@ -1,11 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../../core/platform_utils.dart';
 import '../../core/app_state.dart';
 import '../../l10n/l10n.dart';
 import '../design/ui_style.dart';
 import '../feature_hints.dart';
+import 'slow_steps.dart';
 
 enum MicBarMode { recording, maglis, normal }
 
@@ -458,81 +458,24 @@ class BottomActionBar extends StatelessWidget {
               ],
             ),
             alignment: Alignment.center,
-            child: isLoadingEngine
-                ? ValueListenableBuilder<ModelDownloadProgress>(
-                    valueListenable: AppState.instance.modelDownloadNotifier,
-                    builder: (context, dl, _) {
-                      final bool hasProgress =
-                          dl.isDownloading && dl.loadedBytes > 0;
-                      final double? progressVal = hasProgress
-                          ? dl.progress
-                          : null;
-                      final String pctText = '${dl.percent}%';
-                      final String mbText = dl.totalBytes > 0
-                          ? '${dl.loadedMB.toInt()}/${dl.totalMB.toInt()} MB'
-                          : '${dl.loadedMB.toInt()} MB';
-
-                      return FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  SizedBox(
-                                    width: 21,
-                                    height: 21,
-                                    child: CircularProgressIndicator(
-                                      value: progressVal,
-                                      strokeWidth: 2.1,
-                                      color: ink,
-                                      backgroundColor: ink.withValues(
-                                        alpha: 0.25,
-                                      ),
-                                    ),
-                                  ),
-                                  if (hasProgress && dl.progress != null)
-                                    Text(
-                                      pctText,
-                                      style: TextStyle(
-                                        color: ink,
-                                        fontSize: 7.5,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: -0.5,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              if (hasProgress) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  mbText,
-                                  style: TextStyle(
-                                    color: ink,
-                                    fontSize: 8.0,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.2,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  )
-                : _Labelled(
-                    label: isRecording ? l10n.dockStop : l10n.dockRecite,
-                    t: labelT,
-                    color: ink,
-                    child: isRecording
-                        ? const _AudioWaveform()
-                        : Icon(Icons.mic_rounded, color: ink, size: 28),
-                  ),
+            child: ValueListenableBuilder<ModelDownloadProgress>(
+              valueListenable: AppState.instance.modelDownloadNotifier,
+              builder: (_, download, _) {
+                final (String label, IconData icon) = !isLoadingEngine
+                    ? (l10n.dockRecite, Icons.mic_rounded)
+                    : download.isDownloading
+                    ? (l10n.cancel, Icons.close_rounded)
+                    : (l10n.dockRecite, Icons.hourglass_top_rounded);
+                return _Labelled(
+                  label: isRecording ? l10n.dockStop : label,
+                  t: labelT,
+                  color: ink,
+                  child: isRecording
+                      ? const _AudioWaveform()
+                      : Icon(icon, color: ink, size: 28),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -775,7 +718,7 @@ class BottomActionBar extends StatelessWidget {
           height: dockHeight,
           child: Center(
             child: HintGlow(
-              hints: const {FeatureHint.voiceSearch, FeatureHint.readingView},
+              hints: const {FeatureHint.voiceSearch},
               radius: UiRadius.dockButton,
               child: Container(
                 height: height,
@@ -911,9 +854,6 @@ class _NonOverflowingActionRow extends StatelessWidget {
   }
 }
 
-/// Animated corner badge on the Maximize Meeting button showing the live
-/// member count. Pops with a spring scale + expanding ring wave and slides the
-/// digit whenever a member joins or leaves.
 class _EmptyMushafIcon extends StatelessWidget {
   final double size;
   final Color color;
@@ -972,107 +912,34 @@ class _EmptyMushafPainter extends CustomPainter {
   bool shouldRepaint(covariant _EmptyMushafPainter old) => old.color != color;
 }
 
-class _AudioWaveform extends StatefulWidget {
+class _AudioWaveform extends StatelessWidget {
   const _AudioWaveform();
 
-  @override
-  State<_AudioWaveform> createState() => _AudioWaveformState();
-}
-
-class _AudioWaveformState extends State<_AudioWaveform>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  bool _isCurrentRoute = true;
-  Animation<double>? _secondaryAnimation;
+  static const int _stepsPerWave = 16;
 
   @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    );
-    if (!AppModalRouteObserver.instance.isModalOpen) {
-      _ctrl.repeat();
-    }
-    AppModalRouteObserver.instance.activeModalsNotifier.addListener(
-      _onModalStateChanged,
-    );
-  }
-
-  void _onModalStateChanged() {
-    if (!mounted) return;
-    _syncAnimationState();
-  }
-
-  void _syncAnimationState() {
-    final bool isModalOpen = AppModalRouteObserver.instance.isModalOpen;
-    final bool isCovered =
-        !_isCurrentRoute ||
-        isModalOpen ||
-        (_secondaryAnimation != null && !_secondaryAnimation!.isDismissed);
-
-    if (isCovered) {
-      if (_ctrl.isAnimating) _ctrl.stop();
-    } else {
-      if (!_ctrl.isAnimating) _ctrl.repeat();
-    }
-  }
-
-  void _onSecondaryStatus(AnimationStatus status) {
-    if (!mounted) return;
-    _syncAnimationState();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final route = ModalRoute.of(context);
-    final isCurrent = route?.isCurrent ?? true;
-    _isCurrentRoute = isCurrent;
-
-    final newSecondary = route?.secondaryAnimation;
-    if (newSecondary != _secondaryAnimation) {
-      _secondaryAnimation?.removeStatusListener(_onSecondaryStatus);
-      _secondaryAnimation = newSecondary;
-      _secondaryAnimation?.addStatusListener(_onSecondaryStatus);
-    }
-
-    _syncAnimationState();
-  }
-
-  @override
-  void dispose() {
-    AppModalRouteObserver.instance.activeModalsNotifier.removeListener(
-      _onModalStateChanged,
-    );
-    _secondaryAnimation?.removeStatusListener(_onSecondaryStatus);
-    _secondaryAnimation = null;
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: SizedBox(
-        width: 22,
-        height: 18,
-        child: CustomPaint(painter: _WaveformPainter(_ctrl)),
+  Widget build(BuildContext context) => SizedBox(
+    width: 22,
+    height: 18,
+    child: SlowSteps(
+      builder: (_, step) => CustomPaint(
+        painter: _WaveformPainter(step % _stepsPerWave / _stepsPerWave),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _WaveformPainter extends CustomPainter {
-  final Animation<double> animation;
-  _WaveformPainter(this.animation) : super(repaint: animation);
+  /// How far through one wave, from 0 to 1.
+  final double phase;
+
+  const _WaveformPainter(this.phase);
 
   static final Paint _paint = Paint()..color = Colors.white;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double t = animation.value * 2.0 * math.pi;
+    final double t = phase * 2.0 * math.pi;
     const double barW = 2.6;
     const double gap = 2.6;
     double x = (size.width - (4 * barW + 3 * gap)) / 2.0;
@@ -1096,8 +963,7 @@ class _WaveformPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _WaveformPainter old) =>
-      old.animation != animation;
+  bool shouldRepaint(_WaveformPainter old) => old.phase != phase;
 }
 
 class _TapScale extends StatefulWidget {
@@ -1122,7 +988,7 @@ class _TapScaleState extends State<_TapScale> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
+    final button = Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (event) {
         _downPos = event.position;
@@ -1156,9 +1022,12 @@ class _TapScaleState extends State<_TapScale> {
         child: widget.child,
       ),
     );
+    // Screen readers cannot press what only listens for touches.
+    return Semantics(button: true, onTap: widget.onTap, child: button);
   }
 }
 
+/// How many are in the meeting. It pops whenever somebody joins or leaves.
 class _AnimatedMemberCountBadge extends StatefulWidget {
   final int count;
   final bool isActivePulse;

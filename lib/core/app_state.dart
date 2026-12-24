@@ -35,6 +35,7 @@ enum AudioFailureReason {
   networkOffline,
   serverUnavailable,
   rateLimited,
+  storageFull,
   unknown,
 }
 
@@ -130,7 +131,7 @@ class AppState extends ChangeNotifier {
     languageNotifier,
   ]);
   final ValueNotifier<AppMode> modeNotifier = ValueNotifier<AppMode>(
-    AppMode.tajweed,
+    AppMode.wordChecker,
   );
   final ValueNotifier<AppBannerInfo?> bannerNotifier =
       ValueNotifier<AppBannerInfo?>(null);
@@ -237,11 +238,12 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  void showMicErrorBanner() {
+  /// The microphone did not start, or was taken away while it listened.
+  void showMicErrorBanner({bool isLost = false}) {
     showBanner(
       AppBannerInfo(
         id: 'mic_capture_error',
-        message: (l) => l.errorMicStart,
+        message: (l) => isLost ? l.errorMicUnavailable : l.errorMicStart,
         icon: Icons.mic_off_rounded,
         isWarning: true,
         customDuration: const Duration(milliseconds: 3600),
@@ -288,7 +290,7 @@ class AppState extends ChangeNotifier {
 
   // ── Mode ───────────────────────────────────────────────────────────────────
 
-  AppMode currentMode = AppMode.tajweed;
+  AppMode currentMode = AppMode.wordChecker;
   int tajweedClickCount = 0;
   bool get hasClickedTajweedWord => tajweedClickCount >= 10;
   final ValueNotifier<bool> hasClickedTajweedNotifier = ValueNotifier(false);
@@ -495,10 +497,10 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  // ── Tajweed Configuration (App Default: Tashkeel Only, Custom Rules) ────────
+  // ── Tajweed Configuration (off until the reader chooses a rule) ────────────
   static const TajweedConfig defaultTajweedConfig = TajweedConfig(
     checkMadd: false,
-    checkTashkeel: true,
+    checkTashkeel: false,
     checkGhunnah: false,
     checkShaddah: false,
     checkQalqalah: false,
@@ -519,7 +521,6 @@ class AppState extends ChangeNotifier {
 
     try {
       final prefs = await _getPrefs();
-      await prefs.setBool('tajweed_has_custom_config', true);
       await prefs.setBool('tajweed_check_madd', config.checkMadd);
       await prefs.setBool('tajweed_check_tashkeel', config.checkTashkeel);
       await prefs.setBool('tajweed_check_ghunnah', config.checkGhunnah);
@@ -647,6 +648,10 @@ class AppState extends ChangeNotifier {
         Icons.hourglass_top_rounded,
         (l) => l.errorAudioLimit,
       ),
+      AudioFailureReason.storageFull => (
+        Icons.storage_rounded,
+        (l) => l.errorStorage,
+      ),
       AudioFailureReason.networkOffline || AudioFailureReason.unknown => (
         Icons.wifi_off_rounded,
         (l) => l.errorAudioOffline,
@@ -739,9 +744,7 @@ class AppState extends ChangeNotifier {
     surface: Color(0xFFFBF8F3),
     surfaceHigh: Color(0xFFEBE7DE),
     surfaceVariant: Color(0xFFDFD9CE),
-    glassSurface: Color(0xEEF3F0E9),
     border: Color(0xFFDAD4C8),
-    cardBorder: Color(0xFFDAD4C8),
     primary: Color(0xFF29596D),
     onPrimary: Color(0xFFFFFFFF),
     secondary: Color(0xFF29656B),
@@ -749,28 +752,15 @@ class AppState extends ChangeNotifier {
     green: Color(0xFF29633C),
     red: Color(0xFF9A232C),
     muted: Color(0xFF686058),
-    currentWord: Color(0xFF206C89),
     wordHighlight: Color(0xFF206C89),
     text: Color(0xFF322D28),
     textSecondary: Color(0xFF554E48),
-    tashkeel: Color(0xFF686058),
     ayahBand: Color(0xFF93753B),
-    ambientGlow: Color(0x1829596D),
-    success: Color(0xFF29633C),
     warning: Color(0xFF885C03),
     error: Color(0xFF9A232C),
     info: Color(0xFF2F5A89),
     cyan: Color(0xFF29656B),
     indigo: Color(0xFF514D85),
-    emerald: Color(0xFF29596D),
-    tajweed: TajweedPalette(
-      madd: Color(0xFFC92A4E),
-      iqlab: Color(0xFFB26A00),
-      waqf: Color(0xFF1B7A43),
-      tanwin: Color(0xFF7D3FB0),
-      harakah: Color(0xFF2C62B8),
-      dabt: Color(0xFF0B7285),
-    ),
   );
 
   /// Sepia: deeper parchment, coffee ink and a leather accent.
@@ -779,9 +769,7 @@ class AppState extends ChangeNotifier {
     surface: Color(0xFFF6EEE0),
     surfaceHigh: Color(0xFFE5DAC5),
     surfaceVariant: Color(0xFFDACCB4),
-    glassSurface: Color(0xEEEEE4D1),
     border: Color(0xFFD6C8AF),
-    cardBorder: Color(0xFFD6C8AF),
     primary: Color(0xFF6B462F),
     onPrimary: Color(0xFFFFFFFF),
     secondary: Color(0xFF7A552C),
@@ -789,28 +777,15 @@ class AppState extends ChangeNotifier {
     green: Color(0xFF2B5B32),
     red: Color(0xFF901F24),
     muted: Color(0xFF67543E),
-    currentWord: Color(0xFF1C6478),
     wordHighlight: Color(0xFF1C6478),
     text: Color(0xFF3C2D21),
     textSecondary: Color(0xFF564634),
-    tashkeel: Color(0xFF67543E),
     ayahBand: Color(0xFF956F3A),
-    ambientGlow: Color(0x186B462F),
-    success: Color(0xFF2B5B32),
     warning: Color(0xFF7F5500),
     error: Color(0xFF901F24),
     info: Color(0xFF2F557D),
     cyan: Color(0xFF7A552C),
     indigo: Color(0xFF514B7C),
-    emerald: Color(0xFF6B462F),
-    tajweed: TajweedPalette(
-      madd: Color(0xFFAF2F45),
-      iqlab: Color(0xFFA85F08),
-      waqf: Color(0xFF3A7030),
-      tanwin: Color(0xFF753A94),
-      harakah: Color(0xFF34599C),
-      dabt: Color(0xFF1C6A78),
-    ),
   );
 
   /// Dark: warm charcoal instead of pure black, with parchment-toned text, so
@@ -820,9 +795,7 @@ class AppState extends ChangeNotifier {
     surface: Color(0xFF201E1C),
     surfaceHigh: Color(0xFF282522),
     surfaceVariant: Color(0xFF37342F),
-    glassSurface: Color(0xE0191815),
     border: Color(0xFF3B3833),
-    cardBorder: Color(0xFF3B3833),
     primary: Color(0xFF80A9B9),
     onPrimary: Color(0xFF10252D),
     secondary: Color(0xFF85B9BF),
@@ -830,28 +803,15 @@ class AppState extends ChangeNotifier {
     green: Color(0xFF7ABB8F),
     red: Color(0xFFE58680),
     muted: Color(0xFF9B968E),
-    currentWord: Color(0xFF74B9D4),
     wordHighlight: Color(0xFF74B9D4),
     text: Color(0xFFD3CFC5),
     textSecondary: Color(0xFFB5B0A8),
-    tashkeel: Color(0xFF9B968E),
     ayahBand: Color(0xFFD8CEBA),
-    ambientGlow: Color(0x2580A9B9),
-    success: Color(0xFF7ABB8F),
     warning: Color(0xFFE4AF57),
     error: Color(0xFFE58680),
     info: Color(0xFF8AB2DC),
     cyan: Color(0xFF85B9BF),
     indigo: Color(0xFFA8A8DC),
-    emerald: Color(0xFF80A9B9),
-    tajweed: TajweedPalette(
-      madd: Color(0xFFF08A9B),
-      iqlab: Color(0xFFEDB04E),
-      waqf: Color(0xFF62CB8D),
-      tanwin: Color(0xFFC79BEB),
-      harakah: Color(0xFF86B4F2),
-      dabt: Color(0xFF5FCFC4),
-    ),
   );
 
   Future<void> load() async {
@@ -889,10 +849,9 @@ class AppState extends ChangeNotifier {
       }
       hasClickedTajweedNotifier.value = (tajweedClickCount >= 10);
 
-      final seenBanners = prefs.getStringList('seen_banner_ids');
-      if (seenBanners != null) {
-        _seenBannerIds.addAll(seenBanners);
-      }
+      _seenBannerIds
+        ..clear()
+        ..addAll(prefs.getStringList('seen_banner_ids') ?? const []);
 
       lastSurah = QuranMetadata.clampSurah(prefs.getInt('last_surah') ?? 1);
       lastAyah = (prefs.getInt('last_ayah') ?? 1).clamp(
@@ -912,35 +871,30 @@ class AppState extends ChangeNotifier {
       hasChosenAutoScrollSpeed = prefs.getBool('has_chosen_speed') ?? false;
       fontSizeNotifier.value = prefs.getDouble('fontSize') ?? 28.0;
 
-      if (prefs.getBool('tajweed_has_custom_config') == true) {
-        _tajweedConfig = TajweedConfig(
-          checkMadd: prefs.getBool('tajweed_check_madd') ?? false,
-          checkTashkeel: prefs.getBool('tajweed_check_tashkeel') ?? true,
-          checkGhunnah: prefs.getBool('tajweed_check_ghunnah') ?? false,
-          checkShaddah: prefs.getBool('tajweed_check_shaddah') ?? false,
-          checkQalqalah: prefs.getBool('tajweed_check_qalqalah') ?? false,
-          checkLetterSwap: prefs.getBool('tajweed_check_letter_swap') ?? false,
-          checkPlainLetters:
-              prefs.getBool('tajweed_check_plain_letters') ?? false,
-        );
-      } else {
-        _tajweedConfig = defaultTajweedConfig;
-      }
+      final savedMode = prefs.getString('app_mode');
+      final bool isTajweed = savedMode == AppMode.tajweed.name;
+      _tajweedConfig = TajweedConfig(
+        checkMadd: prefs.getBool('tajweed_check_madd') ?? false,
+        // Up to version 1.2, tajweed came with this rule and saved nothing.
+        checkTashkeel: prefs.getBool('tajweed_check_tashkeel') ?? isTajweed,
+        checkGhunnah: prefs.getBool('tajweed_check_ghunnah') ?? false,
+        checkShaddah: prefs.getBool('tajweed_check_shaddah') ?? false,
+        checkQalqalah: prefs.getBool('tajweed_check_qalqalah') ?? false,
+        checkLetterSwap: prefs.getBool('tajweed_check_letter_swap') ?? false,
+        checkPlainLetters:
+            prefs.getBool('tajweed_check_plain_letters') ?? false,
+      );
+      // It was also on without being saved: whoever chose rules keeps it on.
+      currentMode =
+          isTajweed ||
+              (savedMode == null && _tajweedConfig.isAnyCheckEnabled)
+          ? AppMode.tajweed
+          : AppMode.wordChecker;
       tajweedConfigNotifier.value = _tajweedConfig;
       matchingStrictnessNotifier.value =
           prefs.getBool(strictMatchingKey) ?? false
           ? MatchingStrictness.strict
           : MatchingStrictness.general;
-
-      final savedMode = prefs.getString('app_mode');
-      if (savedMode != null) {
-        currentMode = AppMode.values.firstWhere(
-          (m) => m.name == savedMode,
-          orElse: () => AppMode.tajweed,
-        );
-      } else {
-        currentMode = AppMode.tajweed;
-      }
 
       themeNotifier.value = _theme;
       languageNotifier.value = _lang;
@@ -955,25 +909,6 @@ class AppState extends ChangeNotifier {
   }
 }
 
-/// Curated authentic Tajweed color palette for static vector marks.
-class TajweedPalette {
-  final Color madd;
-  final Color iqlab;
-  final Color waqf;
-  final Color tanwin;
-  final Color harakah;
-  final Color dabt;
-
-  const TajweedPalette({
-    required this.madd,
-    required this.iqlab,
-    required this.waqf,
-    required this.tanwin,
-    required this.harakah,
-    required this.dabt,
-  });
-}
-
 /// 2026 Design Token Palette used across the application.
 ///
 /// Implements WCAG AA/AAA compliant Obsidian / Slate dark mode architecture,
@@ -983,9 +918,7 @@ class ThemeColors {
   final Color surface;
   final Color surfaceHigh;
   final Color surfaceVariant;
-  final Color glassSurface;
   final Color border;
-  final Color cardBorder;
   final Color primary;
   final Color onPrimary;
   final Color secondary;
@@ -993,31 +926,23 @@ class ThemeColors {
   final Color green;
   final Color red;
   final Color muted;
-  final Color currentWord;
   final Color wordHighlight;
   final Color text;
   final Color textSecondary;
-  final Color tashkeel;
-  final TajweedPalette tajweed;
   /// Neutral shade behind the current verse; never the hue of a verdict.
   final Color ayahBand;
-  final Color ambientGlow;
-  final Color success;
   final Color warning;
   final Color error;
   final Color info;
   final Color cyan;
   final Color indigo;
-  final Color emerald;
 
   const ThemeColors({
     required this.bg,
     required this.surface,
     required this.surfaceHigh,
     required this.surfaceVariant,
-    required this.glassSurface,
     required this.border,
-    required this.cardBorder,
     required this.primary,
     required this.onPrimary,
     required this.secondary,
@@ -1025,21 +950,15 @@ class ThemeColors {
     required this.green,
     required this.red,
     required this.muted,
-    required this.currentWord,
     required this.wordHighlight,
     required this.text,
     required this.textSecondary,
-    required this.tashkeel,
-    required this.tajweed,
     required this.ayahBand,
-    required this.ambientGlow,
-    required this.success,
     required this.warning,
     required this.error,
     required this.info,
     required this.cyan,
     required this.indigo,
-    required this.emerald,
   });
 }
 

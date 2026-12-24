@@ -112,9 +112,6 @@ windows/runner/*.dll
 windows/runner/*.exp
 windows/runner/*.lib
 
-pubspec.lock
-
-test
 .agents
 
 # Recite Quran native sources (built on CI, vendored as binaries)

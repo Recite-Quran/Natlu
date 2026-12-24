@@ -13,7 +13,7 @@ bash web/scripts/build.sh
 
 echo ""
 echo "[2/2] Deploying build/web to Cloudflare Pages project: natlu ..."
-npx --yes wrangler pages deploy build/web --project-name=natlu
+npx --yes wrangler pages deploy build/web --project-name=natlu --branch=main
 
 echo ""
 echo "========================================================"

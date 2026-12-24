@@ -14,7 +14,6 @@ export 'highlight_packet.dart';
 class HighlightStore {
   final Map<int, WordEvaluationVerdict> _verdicts = {};
   final Map<int, List<ReciterError>> _errors = {};
-  final Map<int, Set<int>> _completedAyahs = {};
   final Map<int, int> _ayahHighlightCounts = {};
 
   // ── Direct WordEvaluationVerdict Writes ──
@@ -65,9 +64,6 @@ class HighlightStore {
     return changed;
   }
 
-  bool markAyahCompleted(int surah, int ayah) =>
-      (_completedAyahs[surah] ??= {}).add(ayah);
-
   // ── Reads ──
 
   WordEvaluationVerdict? wordVerdict(int surah, int ayah, int wordIndex) {
@@ -86,9 +82,6 @@ class HighlightStore {
     if (!isYellow(surah, ayah, wordIndex)) return null;
     return _errors[QuranCoordinate.packWordKey(surah, ayah, wordIndex)];
   }
-
-  Set<int> completedAyahsFor(int surah) =>
-      _completedAyahs[surah] ?? const <int>{};
 
   bool hasAyahHighlights(int surah, int ayah) =>
       (_ayahHighlightCounts[QuranCoordinate.packAyahKey(surah, ayah)] ?? 0) > 0;
@@ -119,99 +112,29 @@ class HighlightStore {
   void clearAll() {
     _verdicts.clear();
     _errors.clear();
-    _completedAyahs.clear();
     _ayahHighlightCounts.clear();
   }
 
-  void clearSurah(int surah) {
-    _verdicts.removeWhere(
-      (key, _) => QuranCoordinate.unpackWordKey(key).$1 == surah,
-    );
-    _errors.removeWhere(
-      (key, _) => QuranCoordinate.unpackWordKey(key).$1 == surah,
-    );
-    _completedAyahs.remove(surah);
-    _ayahHighlightCounts.removeWhere(
-      (key, _) => QuranCoordinate.unpackAyahKey(key).$1 == surah,
-    );
-  }
+  /// Removes the ayahs [isGone] names. True when a word lost its color.
+  bool clearWhere(bool Function(int surah, int ayah) isGone) {
+    final int before = _verdicts.length;
+    bool isGoneWord(int key, Object _) {
+      final (surah, ayah, _) = QuranCoordinate.unpackWordKey(key);
+      return isGone(surah, ayah);
+    }
 
-  void clearAllExceptSurah(int keepSurah) {
-    _verdicts.removeWhere(
-      (key, _) => QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
-    );
-    _errors.removeWhere(
-      (key, _) => QuranCoordinate.unpackWordKey(key).$1 != keepSurah,
-    );
-    _completedAyahs.removeWhere((s, _) => s != keepSurah);
-    _ayahHighlightCounts.removeWhere(
-      (key, _) => QuranCoordinate.unpackAyahKey(key).$1 != keepSurah,
-    );
-  }
-
-  void clearWord(int surah, int ayah, int wordIndex) {
-    setWordVerdict(surah, ayah, wordIndex, null);
-    _completedAyahs[surah]?.remove(ayah);
-  }
-
-  bool clearSurahFromAyah(int surah, int startAyah) {
-    final int prevWords = _verdicts.length;
-    _completedAyahs[surah]?.removeWhere((ayah) => ayah >= startAyah);
-    _completedAyahs.removeWhere((s, _) => s > surah);
-    _verdicts.removeWhere((key, _) {
-      final (s, a, _) = QuranCoordinate.unpackWordKey(key);
-      return s > surah || (s == surah && a >= startAyah);
-    });
-    _errors.removeWhere((key, _) {
-      final (s, a, _) = QuranCoordinate.unpackWordKey(key);
-      return s > surah || (s == surah && a >= startAyah);
-    });
+    _verdicts.removeWhere(isGoneWord);
+    _errors.removeWhere(isGoneWord);
     _ayahHighlightCounts.removeWhere((key, _) {
-      final (s, a) = QuranCoordinate.unpackAyahKey(key);
-      return s > surah || (s == surah && a >= startAyah);
+      final (surah, ayah) = QuranCoordinate.unpackAyahKey(key);
+      return isGone(surah, ayah);
     });
-    return _verdicts.length != prevWords;
+    return _verdicts.length != before;
   }
 
-  /// Clears verdicts, errors, completed-ayah flags, and highlight counts from
-  /// `(surah, startAyah, startWordInAyah)` forward (inclusive).
-  bool clearSurahFromWord(int surah, int startAyah, int startWordInAyah) {
-    if (startWordInAyah <= 0) return clearSurahFromAyah(surah, startAyah);
-    final int prevWords = _verdicts.length;
-    final int prevErrors = _errors.length;
-    final int prevCompleted = _completedAyahs[surah]?.length ?? 0;
-    _completedAyahs[surah]?.removeWhere((ayah) => ayah >= startAyah);
-    _completedAyahs.removeWhere((s, _) => s > surah);
-    _verdicts.removeWhere((key, _) {
-      final (s, a, w) = QuranCoordinate.unpackWordKey(key);
-      final bool remove = s > surah ||
-          (s == surah && a > startAyah) ||
-          (s == surah && a == startAyah && w >= startWordInAyah);
-      if (remove && s == surah && a == startAyah) {
-        final ayahKey = QuranCoordinate.packAyahKey(s, a);
-        final nextCount = (_ayahHighlightCounts[ayahKey] ?? 1) - 1;
-        if (nextCount <= 0) {
-          _ayahHighlightCounts.remove(ayahKey);
-        } else {
-          _ayahHighlightCounts[ayahKey] = nextCount;
-        }
-      }
-      return remove;
-    });
-    _errors.removeWhere((key, _) {
-      final (s, a, w) = QuranCoordinate.unpackWordKey(key);
-      return s > surah ||
-          (s == surah && a > startAyah) ||
-          (s == surah && a == startAyah && w >= startWordInAyah);
-    });
-    _ayahHighlightCounts.removeWhere((key, _) {
-      final (s, a) = QuranCoordinate.unpackAyahKey(key);
-      return s > surah || (s == surah && a > startAyah);
-    });
-    return _verdicts.length != prevWords ||
-        _errors.length != prevErrors ||
-        (_completedAyahs[surah]?.length ?? 0) != prevCompleted;
-  }
+  /// Removes [ayah] and everything after it.
+  bool clearFrom(int surah, int ayah) =>
+      clearWhere((s, a) => s > surah || (s == surah && a >= ayah));
 }
 
 /// Isolated highlighting controller shared by ASR (direct `quran_tarteel`
@@ -224,8 +147,8 @@ class HighlightingController extends ChangeNotifier {
   final ValueNotifier<int> globalRevision = ValueNotifier(0);
   int _verdictRevision = 0;
 
-  /// Increments only when word verdicts, tajweed errors, completed ayahs, or
-  /// highlight clears change (stays unchanged on pure audio/cursor ticks).
+  /// Increments only when word verdicts, tajweed errors or highlight clears
+  /// change (stays unchanged on pure audio/cursor ticks).
   int get verdictRevision => _verdictRevision;
 
   /// Optional coordinator callback invoked when a user/UI selects a coordinate.
@@ -246,7 +169,6 @@ class HighlightingController extends ChangeNotifier {
   int? _audioAyah;
   bool _isAudioPlaying = false;
   bool _isAudioBuffering = false;
-  bool _isAudioPaused = false;
 
   HighlightingController({int initialSurah = 1, int? initialAyah}) {
     _targetSurah = initialSurah;
@@ -271,38 +193,16 @@ class HighlightingController extends ChangeNotifier {
 
     final bool ayahDone =
         ayahWordCount > 0 && event.wordInAyah >= ayahWordCount - 1;
-    bool verdictsChanged = false;
-    bool changed = false;
-    if (ayahDone) {
-      if (_store.markAyahCompleted(event.surah, event.ayah)) {
-        verdictsChanged = true;
-        changed = true;
-      }
-    }
-
-    if (!isAudioActive && !_isRemoteReciting) {
-      final int cursorSurah = ayahDone && nextAyah != null
-          ? nextAyah.$1
-          : event.surah;
-      final int cursorAyah = ayahDone && nextAyah != null
-          ? nextAyah.$2
-          : event.ayah;
-      final int? nextLead = ayahDone
-          ? (nextAyah != null ? 0 : null)
-          : event.wordInAyah + 1;
-
-      changed = _applyCoordinate(
-            surah: cursorSurah,
-            ayah: cursorAyah,
-            leadWord: nextLead,
-            clearLeadWord: ayahDone && nextAyah == null,
-            source: HighlightSource.asr,
-            updateCoordinate: true,
-          ) ||
-          changed;
-    }
-
-    if (changed) _commit(verdictsChanged: verdictsChanged);
+    if (isAudioActive || _isRemoteReciting) return;
+    final next = ayahDone ? nextAyah : null;
+    final changed = _applyCoordinate(
+      surah: next?.$1 ?? event.surah,
+      ayah: next?.$2 ?? event.ayah,
+      leadWord: next != null ? 0 : (ayahDone ? null : event.wordInAyah + 1),
+      clearLeadWord: ayahDone && next == null,
+      source: HighlightSource.asr,
+    );
+    if (changed) _commit();
   }
 
   void applyWordVerdict(WordJudged event) {
@@ -321,21 +221,13 @@ class HighlightingController extends ChangeNotifier {
   void applyAutoReanchored(CursorReanchored event) {
     if (event.surah <= 0 || event.ayah <= 0) return;
     if (isAudioActive || _isRemoteReciting) return;
-    final int startWord = event.wordInAyah >= 0 ? event.wordInAyah : 0;
-    final bool verdictsChanged = event.isBackward
-        ? _store.clearSurahFromWord(event.surah, event.ayah, startWord)
-        : false;
-    final bool cursorChanged = _applyCoordinate(
+    final changed = _applyCoordinate(
       surah: event.surah,
       ayah: event.ayah,
-      leadWord: startWord,
-      clearLeadWord: false,
+      leadWord: event.wordInAyah >= 0 ? event.wordInAyah : 0,
       source: HighlightSource.asr,
-      updateCoordinate: true,
     );
-    if (verdictsChanged || cursorChanged) {
-      _commit(verdictsChanged: verdictsChanged);
-    }
+    if (changed) _commit();
   }
 
   void applyPageAnchor({
@@ -345,44 +237,30 @@ class HighlightingController extends ChangeNotifier {
     bool clearForward = false,
   }) {
     if (surah <= 0 || ayah <= 0) return;
-    bool verdictsChanged = false;
-    bool changed = false;
-    if (clearForward) {
-      verdictsChanged = _store.clearSurahFromAyah(surah, ayah);
-      changed = verdictsChanged;
-    }
-    if (!isAudioActive && !_isRemoteReciting) {
-      changed = _applyCoordinate(
-            surah: surah,
-            ayah: ayah,
-            leadWord: wordInAyah >= 0 ? wordInAyah : 0,
-            clearLeadWord: false,
-            source: HighlightSource.asr,
-            updateCoordinate: true,
-          ) ||
-          changed;
-    }
-    if (changed) _commit(verdictsChanged: verdictsChanged);
+    final cleared = clearForward && _store.clearFrom(surah, ayah);
+    final moved = !isAudioActive &&
+        !_isRemoteReciting &&
+        _applyCoordinate(
+          surah: surah,
+          ayah: ayah,
+          leadWord: wordInAyah >= 0 ? wordInAyah : 0,
+          source: HighlightSource.asr,
+        );
+    if (cleared || moved) _commit(verdictsChanged: cleared);
   }
 
   /// Clears highlights from `(surah, ayah)` forward and positions the recording
   /// cursor at word 0 of that ayah.
   void startRecordingAt(int surah, int ayah) {
     if (surah <= 0 || ayah <= 0) return;
-    final cleared = _store.clearSurahFromAyah(surah, ayah);
-    _audioSurah = null;
-    _audioAyah = null;
-    _isAudioPlaying = false;
-    _isAudioBuffering = false;
-    _isAudioPaused = false;
+    final cleared = _store.clearFrom(surah, ayah);
+    _forgetAudio();
     _isRemoteReciting = false;
     final moved = _applyCoordinate(
       surah: surah,
       ayah: ayah,
       leadWord: 0,
-      clearLeadWord: false,
       source: HighlightSource.asr,
-      updateCoordinate: true,
     );
     if (cleared || moved) _commit(verdictsChanged: cleared);
   }
@@ -395,7 +273,6 @@ class HighlightingController extends ChangeNotifier {
     if (packet.source == HighlightSource.audio) {
       if (packet.isAudioPlaying == false &&
           packet.isAudioBuffering == false &&
-          packet.isAudioPaused != true &&
           packet.surah == null &&
           packet.ayah == null) {
         clearAudio();
@@ -420,23 +297,12 @@ class HighlightingController extends ChangeNotifier {
         _isAudioBuffering = packet.isAudioBuffering!;
         changed = true;
       }
-      if (packet.isAudioPaused != null &&
-          _isAudioPaused != packet.isAudioPaused) {
-        _isAudioPaused = packet.isAudioPaused!;
-        changed = true;
-      }
 
       // Local audio playback must not hijack coordinate while a remote peer is reciting.
-      if (!_isRemoteReciting && (_isAudioPlaying || _isAudioBuffering)) {
-        changed = _applyCoordinate(
-              surah: packet.cursorSurah ?? packet.surah,
-              ayah: packet.cursorAyah ?? packet.ayah,
-              leadWord: packet.leadWord,
-              clearLeadWord: packet.clearLeadWord,
-              source: HighlightSource.audio,
-              updateCoordinate: packet.updateCoordinate,
-            ) ||
-            changed;
+      if (packet.updateCoordinate &&
+          !_isRemoteReciting &&
+          (_isAudioPlaying || _isAudioBuffering)) {
+        changed = _applyPacketCoordinate(packet) || changed;
       }
 
       if (changed) _commit();
@@ -464,7 +330,7 @@ class HighlightingController extends ChangeNotifier {
 
     bool verdictsChanged = packet.clearedWords.isNotEmpty;
     for (final w in packet.clearedWords) {
-      _store.clearWord(w.surah, w.ayah, w.wordInAyah);
+      _store.setWordVerdict(w.surah, w.ayah, w.wordInAyah, null);
     }
     for (final w in packet.words) {
       if (_store.setWordVerdict(
@@ -474,48 +340,28 @@ class HighlightingController extends ChangeNotifier {
     }
     changed = changed || verdictsChanged;
 
-    if (packet.markAyahCompleted &&
-        packet.surah != null &&
-        packet.surah! > 0 &&
-        packet.ayah != null &&
-        packet.ayah! > 0) {
-      if (_store.markAyahCompleted(packet.surah!, packet.ayah!)) {
-        verdictsChanged = true;
-        changed = true;
-      }
-    }
-
-    final bool allowCoordinateUpdate = packet.updateCoordinate &&
-        !(packet.source == HighlightSource.maglis && packet.isActive == false);
-    if (allowCoordinateUpdate) {
-      // Ignore ASR updates if audio playback or remote Maglis owns the live session.
-      final bool blockedAsr = packet.source == HighlightSource.asr &&
-          (isAudioActive || _isRemoteReciting);
-      if (!blockedAsr) {
-        changed = _applyCoordinate(
-              surah: packet.cursorSurah ?? packet.surah,
-              ayah: packet.cursorAyah ?? packet.ayah,
-              leadWord: packet.leadWord,
-              clearLeadWord: packet.clearLeadWord,
-              source: packet.source,
-              updateCoordinate: true,
-            ) ||
-            changed;
-      }
+    if (packet.updateCoordinate && packet.isActive != false) {
+      changed = _applyPacketCoordinate(packet) || changed;
     }
 
     if (changed) _commit(verdictsChanged: verdictsChanged);
   }
 
+  bool _applyPacketCoordinate(HighlightPacket packet) => _applyCoordinate(
+        surah: packet.surah,
+        ayah: packet.ayah,
+        leadWord: packet.leadWord,
+        clearLeadWord: packet.clearLeadWord,
+        source: packet.source,
+      );
+
   bool _applyCoordinate({
     required int? surah,
     required int? ayah,
     required int? leadWord,
-    required bool clearLeadWord,
+    bool clearLeadWord = false,
     required HighlightSource source,
-    required bool updateCoordinate,
   }) {
-    if (!updateCoordinate) return false;
     bool changed = false;
 
     final bool coordMoved =
@@ -592,16 +438,12 @@ class HighlightingController extends ChangeNotifier {
   }) {
     if (surah <= 0 || (ayah != null && ayah <= 0)) return;
     if (!preserveOtherSurahStates) {
-      _store.clearAllExceptSurah(surah);
+      _store.clearWhere((s, _) => s != surah);
     }
     if (clearTargetSurah) {
-      _store.clearSurah(surah);
+      _store.clearWhere((s, _) => s == surah);
     }
-    _audioSurah = null;
-    _audioAyah = null;
-    _isAudioPlaying = false;
-    _isAudioBuffering = false;
-    _isAudioPaused = false;
+    _forgetAudio();
     if (_activeSource == HighlightSource.audio) {
       _activeSource = HighlightSource.none;
     }
@@ -640,18 +482,18 @@ class HighlightingController extends ChangeNotifier {
     _commit();
   }
 
+  void _forgetAudio() {
+    _audioSurah = _audioAyah = null;
+    _isAudioPlaying = _isAudioBuffering = false;
+  }
+
   void clearAudio() {
     if (_audioSurah != null ||
         _audioAyah != null ||
         _isAudioPlaying ||
         _isAudioBuffering ||
-        _isAudioPaused ||
         _activeSource == HighlightSource.audio) {
-      _audioSurah = null;
-      _audioAyah = null;
-      _isAudioPlaying = false;
-      _isAudioBuffering = false;
-      _isAudioPaused = false;
+      _forgetAudio();
       if (_activeSource == HighlightSource.audio) {
         _activeSource = HighlightSource.none;
         _leadWordIndex = null;
@@ -661,9 +503,7 @@ class HighlightingController extends ChangeNotifier {
   }
 
   void clearHighlightsForwardFrom(int surah, int startAyah) {
-    if (_store.clearSurahFromAyah(surah, startAyah)) {
-      _commit(verdictsChanged: true);
-    }
+    if (_store.clearFrom(surah, startAyah)) _commit(verdictsChanged: true);
   }
 
   void clearHighlights() {
@@ -689,8 +529,6 @@ class HighlightingController extends ChangeNotifier {
       _audioAyah != null;
   bool get isAudioPlaying => _isAudioPlaying;
   bool get isAudioBuffering => _isAudioBuffering;
-  bool get isAudioPaused =>
-      _isAudioPaused && _audioSurah != null && _audioAyah != null;
   int? get audioSurah => _audioSurah;
   int? get audioAyah => _audioAyah;
 
@@ -728,8 +566,6 @@ class HighlightingController extends ChangeNotifier {
   bool isWordRead(int ayah, int wordIndex, {int? surah}) =>
       _store.isRead(surah ?? targetSurah, ayah, wordIndex);
 
-  Set<int> completedAyahsFor(int surah) => _store.completedAyahsFor(surah);
-  Set<int> get completedAyahs => _store.completedAyahsFor(targetSurah);
   bool hasAyahHighlights(int surah, int ayah) =>
       _store.hasAyahHighlights(surah, ayah);
 

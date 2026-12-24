@@ -12,11 +12,13 @@ import '../audio/quran_download_service.dart';
 import '../core/platform_utils.dart';
 import 'design/ui_style.dart';
 import 'feature_hints.dart';
+import 'widgets/app_banner.dart';
 import 'widgets/dialogs/dialog_service.dart';
 import 'widgets/dialogs/voice_search_dialog.dart';
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
 import 'meeting_screen.dart';
+import 'widgets/engine_loading_bar.dart';
 import 'widgets/mic_bar.dart';
 import '../mushaf/mushaf_view.dart';
 import '../verse_list/verse_list_view.dart';
@@ -32,6 +34,9 @@ class TrackingScreen extends StatefulWidget {
   final VoidCallback onToggleRecord;
   final VoidCallback onVoiceSearchToggle;
   final bool isLoadingEngine;
+
+  /// The take goes on, but on an engine that may still have to load.
+  final bool isChangingEngine;
   final ValueListenable<bool>? isVoiceSearchLoading;
   final ValueListenable<VoiceSearchResult?>? voiceSearchResultNotifier;
   final void Function(int surah, int ayah)? onSelectVoiceCandidate;
@@ -50,6 +55,7 @@ class TrackingScreen extends StatefulWidget {
     required this.onToggleRecord,
     required this.onVoiceSearchToggle,
     this.isLoadingEngine = false,
+    this.isChangingEngine = false,
     this.isVoiceSearchLoading,
     required this.onClearBuffer,
   });
@@ -117,14 +123,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         widget.controller.targetSurah,
       ),
     );
-    if (!PlatformCapabilities.isWeb) {
-      unawaited(
-        QuranAudioService.ensureAyahDownloaded(
-          widget.controller.targetSurah,
-          1,
-        ),
-      );
-    }
+    unawaited(AyahAudioFiles.ensure(widget.controller.targetSurah, 1));
   }
 
   @override
@@ -140,8 +139,6 @@ class _TrackingScreenState extends State<TrackingScreen>
         );
       }
       QuranAudioService.instance.stop();
-      if (widget.isRecording) widget.onToggleRecord();
-      if (widget.isVoiceSearching) widget.onVoiceSearchToggle();
       return;
     }
 
@@ -167,12 +164,6 @@ class _TrackingScreenState extends State<TrackingScreen>
           } else if (defaultTargetPlatform != TargetPlatform.iOS) {
             QuranAudioService.instance.stop();
           }
-        }
-        if (widget.isRecording) {
-          widget.onToggleRecord();
-        }
-        if (widget.isVoiceSearching) {
-          widget.onVoiceSearchToggle();
         }
       }
     }
@@ -301,14 +292,21 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (mappedPage != null) {
         AppState.instance.saveMushafPage(mappedPage);
       }
-    } else {
-      final int targetSurah = _effectiveSurah;
-      if (widget.controller.targetSurah != targetSurah) {
-        widget.controller.setCoordinate(
-          targetSurah,
-          null,
-          preserveOtherSurahStates: true,
-          clearTargetSurah: false,
+    } else if (widget.controller.activeAyah.value == null) {
+      // The list opens at the page that was read.
+      final mushaf = MushafProvider.instance;
+      final int page = AppState.instance.currentMushafPage.value;
+      final int surah = widget.controller.targetSurah;
+      final first = mushaf.getFirstAyahOnPage(page);
+      if (first != null &&
+          !mushaf.isAyahOnPage(
+            pageNumber: page,
+            surah: surah,
+            ayah: AppState.instance.resumeAyahOf(surah),
+          )) {
+        AppState.instance.saveLastPosition(
+          surah,
+          first.$1 == surah ? first.$2 : 1,
         );
       }
     }
@@ -376,7 +374,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         MushafProvider.instance.syncPositionAndPage(n, ayah ?? 1);
         if (ayah == null) _verseListKey.currentState?.showSurahStart();
         unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
-        unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
+        unawaited(AyahAudioFiles.ensure(n, 1));
 
         _lastAyah = ayah;
       },
@@ -406,7 +404,10 @@ class _TrackingScreenState extends State<TrackingScreen>
     FeatureHint.meeting: _openMeeting,
     FeatureHint.invite: _openMeeting,
     FeatureHint.download: () => unawaited(AudioDownloadDialog.show(context)),
-    FeatureHint.autoScroll: _toggleAutoScroll,
+    // Only the verse list scrolls by itself, so the Mushaf offers that first.
+    FeatureHint.autoScroll: () => AppState.instance.isMushafMode
+        ? _showSurahPicker()
+        : _toggleAutoScroll(),
     FeatureHint.hideVerses: AppState.instance.toggleBlurMode,
     FeatureHint.tajweed: _openTajweed,
   };
@@ -445,6 +446,8 @@ class _TrackingScreenState extends State<TrackingScreen>
               valueListenable: _isAutoScrolling,
               child: Positioned.fill(child: _buildVerseContent(c, app)),
               builder: (context, isAutoScrolling, verseContentChild) {
+                final bool isEngineBusy =
+                    widget.isLoadingEngine || widget.isChangingEngine;
                 return Stack(
                   fit: StackFit.expand,
                   children: [
@@ -571,16 +574,22 @@ class _TrackingScreenState extends State<TrackingScreen>
                     ValueListenableBuilder<AppBannerInfo?>(
                       valueListenable: app.bannerNotifier,
                       builder: (context, activeBanner, _) =>
-                          _buildModernBottomBanner(
-                            c,
-                            app,
-                            bottom,
-                            activeBanner,
-                          ),
+                          _buildModernBottomBanner(app, bottom, activeBanner),
                     ),
 
                     // Floating Download Progress Pill (floats cleanly ABOVE dock)
                     _buildMinimizedDownloadPill(c, app, bottom),
+
+                    if (isEngineBusy)
+                      Positioned(
+                        bottom:
+                            bottom +
+                            78 +
+                            (DockLabels.instance.value ? DockLabels.lift : 0),
+                        left: 16,
+                        right: 16,
+                        child: const Center(child: EngineLoadingBar()),
+                      ),
 
                     ValueListenableBuilder<bool>(
                       valueListenable: DockLabels.instance,
@@ -592,7 +601,9 @@ class _TrackingScreenState extends State<TrackingScreen>
                               bottom +
                               (app.isMushafMode ? 78 : 104) +
                               (labels ? DockLabels.lift : 0),
-                          place: widget.isRecording
+                          place: isEngineBusy
+                              ? null
+                              : widget.isRecording
                               ? HintPlace.reciting
                               : !MaglisController.instance.inSession
                               ? HintPlace.reading
@@ -648,12 +659,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                     horizontal: 16,
                     vertical: 9,
                   ),
-                  decoration: BoxDecoration(
-                    color: isDark ? c.surfaceHigh : c.surface,
-                    borderRadius: BorderRadius.circular(UiRadius.button),
-                    border: Border.all(color: UiFill.line(c, isDark)),
-                    boxShadow: UiShadow.floating(isDark),
-                  ),
+                  decoration: UiFill.note(c, isDark),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -695,12 +701,10 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   Widget _buildModernBottomBanner(
-    ThemeColors c,
     AppState app,
     double bottom,
     AppBannerInfo? activeBanner,
   ) {
-    final bool isDark = app.isDarkMode;
     final bool isVisible = activeBanner != null;
 
     if (activeBanner != null) {
@@ -710,18 +714,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (banner == null) {
       return const SizedBox.shrink();
     }
-
-    final Color accentColor;
-    if (banner.customColor != null) {
-      accentColor = banner.customColor!(c, isDark);
-    } else if (banner.isWarning) {
-      accentColor = c.warning;
-    } else {
-      accentColor = c.primary;
-    }
-
-    final Color iconColor = (banner.isWarning && isDark) ? c.gold : accentColor;
-    final String message = banner.message(context.l10n);
 
     return AnimatedPositioned(
       duration: UiMotion.slow,
@@ -737,48 +729,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           duration: UiMotion.normal,
           opacity: isVisible ? 1.0 : 0.0,
           child: RepaintBoundary(
-            child: Center(
-              child: GestureDetector(
-                onTap: () {
-                  app.dismissBanner();
-                },
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 460),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isDark ? c.surfaceHigh : c.surface,
-                    borderRadius: BorderRadius.circular(UiRadius.button),
-                    border: Border.all(color: UiFill.line(c, isDark)),
-                    boxShadow: UiShadow.floating(isDark),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: iconColor.withValues(alpha: 0.13),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(banner.icon, color: iconColor, size: 19),
-                      ),
-                      const SizedBox(width: 11),
-                      Flexible(
-                        child: Text(
-                          message,
-                          style: UiType.body(c.text, size: 13.5, height: 1.4),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            child: AppBannerCard(banner: banner),
           ),
         ),
       ),
@@ -866,31 +817,27 @@ class _AutoScrollFloatingButtonState extends State<_AutoScrollFloatingButton> {
           scale: _isDown ? 0.90 : 1.0,
           duration: UiMotion.instant,
           curve: Curves.easeOutCubic,
-          child: HintGlow(
-            hints: const {FeatureHint.autoScroll},
-            radius: UiRadius.pill,
-            child: AnimatedContainer(
-              duration: UiMotion.fast,
-              curve: Curves.easeOutCubic,
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: bgColor,
-                borderRadius: BorderRadius.circular(UiRadius.pill),
-                boxShadow: UiShadow.card(isDark),
-                border: Border.all(
-                  color: borderColor,
-                  width: isScroll ? 1.2 : 1.0,
-                ),
+          child: AnimatedContainer(
+            duration: UiMotion.fast,
+            curve: Curves.easeOutCubic,
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(UiRadius.pill),
+              boxShadow: UiShadow.card(isDark),
+              border: Border.all(
+                color: borderColor,
+                width: isScroll ? 1.2 : 1.0,
               ),
-              alignment: Alignment.center,
-              child: Icon(
-                isScroll
-                    ? Icons.pause_rounded
-                    : Icons.keyboard_double_arrow_down_rounded,
-                size: 20,
-                color: iconColor,
-              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              isScroll
+                  ? Icons.pause_rounded
+                  : Icons.keyboard_double_arrow_down_rounded,
+              size: 20,
+              color: iconColor,
             ),
           ),
         ),

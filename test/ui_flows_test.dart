@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,16 +8,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/core/app_state.dart';
 import 'package:the_great_quran/core/surah_names.dart';
 import 'package:the_great_quran/l10n/l10n.dart';
+import 'package:the_great_quran/maglis/maglis_controller.dart';
 import 'package:the_great_quran/ui/design/app_theme.dart';
 import 'package:the_great_quran/ui/feature_hints.dart';
 import 'package:the_great_quran/ui/meeting_screen.dart';
 import 'package:the_great_quran/ui/onboarding_screen.dart';
+import 'package:the_great_quran/ui/splash_screen.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/dialog_service.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/error_detail_dialog.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/settings_sheet.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/surah_picker_sheet.dart';
 import 'package:the_great_quran/ui/widgets/mic_bar.dart';
 import 'package:the_great_quran/verse_list/verse_row.dart';
+
+import 'fakes.dart';
 
 final AppState app = AppState.instance;
 final FeatureHints hints = FeatureHints.instance;
@@ -75,12 +81,8 @@ void main() {
       return shown;
     }
 
-    test('come back for several visits, then stop', () async {
-      expect(
-        await timesShown(FeatureHint.voiceSearch, HintPlace.reading),
-        FeatureHints.maxShows,
-      );
-      expect(FeatureHints.maxShows, greaterThan(1));
+    test('come back at every visit until they are used', () async {
+      expect(await timesShown(FeatureHint.voiceSearch, HintPlace.reading), 60);
     });
 
     test('using a feature once is enough', () async {
@@ -96,12 +98,14 @@ void main() {
       expect(hints.value, FeatureHint.yellowWord);
     });
 
-    test('auto-scroll is only suggested by the verse list', () async {
+    test('what "How to use" explains does not float over the page', () async {
       for (final hint in FeatureHint.values) {
-        if (hint != FeatureHint.autoScroll) await hints.used(hint);
+        if (hint.place != HintPlace.guide) await hints.used(hint);
       }
-      expect(await hints.offer(HintPlace.reading), isFalse);
-      expect(await hints.show(FeatureHint.autoScroll), isTrue);
+      for (final place in HintPlace.values) {
+        if (place == HintPlace.guide) continue;
+        expect(await hints.offer(place), isFalse, reason: place.name);
+      }
     });
 
     test('every feature has a place and both languages', () {
@@ -126,7 +130,7 @@ void main() {
         await hints.used(hint);
       }
       await tester.pumpWidget(
-        MaterialApp(
+        const MaterialApp(
           home: Scaffold(
             body: FeatureHintCard(
               place: HintPlace.reading,
@@ -194,6 +198,8 @@ void main() {
         ('49 882', '49882'),
         ('٤٩٨٨٢', '49882'),
         ('۴۹۸۸۲', '49882'),
+        ('৪৯৮৮২', '49882'),
+        ('४९८८२', '49882'),
         ('Join me, code: 49882.', '49882'),
         ('', null),
         ('1234', null),
@@ -201,6 +207,144 @@ void main() {
       ]) {
         expect(extractMeetingCode(raw), code, reason: raw);
       }
+    });
+
+    group('while the sheet is open', () {
+      final maglis = MaglisController.instance;
+      late FakeNetwork net;
+
+      MaglisActiveSession meeting() => MaglisActiveSession(
+            roomCode: '49882',
+            localPeerId: 'me',
+            net: net = FakeNetwork(),
+            page: 1,
+            cursor: (surah: 1, ayah: 1, word: null),
+          );
+
+      tearDown(() {
+        app.dismissBanner();
+        maglis
+          ..onPeerJoined = null
+          ..onPeerLeft = null
+          ..showSessionForTesting(null);
+        MaglisController.now = () => DateTime.now().millisecondsSinceEpoch;
+      });
+
+      testWidgets('it counts and tells who comes and goes', (tester) async {
+        final session = meeting();
+        maglis
+          ..onPeerJoined = app.showMaglisPeerJoinedBanner
+          ..onPeerLeft = app.showMaglisPeerLeftBanner
+          ..showSessionForTesting(session);
+        await tester.pumpWidget(page(MeetingScreen.open));
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        expect(find.text('1/4'), findsOneWidget);
+        final code = tester.getTopLeft(find.text('49882'));
+
+        net.participantCount = 2;
+        maglis
+          ..peerJoinedForTesting()
+          ..showSessionForTesting(session);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final joined = find.text('Someone joined the meeting');
+        expect(find.text('2/4'), findsOneWidget);
+        expect(joined.hitTestable(), findsOneWidget);
+        expect(tester.getBottomLeft(joined).dy, lessThan(code.dy));
+        expect(tester.getTopLeft(find.text('49882')), code,
+            reason: 'the sheet itself stays where it is');
+
+        await tester.tap(joined);
+        await tester.pumpAndSettle();
+        expect(joined, findsNothing);
+
+        net.participantCount = 1;
+        maglis.peerLeftForTesting('other');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('1/4'), findsOneWidget);
+        expect(
+          find.text('Someone left the meeting').hitTestable(),
+          findsOneWidget,
+        );
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(find.text('Someone left the meeting'), findsNothing);
+      });
+
+      testWidgets('it warns of a weak connection', (tester) async {
+        final session = meeting();
+        maglis.showSessionForTesting(session);
+        await tester.pumpWidget(page(MeetingScreen.open));
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        expect(find.text('Retry'), findsNothing);
+        net.hasTrouble = true;
+        maglis.showSessionForTesting(session);
+        await tester.pump();
+        expect(find.text('Retry'), findsOneWidget);
+      });
+
+      testWidgets('closed and opened again, it still knows it is starting', (
+        tester,
+      ) async {
+        int starts = 0;
+        final gate = Completer<void>();
+        maglis.onPrepareSession = () {
+          starts++;
+          return gate.future;
+        };
+        addTearDown(() => maglis.onPrepareSession = null);
+        await tester.pumpWidget(page(MeetingScreen.open));
+        Future<void> open() async {
+          await tester.tap(find.text('open'));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+        }
+
+        await open();
+        await tester.tap(find.text('New meeting'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(maglis.isStarting, isTrue);
+        expect(starts, 1);
+        Navigator.of(tester.element(find.byType(MeetingScreen))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(MeetingScreen), findsNothing);
+
+        await open();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(await maglis.startSession(), isFalse);
+        expect(starts, 1);
+
+        // Leaving meanwhile ends the start and opens the buttons again.
+        unawaited(maglis.leaveSession());
+        gate.complete();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(maglis.isStarting, isFalse);
+        expect(maglis.inSession, isFalse);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+      test('those already in the room are no news to who joins it', () {
+        int time = 1000000, told = 0;
+        MaglisController.now = () => time;
+        final session = meeting()..joinedTs = time;
+        maglis
+          ..onPeerJoined = (() => told++)
+          ..showSessionForTesting(session);
+        time += 3000;
+        maglis.peerJoinedForTesting();
+        expect(told, 0);
+        time += 6000;
+        maglis.peerJoinedForTesting();
+        expect(told, 1);
+        maglis.showSessionForTesting(meeting()); // Our own room.
+        maglis.peerJoinedForTesting();
+        expect(told, 2);
+      });
     });
 
     testWidgets('live sheet keeps its four controls and the hide button', (
@@ -341,7 +485,9 @@ void main() {
     });
   });
 
-  testWidgets('tips inside sheets return for a few visits', (tester) async {
+  testWidgets('tips inside sheets return until they are closed', (
+    tester,
+  ) async {
     Future<bool> visit() async {
       await tester.pumpWidget(
         MaterialApp(
@@ -358,10 +504,40 @@ void main() {
       return find.text(FeatureHint.startOrJoin.body(appL10n)).evaluate().isNotEmpty;
     }
 
-    for (int i = 0; i < FeatureHints.maxShows; i++) {
+    for (int i = 0; i < 5; i++) {
       expect(await visit(), isTrue);
     }
+    await tester.tap(find.byTooltip(appL10n.close));
+    await tester.pumpAndSettle();
     expect(await visit(), isFalse);
+  });
+
+  testWidgets('the splash keeps its words apart on every screen', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    for (final size in const [
+      Size(320, 480),
+      Size(390, 844),
+      Size(780, 360),
+      Size(1024, 768),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(const MaterialApp(home: SplashScreen()));
+      final title = tester.getRect(find.byWidget(SplashScreen.title));
+      final line = tester.getRect(find.byType(LinearProgressIndicator));
+      final ayah = tester.getRect(find.byWidget(SplashScreen.ayah));
+      expect(title.top, greaterThan(0), reason: '$size');
+      expect(title.bottom, lessThanOrEqualTo(line.top), reason: '$size');
+      expect(line.bottom, lessThan(ayah.top), reason: '$size');
+      expect(title.center.dx, size.width / 2);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(
+      const MaterialApp(home: SplashScreen(error: 'No files')),
+    );
+    expect(find.text('No files'), findsOneWidget);
   });
 
   testWidgets('settings keep their original entries and height', (

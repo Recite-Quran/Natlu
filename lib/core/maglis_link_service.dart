@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../main.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
 import 'platform_utils.dart';
+import 'quran_coordinate.dart';
 
 /// MaglisLinkService
 ///
@@ -34,29 +35,8 @@ class MaglisLinkService {
   static final RegExp _fragmentRoomCodeRegex =
       RegExp(r'(?:^|/)(?:m/)?(\d{5})(?:$|/|\?)');
 
-  static String _normalizeDigits(String input) {
-    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
-    const extendedArabicIndic = '۰۱۲۳۴۵۶۷۸۹';
-    final buf = StringBuffer();
-    for (final rune in input.runes) {
-      final ch = String.fromCharCode(rune);
-      final arIdx = arabicIndic.indexOf(ch);
-      if (arIdx != -1) {
-        buf.write(arIdx);
-        continue;
-      }
-      final faIdx = extendedArabicIndic.indexOf(ch);
-      if (faIdx != -1) {
-        buf.write(faIdx);
-        continue;
-      }
-      buf.write(ch);
-    }
-    return buf.toString();
-  }
-
   static String? _parseExactFiveDigits(String raw) {
-    final normalized = _normalizeDigits(raw.trim());
+    final normalized = QuranTypography.toWesternDigits(raw.trim());
     return _exactFiveDigitsRegex.hasMatch(normalized) ? normalized : null;
   }
 
@@ -87,7 +67,7 @@ class MaglisLinkService {
 
     // 4. Web Hash route format: #/48291 or #/m/48291
     if (uri.fragment.isNotEmpty) {
-      final normalizedFragment = _normalizeDigits(uri.fragment);
+      final normalizedFragment = QuranTypography.toWesternDigits(uri.fragment);
       final fragmentMatch =
           _fragmentRoomCodeRegex.firstMatch(normalizedFragment);
       if (fragmentMatch != null) {

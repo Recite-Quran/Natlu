@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,9 +19,11 @@ import 'widgets/quran_words.dart';
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
-  static const String doneKey = 'onboarding_done';
+  /// A new name shows it again, to readers of earlier versions too.
+  static const String doneKey = 'welcome_done';
 
   static Future<void> showIfNeeded(BuildContext context) async {
+    if (kIsWeb) return; // A website opens on the Quran itself.
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(doneKey) ?? false) return;
     // The first picture is a verse; have it ready instead of popping in.

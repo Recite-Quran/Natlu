@@ -194,9 +194,7 @@ abstract final class QuranInteractionService {
     required String wordText,
     required HighlightingController controller,
     bool isRecording = false,
-    VoidCallback? onWordErrorTap,
     VoidCallback? onAyahTap,
-    List<ReciterError>? overrideErrors,
   }) {
     final bool isAlreadySelected =
         controller.targetSurah == surah && controller.activeAyah.value == ayah;
@@ -206,9 +204,9 @@ abstract final class QuranInteractionService {
       wordIndex,
       surah: surah,
     );
-    final errors =
-        overrideErrors ??
-        (isYellow ? controller.wordErrors(surah, ayah, wordIndex) : null);
+    final errors = isYellow
+        ? controller.wordErrors(surah, ayah, wordIndex)
+        : null;
     final bool hasYellowError = errors != null && errors.isNotEmpty;
 
     if (hasYellowError) {
@@ -233,7 +231,6 @@ abstract final class QuranInteractionService {
         ayah: ayah,
         wordIndex: wordIndex,
       );
-      onWordErrorTap?.call();
       return;
     }
 
@@ -262,20 +259,14 @@ abstract final class QuranInteractionService {
     required HighlightingController controller,
     required bool isRecording,
     VoidCallback? onTap,
-    VoidCallback? onExplicitToggle,
   }) async {
     unawaited(FeatureHints.instance.used(FeatureHint.playAyah));
-    if (onExplicitToggle != null) {
-      onTap?.call();
-      onExplicitToggle();
-    } else {
-      await QuranAudioService.instance.toggleAyah(
-        surah: surah,
-        ayah: ayah,
-        continuous: !isRecording && !controller.isRemoteReciting,
-        onTap: onTap,
-      );
-    }
+    onTap?.call();
+    await QuranAudioService.instance.toggleAyah(
+      surah: surah,
+      ayah: ayah,
+      continuous: !isRecording && !controller.isRemoteReciting,
+    );
   }
 
   static Color resolveWordDisplayColor({

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Soft green paper matching the app's White theme background. -->
-    <color name="splash_background">#F5F4F0</color>
+    <color name="splash_background">#123640</color>
+    <!-- The page color of the White theme. -->
+    <color name="app_background">#F3F0E9</color>
 </resources>

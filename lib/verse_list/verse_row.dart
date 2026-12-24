@@ -29,8 +29,6 @@ class VerseRow extends StatefulWidget {
   final bool isRecording;
   final bool isAutoScrolling;
   final VoidCallback? onTap;
-  final VoidCallback? onWordErrorTap;
-  final VoidCallback? onAudioPlayToggle;
   final void Function(int ayah, int wordIndex, Rect globalWordRect)?
       onActiveWordPositioned;
 
@@ -41,8 +39,6 @@ class VerseRow extends StatefulWidget {
     this.isRecording = false,
     required this.isAutoScrolling,
     this.onTap,
-    this.onWordErrorTap,
-    this.onAudioPlayToggle,
     this.onActiveWordPositioned,
   });
 
@@ -416,14 +412,12 @@ class _VerseRowState extends State<VerseRow> {
     final bool isAudioBuffering = ctrl.isAyahAudioBuffering(surah, ayah);
     final bool isActive =
         !widget.isAutoScrolling && ctrl.isAyahActive(surah, ayah);
-    final bool isCompleted = ctrl.completedAyahs.contains(ayah);
 
     int hash = isActive ? 1 : 0;
     hash = hash * 31 + (isSelected ? 1 : 0);
     hash = hash * 31 + (isAudioActive ? 1 : 0);
     hash = hash * 31 + (isAudioPlaying ? 1 : 0);
     hash = hash * 31 + (isAudioBuffering ? 1 : 0);
-    hash = hash * 31 + (isCompleted ? 1 : 0);
     hash = hash * 31 + (widget.isRecording ? 1 : 0);
 
     final int currentRevision = ctrl.globalRevision.value;
@@ -439,8 +433,6 @@ class _VerseRowState extends State<VerseRow> {
     final bool hasHighlights = isActive ||
         isAudioActive ||
         _wasAudioActive ||
-        isCompleted ||
-        (widget.isRecording && isActive) ||
         ctrl.hasAyahHighlights(surah, ayah);
 
     final int wordColorsHash;
@@ -520,8 +512,6 @@ class _VerseRowState extends State<VerseRow> {
     _wasAudioActive = isAudioActive;
     final bool hasHighlights = isActive ||
         isAudioActive ||
-        (widget.isRecording && isActive) ||
-        ctrl.completedAyahsFor(surah).contains(ayah) ||
         ctrl.hasAyahHighlights(surah, ayah);
 
     if (_cachedSpans == null) {
@@ -547,7 +537,6 @@ class _VerseRowState extends State<VerseRow> {
             wordText: word,
             controller: ctrl,
             isRecording: widget.isRecording,
-            onWordErrorTap: widget.onWordErrorTap,
             onAyahTap: widget.onTap,
           );
         },
@@ -608,9 +597,7 @@ class _VerseRowState extends State<VerseRow> {
                   ),
                   child: CustomPaint(
                     painter: _cachedSpans != null &&
-                            ((isActive && widget.isRecording) ||
-                                isAudioActive ||
-                                hasHighlights)
+                            hasHighlights
                         ? _ActiveWordHighlightPainter(
                             surah: widget.verse.surah,
                             ayah: widget.verse.ayah,
@@ -677,7 +664,6 @@ class _VerseRowState extends State<VerseRow> {
                           controller: widget.controller,
                           isRecording: widget.isRecording,
                           onTap: widget.onTap,
-                          onExplicitToggle: widget.onAudioPlayToggle,
                         ),
                         child: Container(
                           key: _numberKey,
@@ -972,10 +958,7 @@ class _ActiveWordHighlightPainter extends CustomPainter {
         ) ??
         -1;
 
-    final bool isCompleted =
-        controller.completedAyahsFor(surah).contains(ayah);
     final bool hasHighlights = (activeIndex >= 0) ||
-        isCompleted ||
         controller.hasAyahHighlights(surah, ayah);
     if (!hasHighlights) return;
 

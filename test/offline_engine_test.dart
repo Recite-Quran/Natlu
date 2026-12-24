@@ -207,7 +207,6 @@ void main() {
           (3, 0), (3, 1),
         ]),
       );
-      expect(uiCtrl.completedAyahsFor(1), containsAll(<int>[1, 2, 3]));
       expect(uiCtrl.isWordRead(1, 0, surah: 1), isTrue);
       expect(uiCtrl.isWordRead(2, 0, surah: 1), isTrue);
       expect(uiCtrl.isWordRead(3, 0, surah: 1), isTrue);

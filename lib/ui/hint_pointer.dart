@@ -384,10 +384,14 @@ class _HintPointerLayerState extends State<HintPointerLayer> with HintFollower {
     if (_hint == null) return false;
     final (rect, size) = (_rect, _size);
     _measure();
-    // The reader turned the page or scrolled on: leave, do not run after them.
+    // The reader turned the page or scrolled on: point at the next one there.
     if (rect != null && _rect == null) {
-      _pointer!.dismiss();
-      return false;
+      _spot = null;
+      _measure();
+      if (_rect == null) {
+        _pointer!.dismiss();
+        return false;
+      }
     }
     if (size != _size ||
         HintFollower.hasMoved(rect?.topLeft, _rect?.topLeft) ||
@@ -504,18 +508,32 @@ class _HintPointerLayerState extends State<HintPointerLayer> with HintFollower {
               : rect == null
               ? widget.restBottom
               : size.height - rect.top + _away,
-          // Coloured, so it reads as a note and not as part of the page.
-          child: DecoratedBox(
-            decoration: ShapeDecoration(
-              gradient: UiGradient.note(app.colors, app.isDarkMode),
-              shadows: UiShadow.floating(app.isDarkMode),
-              shape: HintBeakBorder(
-                radius: widget.radius,
-                tip: rect == null ? null : x - left,
-                pointsUp: isBelow,
-              ),
+          // A tap stays on the note, a swipe still turns the page under it.
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            excludeFromSemantics: true,
+            onTap: () {},
+            child: Stack(
+              children: [
+                // Coloured, so it reads as a note and not as part of the page.
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        gradient: UiGradient.note(app.colors, app.isDarkMode),
+                        shadows: UiShadow.floating(app.isDarkMode),
+                        shape: HintBeakBorder(
+                          radius: widget.radius,
+                          tip: rect == null ? null : x - left,
+                          pointsUp: isBelow,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                widget.builder(context, hint),
+              ],
             ),
-            child: widget.builder(context, hint),
           ),
         ),
       ],

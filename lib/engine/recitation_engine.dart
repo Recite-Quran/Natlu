@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'package:quran_tarteel/quran_tarteel.dart';
 
 import '../core/page_anchor.dart';
@@ -14,6 +15,41 @@ export 'tarteel_engine.dart';
 final Expando<Future<void>> _repoLoadFutures = Expando<Future<void>>(
   'quranRepoLoad',
 );
+
+/// The Quran text, parsed away from the UI: its 6 MB would freeze the first page
+/// for a second on a slow phone.
+class BackgroundQuranRepository extends QuranRepository {
+  QuranRepository _text = QuranRepository();
+
+  @override
+  Future<void> loadAsset({
+    AssetBundle? bundle,
+    String assetKey = QuranRepository.bundledAssetPath,
+  }) async {
+    final json = await (bundle ?? rootBundle).loadString(assetKey);
+    _text = await compute(_parse, json);
+  }
+
+  static QuranRepository _parse(String json) =>
+      QuranRepository()..loadJsonString(json);
+
+  @override
+  void loadJsonString(String jsonString, {bool forceReload = false}) =>
+      _text.loadJsonString(jsonString, forceReload: forceReload);
+
+  @override
+  bool get isLoaded => _text.isLoaded;
+
+  @override
+  int get surahCount => _text.surahCount;
+
+  @override
+  List<QuranVerse> getSurah(int surah) => _text.getSurah(surah);
+
+  @override
+  QuranTrack buildRangeTrack(QuranWordKey start, QuranWordKey end) =>
+      _text.buildRangeTrack(start, end);
+}
 
 /// Coalesces concurrent [QuranRepository.loadAsset] calls per [repository]
 /// instance so startup preloading, engine setup, and background probes share
@@ -164,15 +200,12 @@ class WordJudged extends EngineEvent {
   });
 }
 
-/// The reciter jumped to this word, back or forward.
+/// The reciter jumped to this word.
 class CursorReanchored extends EngineEvent {
-  final bool isBackward;
-
   const CursorReanchored({
     required super.surah,
     required super.ayah,
     required super.wordInAyah,
-    required this.isBackward,
   });
 }
 

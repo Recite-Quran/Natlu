@@ -57,6 +57,7 @@ class MaglisNetworkEngine {
   int _beats = 0;
   int _beatsUnguarded = 0;
   bool _disposed = false;
+  Future<void>? _closing;
 
   MaglisNetworkEngine({
     required this.localPeerId,
@@ -89,7 +90,7 @@ class MaglisNetworkEngine {
       unawaited(MaglisPlatform.startBackgroundCallService());
       await _openMicrophone();
     });
-    unawaited(MaglisPlatform.setSpeaker(true));
+    unawaited(MaglisPlatform.applyPreferredSpeaker());
     if (!kIsWeb) await _within(2, _watchConnectivity);
     if (_disposed) return;
 
@@ -111,8 +112,9 @@ class MaglisNetworkEngine {
   static Future<void> _within(int seconds, Future<void> Function() work) =>
       work().timeout(Duration(seconds: seconds), onTimeout: () {});
 
-  Future<void> dispose() async {
-    if (_disposed) return;
+  Future<void> dispose() => _closing ??= _close();
+
+  Future<void> _close() async {
     _disposed = true;
     _beatTimer?.cancel();
     _networkTimer?.cancel();
@@ -244,7 +246,7 @@ class MaglisNetworkEngine {
       _sendSnapshot(link);
       // Repeated in case the first one was sent before they were listening.
       _after(const Duration(milliseconds: 350), () => _sendSnapshot(link));
-      unawaited(MaglisPlatform.setSpeaker(true));
+      unawaited(MaglisPlatform.applyPreferredSpeaker());
     }
     _ping();
     onChanged();
@@ -480,6 +482,6 @@ class MaglisNetworkEngine {
     for (final link in _links.values) {
       link.maxBitrate = _voiceBitrate;
     }
-    unawaited(MaglisPlatform.setSpeaker(true));
+    unawaited(MaglisPlatform.applyPreferredSpeaker());
   }
 }

@@ -14,7 +14,7 @@ if not "%QURANLAB_KEY%"=="" (
 ) else if exist quranlab.json (
     set "KEY_ARG=--dart-define-from-file=quranlab.json"
 )
-call flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --no-tree-shake-icons --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" %KEY_ARG%
+call flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" %KEY_ARG%
 
 echo === [3/5] Configuring Custom Service Worker and Local CanvasKit ===
 echo // Neutralized to protect custom sw.js > build\web\flutter_service_worker.js

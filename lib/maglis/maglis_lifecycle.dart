@@ -52,19 +52,16 @@ class MaglisLifecycle {
         now.difference(aloneSince) >= _aloneLimit) {
       unawaited(_maglis.leaveSession());
     } else if (defaultTargetPlatform != TargetPlatform.android) {
-      unawaited(MaglisPlatform.setSpeaker(true));
+      unawaited(MaglisPlatform.applyPreferredSpeaker());
     } else if (unmute ||
         (pausedAt != null &&
             now.difference(pausedAt) >= const Duration(seconds: 3))) {
       // Only after a real pause: this would glitch the audio on quick overlays.
-      unawaited(_restore(unmute: unmute));
+      // None waits for another: the audio system does not always answer.
+      if (unmute) unawaited(_maglis.setMicMuted(false));
+      _maglis.retryConnections();
+      unawaited(MaglisPlatform.initAudio());
     }
-  }
-
-  Future<void> _restore({required bool unmute}) async {
-    await MaglisPlatform.initAudio();
-    if (unmute && _maglis.inSession) await _maglis.setMicMuted(false);
-    _maglis.retryConnections();
   }
 
   void _watchForOthers() {

@@ -16,7 +16,7 @@ if %errorlevel% neq 0 (
 
 echo.
 echo [2/2] Deploying build\web to Cloudflare Pages project: natlu ...
-call npx --yes wrangler pages deploy build\web --project-name=natlu
+call npx --yes wrangler pages deploy build\web --project-name=natlu --branch=main
 
 if %errorlevel% equ 0 (
     echo.

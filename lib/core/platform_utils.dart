@@ -48,7 +48,7 @@ abstract final class PlatformCapabilities {
 /// which means Flutter NEVER drives [ModalRoute.secondaryAnimation] on underlying routes.
 /// This observer directly intercepts route pushes and pops, providing an instant,
 /// zero-overhead notification stream ([activeModalsNotifier]) to pause/resume
-/// background ASR visual sync and waveform tickers during modal interactions.
+/// background ASR visual sync during modal interactions.
 class AppModalRouteObserver extends NavigatorObserver {
   AppModalRouteObserver._();
   static final AppModalRouteObserver instance = AppModalRouteObserver._();

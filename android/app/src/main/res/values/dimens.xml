@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A phone on its side: the title makes room for the ayah below it. -->
+    <dimen name="splash_title_lift">100dp</dimen>
+</resources>

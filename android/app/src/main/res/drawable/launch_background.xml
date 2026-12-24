@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Branded Natlu launch screen: calm linen backdrop with the app mark centered. -->
+<!-- The first picture of SplashScreen (lib/ui/splash_screen.dart), before Flutter runs. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@color/splash_background" />
     <item>
+        <shape>
+            <gradient
+                android:angle="270"
+                android:startColor="#0D2129"
+                android:centerColor="@color/splash_background"
+                android:endColor="#2C6470" />
+        </shape>
+    </item>
+    <item android:bottom="@dimen/splash_title_lift">
         <bitmap
             android:gravity="center"
-            android:src="@mipmap/ic_launcher" />
+            android:src="@drawable/splash_title" />
+    </item>
+    <item android:bottom="60dp">
+        <bitmap
+            android:gravity="bottom|center_horizontal"
+            android:src="@drawable/splash_ayah" />
     </item>
 </layer-list>

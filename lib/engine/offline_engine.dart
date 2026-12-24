@@ -1,11 +1,36 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:recite_quran/recite_quran.dart' as rq_legacy;
 
 import 'recitation_engine.dart';
+
+/// The text of `recite_quran`, decoded away from the UI: its own class would
+/// freeze the app for seconds on a slow phone, just when a recitation begins.
+class _QuranText extends rq_legacy.QuranMetadataService {
+  Map<String, dynamic>? _json;
+
+  @override
+  Map<String, dynamic>? get rawJson => _json;
+
+  @override
+  String? get datasetRiwayah => (_json?['moshaf'] as Map?)?['rewaya'] as String?;
+
+  @override
+  Future<void> loadData() async => _json ??= await compute(
+    _decode,
+    await rootBundle.loadString(
+      'packages/recite_quran/assets/model/ordered_quran_phonemes.json',
+    ),
+  );
+
+  static Map<String, dynamic> _decode(String text) =>
+      jsonDecode(text) as Map<String, dynamic>;
+}
 
 /// Isolated legacy fallback engine — the ONLY file in Natlu that imports
 /// `recite_quran`. Connects directly to `recite_quran`'s [SherpaEngine],
@@ -249,6 +274,8 @@ class LegacyRecitationEngine extends RecitationEngine {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
     if (_sherpa.isInitialized) return;
+    // The model takes seconds to open; its text and tracker get ready meanwhile.
+    unawaited(_ensurePipelineReady().catchError((_) {}));
 
     final Future<void> initFuture;
     if (_sherpaInitFuture != null) {
@@ -293,7 +320,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (_disposed) return;
 
     if (_repo == null) {
-      final meta = rq_legacy.QuranMetadataService();
+      final meta = _QuranText();
       await readQuranData(meta.loadData);
       if (_disposed) return;
       _repo = rq_legacy.QuranRepository(meta);

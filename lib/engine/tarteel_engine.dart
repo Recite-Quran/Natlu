@@ -125,7 +125,6 @@ class TarteelRecitationEngine extends RecitationEngine {
             surah: surah,
             ayah: ayah,
             wordInAyah: wordInAyah,
-            isBackward: event.newWordIndex < event.previousWordIndex,
           ),
         );
       case AyahCompletedEvent() || TrackCompletedEvent():

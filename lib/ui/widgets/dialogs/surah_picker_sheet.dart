@@ -280,9 +280,6 @@ class _SurahBrowserState extends State<SurahBrowser> {
                     FeatureHints.instance.used(FeatureHint.readingView),
                   );
                   app.setMushafMode(enableMushaf);
-                  if (!enableMushaf) {
-                    FeatureHints.instance.suggest(FeatureHint.autoScroll);
-                  }
                   setState(() {});
                 }
               },

@@ -64,6 +64,18 @@ abstract final class QuranWordId {
   /// all peers build from the same Quran data: its letters and Tajweed rule.
   static List<(String letters, rq.TajweedRule rule)> sites(
       int id, rq.RecitationSpeed speed) {
+    if (id != _sitesOf) _sites.clear();
+    _sitesOf = id;
+    return _sites[speed] ??= _findSites(id, speed);
+  }
+
+  /// Those of the last word, whose mistakes are asked for one by one.
+  static final Map<rq.RecitationSpeed, List<(String, rq.TajweedRule)>> _sites =
+      {};
+  static int _sitesOf = none;
+
+  static List<(String, rq.TajweedRule)> _findSites(
+      int id, rq.RecitationSpeed speed) {
     final (surah, ayah, w) = at(id);
     final verse = _repo.getVerse(surah, ayah);
     final engine = TajweedEngine(recitationSpeed: speed);

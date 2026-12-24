@@ -29,7 +29,7 @@ elif [ -n "${QURANLAB_KEY:-}" ]; then
 elif [ -f quranlab.json ]; then
   KEY_ARGS+=(--dart-define-from-file=quranlab.json)
 fi
-flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --no-tree-shake-icons --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" "${KEY_ARGS[@]}"
+flutter build web --release --base-href "/" --pwa-strategy=none --no-web-resources-cdn --dart-define=RECITATION_MODEL_URL="/download-model?model=zipformer_p_arabic_v3.int8.onnx" "${KEY_ARGS[@]}"
 
 echo "=== [3/5] Configuring Custom Service Worker & Local CanvasKit ==="
 # Neutralize Flutter's default unregistering service worker stub to protect custom sw.js

@@ -8,7 +8,7 @@
     "scope": "./",
     "display": "standalone",
     "display_override": ["standalone", "window-controls-overlay"],
-    "background_color": "#f5f4f0",
+    "background_color": "#123640",
     "theme_color": "#335c86",
     "description": "استمع وتتبع تلاوة القرآن الكريم بالذكاء الاصطناعي على جهازك بدون إنترنت.",
     "orientation": "portrait-primary",

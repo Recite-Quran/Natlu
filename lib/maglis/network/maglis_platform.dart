@@ -17,8 +17,8 @@ class MaglisPlatform {
   static void Function(bool interrupted)? onAudioInterrupted;
 
   /// User's chosen speakerphone preference for the active meeting session.
-  /// Internal WebRTC / floor hooks that call [setSpeaker(true)] honor this
-  /// preference so switching to Earpiece never snaps back to Loudspeaker.
+  /// Everything else calls [applyPreferredSpeaker], so switching to Earpiece
+  /// never snaps back to Loudspeaker.
   static bool _preferredSpeakerOn = true;
   static final ValueNotifier<bool> speakerNotifier = ValueNotifier<bool>(true);
   static final ValueNotifier<bool> hasExternalOutputNotifier =
@@ -181,6 +181,7 @@ class MaglisPlatform {
             if (hasExternal) {
               if (defaultTargetPlatform == TargetPlatform.android) {
                 try {
+                  await _setEarpiece(false);
                   await Helper.clearAndroidCommunicationDevice();
                   await Helper.setAndroidAudioConfiguration(
                       _androidMediaConfig);
@@ -250,7 +251,7 @@ class MaglisPlatform {
     }
   }
 
-  static Completer<void>? _setSpeakerAction;
+  static Future<void>? _movingVoices;
   static bool? _pendingSpeakerTarget;
 
   /// Explicit user toggle from the Zoom-style Speaker On/Off control.
@@ -268,52 +269,51 @@ class MaglisPlatform {
   static Future<void> applyPreferredSpeaker() =>
       _applyHardwareSpeaker(_preferredSpeakerOn);
 
-  /// Backward-compatible speaker hook: passing `false` updates the preference;
-  /// passing `true` respects an active user Earpiece selection.
-  static Future<void> setSpeaker(bool on) async {
-    if (!on) {
-      return setUserSpeaker(false);
-    }
-    return _applyHardwareSpeaker(_preferredSpeakerOn);
+  /// Android only: the call settings below do not move the voices by themselves.
+  static Future<void> _setEarpiece(bool on) async {
+    try {
+      await _serviceChannel.invokeMethod('setEarpiece', on);
+    } catch (_) {}
   }
 
+  /// One change at a time; of those asked for meanwhile only the last counts.
   static Future<void> _applyHardwareSpeaker(bool on) async {
     if (kIsWeb) return;
     _pendingSpeakerTarget = on;
-    if (_setSpeakerAction != null && !_setSpeakerAction!.isCompleted) {
-      return _setSpeakerAction!.future;
-    }
-    final action = Completer<void>();
-    _setSpeakerAction = action;
+    await (_movingVoices ??= _moveVoices());
+  }
 
-    try {
-      while (_pendingSpeakerTarget != null) {
-        final target = _pendingSpeakerTarget!;
-        _pendingSpeakerTarget = null;
-        if (await hasExternalAudioDevice()) {
-          continue; // Never override wired headphones or Bluetooth
-        }
-        if (defaultTargetPlatform == TargetPlatform.android) {
-          if (target) {
-            // MODE_NORMAL routes automatically to loudspeaker -- do NOT call setSpeakerphoneOn(true)
-            try {
-              await Helper.clearAndroidCommunicationDevice();
-            } catch (_) {}
-            await Helper.setAndroidAudioConfiguration(_androidMediaConfig);
-          } else {
-            await Helper.setAndroidAudioConfiguration(_androidEarpieceConfig);
-            await Helper.setSpeakerphoneOn(false);
-            try {
-              await Helper.selectAudioOutput('earpiece');
-            } catch (_) {}
-          }
-        } else if (defaultTargetPlatform == TargetPlatform.iOS) {
-          await Helper.setSpeakerphoneOn(target);
-        }
-      }
-    } catch (_) {
-    } finally {
-      action.complete();
+  static Future<void> _moveVoices() async {
+    while (_pendingSpeakerTarget != null) {
+      final target = _pendingSpeakerTarget!;
+      _pendingSpeakerTarget = null;
+      try {
+        // A phone that never answers must not block the button for good.
+        await _moveVoicesTo(target).timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
+    _movingVoices = null;
+  }
+
+  static Future<void> _moveVoicesTo(bool speaker) async {
+    final hasExternal = await hasExternalAudioDevice();
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) await _setEarpiece(!speaker && !hasExternal);
+    if (hasExternal) return; // Never override wired headphones or Bluetooth.
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      await Helper.setSpeakerphoneOn(speaker);
+    } else if (isAndroid && speaker) {
+      // MODE_NORMAL routes to the loudspeaker by itself: no setSpeakerphoneOn.
+      try {
+        await Helper.clearAndroidCommunicationDevice();
+      } catch (_) {}
+      await Helper.setAndroidAudioConfiguration(_androidMediaConfig);
+    } else if (isAndroid) {
+      await Helper.setAndroidAudioConfiguration(_androidEarpieceConfig);
+      await Helper.setSpeakerphoneOn(false);
+      try {
+        await Helper.selectAudioOutput('earpiece');
+      } catch (_) {}
     }
   }
 
@@ -356,19 +356,7 @@ class MaglisPlatform {
       }
 
       final session = await AudioSession.instance;
-      await session.configure(
-        const AudioSessionConfiguration(
-          avAudioSessionCategory: AVAudioSessionCategory.playback,
-          avAudioSessionCategoryOptions:
-              AVAudioSessionCategoryOptions.duckOthers,
-          avAudioSessionMode: AVAudioSessionMode.spokenAudio,
-          androidAudioAttributes: AndroidAudioAttributes(
-            contentType: AndroidAudioContentType.music,
-            usage: AndroidAudioUsage.media,
-          ),
-          androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
-        ),
-      );
+      await session.configure(const AudioSessionConfiguration.music());
       await session.setActive(
         false,
         avAudioSessionSetActiveOptions:

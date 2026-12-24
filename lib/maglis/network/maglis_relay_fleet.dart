@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import '../../core/quran_coordinate.dart' show QuranTypography;
 import 'maglis_config.dart';
 import 'maglis_relay.dart';
 import 'maglis_signal.dart';
@@ -48,7 +49,7 @@ class MaglisRelayFleet implements MaglisSignaling {
   bool _disposed = false;
 
   MaglisRelayFleet({required String roomCode, required this.localPeerId})
-      : roomCode = normalizeArabicDigits(roomCode.trim()) {
+      : roomCode = QuranTypography.toWesternDigits(roomCode.trim()) {
     publicRelays = [
       for (final url in MaglisConfig.publicRelays)
         MaglisRelay(
@@ -314,6 +315,7 @@ class MaglisRelayFleet implements MaglisSignaling {
   @override
   void dispose() {
     _disposed = true;
+    if (_opened?.isCompleted == false) _opened!.complete();
     _checkTimer?.cancel();
     for (final relay in [...publicRelays, reserve]) {
       relay.close();

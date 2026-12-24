@@ -184,9 +184,7 @@ void main() {
     FakePlayer.holdLoad = null;
     FakePlayer.failLoad = false;
     debugDefaultTargetPlatformOverride = null;
-    audio
-      ..isMicActive = (() => false)
-      ..onPlayingChanged = null;
+    audio.isMicActive = () => false;
     await audio.stop();
     AppState.instance.dismissBanner();
   });
@@ -338,12 +336,26 @@ void main() {
       expect(banners, 2);
     });
 
-    test('the microphone hears once about every start and stop', () async {
+    test('the microphone waits from the tap to the end, played or not', () async {
       final changes = <bool>[];
-      audio.onPlayingChanged = changes.add;
+      void follow() {
+        final isBusy = audio.isPlaying || audio.isBuffering;
+        if (isBusy != (changes.lastOrNull ?? false)) changes.add(isBusy);
+      }
+
+      audio.addListener(follow);
+      addTearDown(() => audio.removeListener(follow));
       await audio.play(surah: 112, ayah: 1, continuous: false);
       await reaches('112:1 playing');
       fake.player.complete();
+      await reaches('null:null');
+      expect(changes, [true, false]);
+
+      // Stopped while it was still loading.
+      changes.clear();
+      final loading = audio.play(surah: 112, ayah: 2, continuous: false);
+      await audio.stop();
+      await loading;
       await reaches('null:null');
       expect(changes, [true, false]);
     });

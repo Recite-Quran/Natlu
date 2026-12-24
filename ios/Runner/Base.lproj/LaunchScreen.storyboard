@@ -16,13 +16,21 @@
                     <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <imageView opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" image="LaunchImage" translatesAutoresizingMaskIntoConstraints="NO" id="YRO-k0-Ey4">
-                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleToFill" image="SplashSky" translatesAutoresizingMaskIntoConstraints="NO" id="Sky-im-g01"/>
+                            <imageView opaque="NO" userInteractionEnabled="NO" contentMode="center" image="SplashTitle" translatesAutoresizingMaskIntoConstraints="NO" id="Ttl-im-g02"/>
+                            <imageView opaque="NO" userInteractionEnabled="NO" contentMode="center" image="SplashAyah" translatesAutoresizingMaskIntoConstraints="NO" id="Aya-im-g03"/>
                         </subviews>
-                        <color key="backgroundColor" red="0.9803921568627451" green="0.9725490196078431" blue="0.9607843137254902" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.070588235294117646" green="0.21176470588235294" blue="0.25098039215686274" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
                         <constraints>
-                            <constraint firstItem="YRO-k0-Ey4" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="1a2-6s-vTC"/>
-                            <constraint firstItem="YRO-k0-Ey4" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" id="4X2-HB-R7a"/>
+                            <constraint firstItem="Sky-im-g01" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="Sky-tp-c01"/>
+                            <constraint firstItem="Sky-im-g01" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="Sky-ld-c02"/>
+                            <constraint firstAttribute="trailing" secondItem="Sky-im-g01" secondAttribute="trailing" id="Sky-tr-c03"/>
+                            <constraint firstAttribute="bottom" secondItem="Sky-im-g01" secondAttribute="bottom" id="Sky-bt-c04"/>
+                            <constraint firstItem="Ttl-im-g02" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="Ttl-cx-c05"/>
+                            <constraint firstItem="Ttl-im-g02" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" priority="750" id="Ttl-cy-c06"/>
+                            <constraint firstAttribute="bottom" relation="greaterThanOrEqual" secondItem="Ttl-im-g02" secondAttribute="bottom" constant="86" id="Ttl-bt-c09"/>
+                            <constraint firstItem="Aya-im-g03" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="Aya-cx-c07"/>
+                            <constraint firstAttribute="bottom" secondItem="Aya-im-g03" secondAttribute="bottom" constant="60" id="Aya-bt-c08"/>
                         </constraints>
                     </view>
                 </viewController>
@@ -32,6 +40,8 @@
         </scene>
     </scenes>
     <resources>
-        <image name="LaunchImage" width="96" height="96"/>
+        <image name="SplashAyah" width="200" height="80"/>
+        <image name="SplashSky" width="4" height="1024"/>
+        <image name="SplashTitle" width="288" height="288"/>
     </resources>
 </document>

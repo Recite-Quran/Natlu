@@ -1,14 +1,15 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import '../core/highlighting_controller.dart';
 import '../audio/quran_audio_service.dart';
+import '../audio/quran_download_service.dart';
 import '../audio/quran_timing_service.dart';
 import '../core/app_state.dart';
+import '../engine/recitation_engine.dart' show ensureQuranRepositoryLoaded;
 import '../l10n/l10n.dart';
 import '../ui/design/ui_style.dart';
 import '../ui/widgets/dialogs/dialog_service.dart';
@@ -83,8 +84,11 @@ class VerseListViewState extends State<VerseListView>
   @override
   void initState() {
     super.initState();
-    if (!VerseRow.wordsLoaded) {
-      VerseRow.ensureWordsLoaded().then((_) {
+    if (!VerseRow.wordsLoaded || !widget.repository.isLoaded) {
+      Future.wait([
+        VerseRow.ensureWordsLoaded(),
+        ensureQuranRepositoryLoaded(widget.repository),
+      ]).then((_) {
         if (!mounted) return;
         setState(() {});
         // Rows only get their real heights now, so align to the ayah again.
@@ -95,6 +99,8 @@ class VerseListViewState extends State<VerseListView>
             isManualTap: true,
           );
         });
+      }, onError: (Object _) {
+        if (mounted) AppState.instance.showAppFilesErrorBanner();
       });
     }
     _autoScrollTicker = createTicker(_onAutoScrollTick);
@@ -286,6 +292,8 @@ class VerseListViewState extends State<VerseListView>
       return;
     }
 
+    if (ayah > _displayVerses.length) return; // Not loaded yet.
+
     final double targetAlignment =
         screenHeight > 0 ? (targetGazeY / screenHeight).clamp(0.0, 1.0) : 0.25;
 
@@ -297,6 +305,19 @@ class VerseListViewState extends State<VerseListView>
       rect: const Rect.fromLTWH(0, 0, 10, 10),
       duration: (_) => const Duration(milliseconds: 340),
       curve: (_) => Curves.easeOutCubic,
+    );
+  }
+
+  /// Keeps the ayah at the top, for the next opening and the other view.
+  void _savePlace() {
+    final int? top = _listController.visibleRange?.$1;
+    final int count = _displayVerses.length;
+    if (top == null || count == 0 || widget.isRecording) return;
+    unawaited(
+      AppState.instance.saveLastPosition(
+        widget.controller.targetSurah,
+        top.clamp(1, count),
+      ),
     );
   }
 
@@ -475,9 +496,7 @@ class VerseListViewState extends State<VerseListView>
     widget.controller.setCoordinate(newSurah, null);
     MushafProvider.instance.syncPositionAndPage(newSurah, 1);
     unawaited(QuranTimingService.instance.ensureSurahLoaded(newSurah));
-    if (!kIsWeb) {
-      unawaited(QuranAudioService.ensureAyahDownloaded(newSurah, 1));
-    }
+    unawaited(AyahAudioFiles.ensure(newSurah, 1));
 
     if (mounted) {
       setState(() {
@@ -517,6 +536,7 @@ class VerseListViewState extends State<VerseListView>
             notification.dragDetails != null) {
           _isUserDragging = true;
         } else if (notification is ScrollEndNotification) {
+          if (_isUserDragging || _isAutoScrolling) _savePlace();
           _isUserDragging = false;
         }
         return false;
@@ -566,7 +586,6 @@ class VerseListViewState extends State<VerseListView>
                         }
                         _ensureAyahVisibleSmart(v.ayah, isManualTap: true);
                       },
-                      onWordErrorTap: null,
                       onActiveWordPositioned: _maintainWordInEyeView,
                     ),
                   );

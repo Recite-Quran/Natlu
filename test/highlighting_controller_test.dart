@@ -53,31 +53,24 @@ void main() {
       final ctrl = HighlightingController();
       ctrl.setCoordinate(2, 1, notifyCoordinator: false);
 
-      ctrl.applyPacket(
-        const HighlightPacket(
-          source: HighlightSource.asr,
-          surah: 2,
-          ayah: 1,
-          cursorSurah: 2,
-          cursorAyah: 2,
-          leadWord: 0,
-          words: [
-            WordJudged(
-              surah: 2,
-              ayah: 1,
-              wordInAyah: 2,
-              verdict: WordEvaluationVerdict.correct,
-            ),
-          ],
-          markAyahCompleted: true,
-          updateCoordinate: true,
-        ),
-      );
+      ctrl
+        ..applyWordPlacement(
+          const WordPlaced(surah: 2, ayah: 1, wordInAyah: 2),
+          ayahWordCount: 3,
+          nextAyah: (2, 2),
+        )
+        ..applyWordVerdict(
+          const WordJudged(
+            surah: 2,
+            ayah: 1,
+            wordInAyah: 2,
+            verdict: WordEvaluationVerdict.correct,
+          ),
+        );
 
       expect(ctrl.targetSurah, 2);
       expect(ctrl.activeAyah.value, 2);
       expect(ctrl.wordVerdict(2, 1, 2), WordEvaluationVerdict.correct);
-      expect(ctrl.completedAyahsFor(2), contains(1));
       expect(
         ctrl.getLeadWordIndex(
           surah: 2,
@@ -106,14 +99,8 @@ void main() {
       );
 
       // Explicit ASR reanchor positions lead word mid-ayah.
-      ctrl.applyPacket(
-        const HighlightPacket(
-          source: HighlightSource.asr,
-          cursorSurah: 2,
-          cursorAyah: 11,
-          leadWord: 3,
-          updateCoordinate: true,
-        ),
+      ctrl.applyAutoReanchored(
+        const CursorReanchored(surah: 2, ayah: 11, wordInAyah: 3),
       );
       expect(
         ctrl.getLeadWordIndex(
@@ -228,7 +215,6 @@ void main() {
           surah: 1,
           ayah: 2,
           wordInAyah: 1,
-          isBackward: false,
         ),
       );
       expect(ctrl.activeAyahCoordinate, (1, 2));
@@ -236,35 +222,6 @@ void main() {
         ctrl.getLeadWordIndex(surah: 1, ayah: 2, isRecording: true),
         1,
       );
-
-      // Backward rewind clears forward verdicts from (surah, ayah, wordInAyah)
-      // while preserving earlier words.
-      ctrl.applyWordVerdict(
-        const WordJudged(
-          surah: 1,
-          ayah: 2,
-          wordInAyah: 0,
-          verdict: WordEvaluationVerdict.correct,
-        ),
-      );
-      ctrl.applyAutoReanchored(
-        const CursorReanchored(
-          surah: 1,
-          ayah: 1,
-          wordInAyah: 1,
-          isBackward: true,
-        ),
-      );
-      expect(ctrl.activeAyahCoordinate, (1, 1));
-      expect(
-        ctrl.getLeadWordIndex(surah: 1, ayah: 1, isRecording: true),
-        1,
-      );
-      expect(ctrl.wordVerdict(1, 1, 0), WordEvaluationVerdict.correct);
-      expect(ctrl.wordVerdict(1, 1, 1), isNull);
-      expect(ctrl.wordVerdict(1, 1, 2), isNull);
-      expect(ctrl.wordVerdict(1, 2, 0), isNull);
-      expect(ctrl.hasAyahHighlights(1, 2), isFalse);
 
       ctrl.applyPageAnchor(
         surah: 1,
@@ -335,7 +292,6 @@ void main() {
           surah: 1,
           ayah: 2,
           wordInAyah: 1,
-          isBackward: false,
         ),
       );
       expect(ctrl.verdictRevision, initialVerdictRev);

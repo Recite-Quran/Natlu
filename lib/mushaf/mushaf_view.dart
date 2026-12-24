@@ -81,7 +81,9 @@ class _MushafViewState extends State<MushafView>
       _open();
     } else {
       _provider.loadData().then((_) {
-        if (mounted) setState(_open);
+        if (!mounted) return;
+        if (!_provider.isReady) _app.showAppFilesErrorBanner();
+        setState(_open);
       });
     }
   }
@@ -304,6 +306,8 @@ class _MushafViewState extends State<MushafView>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _app.currentMushafPage.value = _page;
+      // The surah opened last may not be the one this page shows.
+      if (widget.controller.activeAyah.value == null) _dropAyahLeftBehind();
       _provider.preloadAdjacentPages(_page, settled: true);
     });
   }

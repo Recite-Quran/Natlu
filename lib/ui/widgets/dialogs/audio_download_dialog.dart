@@ -209,7 +209,7 @@ class _AudioDownloadDialogState extends State<AudioDownloadDialog> {
               Icon(Icons.download_done_rounded, size: 20, color: c.green)
             else
               Text(
-                _mb((QuranMetadata.getAyahCount(surah) * 95) / 1024),
+                _mb(QuranDownloadService.estimateSizeMb([surah])),
                 style: UiType.caption(c.muted, size: 13),
               ),
           ],

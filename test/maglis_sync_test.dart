@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart' as rq;
 import 'package:the_great_quran/engine/recitation_engine.dart' show WordJudged;
+import 'package:the_great_quran/maglis/maglis_controller.dart';
 import 'package:the_great_quran/maglis/maglis_packet.dart';
 
 import 'maglis_simulator.dart';
@@ -311,6 +314,50 @@ void main() {
       room.heal(b, c);
       room.settle(15000);
       expect(b.maglis.isRemoteReciting, isFalse);
+    });
+  });
+
+  test('an older release that comes late hides no newer one', () {
+    simulate((room) {
+      final [_, b] = room.join(2);
+      final time = MaglisController.now();
+      void hear(MaglisPacketType type, int ts) =>
+          b.maglis.handlePacketForTesting(MaglisPacket(
+            type: type,
+            senderId: 'a',
+            ts: ts,
+            cursor: type == MaglisPacketType.floorClaim
+                ? (surah: 112, ayah: 1, word: null)
+                : null,
+          ));
+      hear(MaglisPacketType.floorRelease, time + 20);
+      hear(MaglisPacketType.floorRelease, time + 5);
+      hear(MaglisPacketType.floorClaim, time + 10);
+      expect(b.maglis.isRemoteReciting, isFalse);
+      hear(MaglisPacketType.floorClaim, time + 30);
+      expect(b.maglis.isRemoteReciting, isTrue);
+    });
+  });
+
+  test('leaving twice at once leaves once, and both wait for it', () {
+    simulate((room) {
+      final [a, b] = room.join(2);
+      int stopped = 0, ended = 0, left = 0;
+      a.maglis
+        ..onBeforeSessionDisposed = () async {
+          stopped++;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        ..onSessionEnded = () => ended++;
+      for (int i = 0; i < 2; i++) {
+        unawaited(a.maglis.leaveSession().then((_) => left++));
+      }
+      room.settle(50);
+      expect((stopped, ended, left), (1, 0, 0));
+      room.settle(10000);
+      expect((stopped, ended, left), (1, 1, 2));
+      expect(a.maglis.isLeaving, isFalse);
+      expect(b.left, ['a']);
     });
   });
 

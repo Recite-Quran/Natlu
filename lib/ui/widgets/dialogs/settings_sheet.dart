@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -228,28 +229,30 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: () => LanguageDialog.show(context),
           trailing: _value(app.lang.nativeName, c),
         ),
-        QuranDownloadTile(c: c, isDark: isDark),
+        // A browser cannot keep the recordings.
+        if (!kIsWeb) QuranDownloadTile(c: c, isDark: isDark),
       ],
       if (!app.isMushafMode)
         [
           FontSliderTile(c: c, app: app),
           AutoScrollSliderTile(c: c, app: app),
         ],
-      // TEMPORARY: for testing the offline engine. Not translated on purpose.
-      [
-        SettingTile(
-          icon: Icons.bug_report_outlined,
-          title: 'Force offline engine (test)',
-          c: c,
-          onTap: () => app.forceFallbackNotifier.value =
-              !app.forceFallbackNotifier.value,
-          trailing: Switch(
-            value: app.forceFallbackNotifier.value,
-            activeTrackColor: c.primary,
-            onChanged: (on) => app.forceFallbackNotifier.value = on,
+      // For testing the offline engine; the released app does not have it.
+      if (!kReleaseMode)
+        [
+          SettingTile(
+            icon: Icons.bug_report_outlined,
+            title: 'Force offline engine (test)',
+            c: c,
+            onTap: () => app.forceFallbackNotifier.value =
+                !app.forceFallbackNotifier.value,
+            trailing: Switch(
+              value: app.forceFallbackNotifier.value,
+              activeTrackColor: c.primary,
+              onChanged: (on) => app.forceFallbackNotifier.value = on,
+            ),
           ),
-        ),
-      ],
+        ],
     ];
   }
 
@@ -350,7 +353,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   'autoScrollSpeed',
                   'has_chosen_speed',
                   'fontSize',
-                  'tajweed_has_custom_config',
                   'tajweed_check_madd',
                   'tajweed_check_tashkeel',
                   'tajweed_check_ghunnah',
@@ -367,12 +369,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 }
                 await FeatureHints.instance.reset();
                 await DockLabels.instance.reset();
-                if (context.mounted) {
-                  await app.load();
-                  if (context.mounted) {
-                    Navigator.of(context).pop();
-                    app.showSettingsResetBanner();
-                  }
+                await app.load();
+                if (!context.mounted) return;
+                final navigator = Navigator.of(context)..pop();
+                app.showSettingsResetBanner();
+                if (navigator.mounted) {
+                  await OnboardingScreen.showIfNeeded(navigator.context);
                 }
               },
             ),

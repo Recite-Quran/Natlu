@@ -1,9 +1,12 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PaintingContextCallback;
 import 'package:flutter/scheduler.dart';
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
 import '../core/highlighting_controller.dart';
+import '../core/platform_utils.dart';
 import '../ui/design/ui_style.dart' show UiRadius;
 import '../ui/feature_hints.dart';
 import '../ui/hint_pointer.dart';
@@ -40,6 +43,12 @@ class _MushafPageState extends State<MushafPage>
   QvpPage? _page;
   bool _isLoading = false;
   final QvpViewController _view = QvpViewController();
+
+  /// The text as a finished picture. A slow phone needs 60 ms to draw the
+  /// outlines of a page, and every frame of a swipe would draw them again.
+  final SnapshotController _picture = SnapshotController(
+    allowSnapshotting: PlatformCapabilities.isAndroid,
+  );
   late final Listenable _reader = Listenable.merge([
     widget.live.page,
     widget.live.window,
@@ -59,6 +68,7 @@ class _MushafPageState extends State<MushafPage>
     super.initState();
     _reader.addListener(_onReaderMoved);
     _hintSpots.forEach(FeatureHints.instance.addSpot);
+    _view.addListener(_picture.clear);
     if (_isDue) _load();
   }
 
@@ -72,7 +82,9 @@ class _MushafPageState extends State<MushafPage>
   void dispose() {
     _reader.removeListener(_onReaderMoved);
     _hintSpots.forEach(FeatureHints.instance.removeSpot);
+    _page?.removeListener(_picture.clear);
     _view.dispose();
+    _picture.dispose();
     super.dispose();
   }
 
@@ -91,6 +103,8 @@ class _MushafPageState extends State<MushafPage>
   void _onReaderMoved() {
     if (!mounted) return;
     updateKeepAlive();
+    // The memory of a picture is only spent on pages a swipe can reach.
+    if (_distance > 1 && widget.live.window.value.atRest) _picture.clear();
     if (_isLoading || !_isDue || !(_page?.isDisposed ?? true)) return;
     // A resize can end a scroll while the tree is being laid out.
     if (SchedulerBinding.instance.schedulerPhase ==
@@ -103,15 +117,20 @@ class _MushafPageState extends State<MushafPage>
 
   void _load() {
     final provider = MushafProvider.instance;
-    _page = provider.getCachedPage(widget.number);
-    if (_page case final page?) return widget.onReady(page);
+    if (provider.getCachedPage(widget.number) case final page?) {
+      return _show(page);
+    }
     _isLoading = true;
     provider.getPage(widget.number).then((page) {
       _isLoading = false;
       if (!mounted || page == null || page.isDisposed) return;
-      widget.onReady(page);
-      setState(() => _page = page);
+      setState(() => _show(page));
     });
+  }
+
+  void _show(QvpPage page) {
+    _page = page..addListener(_picture.clear);
+    widget.onReady(page);
   }
 
   // ── Hints and taps ──
@@ -206,19 +225,24 @@ class _MushafPageState extends State<MushafPage>
         Listener(
           // The page reports what was tapped, but not where.
           onPointerUp: (e) => _tapX = e.localPosition.dx,
-          child: QvpPageView(
-            page: page,
-            controller: _view,
-            panZoomEnabled: false,
-            selectionEnabled: false,
-            layout: MushafProvider.mushafLayout,
-            hitMaxDistance: 28.0,
-            paper: null,
-            paperShadow: false,
-            defaultInk: colors.text,
-            onSwipe: null, // the pager turns the pages
-            onWordTap: (_, hit) => _onTap(page, hit),
-            onDecorationTap: (_, hit) => _onTap(page, hit),
+          child: SnapshotWidget(
+            controller: _picture,
+            painter: _picturePainter,
+            autoresize: true,
+            child: QvpPageView(
+              page: page,
+              controller: _view,
+              panZoomEnabled: false,
+              selectionEnabled: false,
+              layout: MushafProvider.mushafLayout,
+              hitMaxDistance: 28.0,
+              paper: null,
+              paperShadow: false,
+              defaultInk: colors.text,
+              onSwipe: null, // the pager turns the pages
+              onWordTap: (_, hit) => _onTap(page, hit),
+              onDecorationTap: (_, hit) => _onTap(page, hit),
+            ),
           ),
         ),
         _layer(MushafOverlay(page, _view, live, colors)),
@@ -237,6 +261,8 @@ class _MushafPageState extends State<MushafPage>
       ],
     );
   }
+
+  static final _PicturePainter _picturePainter = _PicturePainter();
 
   static Widget _layer(MushafLayer painter) => Positioned.fill(
     child: IgnorePointer(
@@ -306,4 +332,41 @@ class _MushafPageState extends State<MushafPage>
       height,
     );
   }
+}
+
+/// Draws the picture of a page pixel for pixel, so that it is as sharp as the
+/// text itself.
+class _PicturePainter extends SnapshotPainter {
+  /// Keeps an edge that falls between two pixels from going either way.
+  static const double _nudge = 0.01;
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    PaintingContextCallback painter,
+  ) => painter(context, offset);
+
+  @override
+  void paintSnapshot(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    ui.Image image,
+    Size sourceSize,
+    double pixelRatio,
+  ) {
+    final pixels = Size(image.width.toDouble(), image.height.toDouble());
+    context.canvas.drawImageRect(
+      image,
+      Offset.zero & pixels,
+      offset.translate(_nudge / pixelRatio, _nudge / pixelRatio) &
+          pixels / pixelRatio,
+      Paint()..filterQuality = FilterQuality.none,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PicturePainter old) => false;
 }

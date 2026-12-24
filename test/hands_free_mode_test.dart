@@ -132,7 +132,7 @@ void main() {
     }
     ctrl.applyAutoReanchored(
       const CursorReanchored(
-        surah: 2, ayah: 10, wordInAyah: 0, isBackward: false,
+        surah: 2, ayah: 10, wordInAyah: 0,
       ),
     );
     // The recitation itself goes on to the next page.

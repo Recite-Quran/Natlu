@@ -148,7 +148,6 @@ void main() {
         for (final (hint, recording, maglis) in const [
           (FeatureHint.recite, false, false),
           (FeatureHint.voiceSearch, false, false),
-          (FeatureHint.readingView, false, false),
           (FeatureHint.meeting, false, false),
           (FeatureHint.download, false, false),
           (FeatureHint.hideVerses, true, false),
@@ -485,7 +484,7 @@ void main() {
   });
 
   group('hints do not come back', () {
-    /// How often [hint] shows over many openings of the app.
+    /// How often [hint] shows over five openings of the app.
     Future<int> timesShown(
       FeatureHint hint, [
       Future<void> Function()? then,
@@ -501,27 +500,47 @@ void main() {
       return shown;
     }
 
-    test('after close or one use; ignored ones return once', () async {
+    test('after close or one use, but being seen changes nothing', () async {
       const hint = FeatureHint.playAyah;
-      expect(await timesShown(hint, () async => hints.close(hint)), 1);
+      expect(await timesShown(hint, () => hints.close(hint)), 1);
       await hints.reset();
       expect(await timesShown(hint, () => hints.used(hint)), 1);
       await hints.reset();
       await hints.used(hint);
       expect(await timesShown(hint), 0);
       await hints.reset();
-      expect(await timesShown(hint), FeatureHints.maxShows);
+      expect(await timesShown(hint), 5);
     });
 
-    test('and each place offers one until the app opens again', () async {
+    test('and using one never costs another', () async {
       expect(await hints.offer(HintPlace.reading), isTrue);
+      expect(hints.value, FeatureHint.recite);
+      await hints.used(FeatureHint.recite);
+      expect(await hints.offer(HintPlace.reading), isTrue);
+      expect(hints.value, FeatureHint.playAyah);
+      await hints.close(FeatureHint.playAyah);
+      expect(await hints.offer(HintPlace.reading), isTrue);
+      expect(hints.value, FeatureHint.playWord);
       hints.dismiss();
-      expect(await hints.offer(HintPlace.reading), isFalse);
-      expect(await hints.offer(HintPlace.reciting), isTrue);
-      hints.dismiss();
+      expect(hints.isNeeded(FeatureHint.playWord), isTrue);
     });
 
-    testWidgets('and leave when the page is turned', (tester) async {
+    testWidgets('the next one comes by itself, and stays', (tester) async {
+      app.setLanguage(AppLanguage.en);
+      await tester.pumpWidget(host(reading(HintPlace.reading)));
+      await tester.pump(const Duration(seconds: 3));
+      await settle(tester);
+      expect(hints.value, FeatureHint.recite);
+      await tester.pump(const Duration(minutes: 5));
+      expect(hints.value, FeatureHint.recite);
+      await tester.tap(find.byTooltip(appL10n.close));
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 3));
+      expect(hints.value, FeatureHint.playAyah);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('and point on when the page is turned', (tester) async {
       final pages = PageController();
       addTearDown(pages.dispose);
       const hint = FeatureHint.playAyah;
@@ -560,8 +579,52 @@ void main() {
       for (final page in [1, 2]) {
         pages.jumpToPage(page);
         await settle(tester);
-        expect(hints.value, isNull);
+        expect(hints.value, hint);
+        expect(note(tester).tip.dx, greaterThan(0));
       }
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('and a note passes on swipes, but no taps', (tester) async {
+      int taps = 0;
+      final pages = PageController();
+      addTearDown(pages.dispose);
+      app.setLanguage(AppLanguage.en);
+      await tester.pumpWidget(
+        host(
+          Scaffold(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                GestureDetector(
+                  onTap: () => taps++,
+                  child: PageView(
+                    controller: pages,
+                    children: const [ColoredBox(color: Colors.white), Card()],
+                  ),
+                ),
+                const FeatureHintCard(place: HintPlace.reading),
+              ],
+            ),
+          ),
+        ),
+      );
+      const hint = FeatureHint.playAyah;
+      await hints.show(hint);
+      await settle(tester);
+      await tester.tap(find.text(hint.body(appL10n)), warnIfMissed: false);
+      expect(taps, 0);
+      await tester.fling(
+        find.text(hint.body(appL10n)),
+        const Offset(-300, 0),
+        2000,
+        warnIfMissed: false,
+      );
+      await settle(tester);
+      expect(pages.page!.round(), 1);
+      expect(hints.value, hint);
+      await tester.tapAt(const Offset(20, 20));
+      expect(taps, 1);
       await tester.pumpWidget(const SizedBox());
     });
 

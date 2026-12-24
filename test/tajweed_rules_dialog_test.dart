@@ -15,7 +15,9 @@ void main() {
     app.setLanguage(AppLanguage.en);
     app.setMode(AppMode.tajweed);
     app.setUsingFallback(false);
-    app.setTajweedConfig(AppState.defaultTajweedConfig);
+    app.setTajweedConfig(
+      AppState.defaultTajweedConfig.copyWith(checkTashkeel: true),
+    );
     app.setMatchingStrictness(MatchingStrictness.general);
   });
 

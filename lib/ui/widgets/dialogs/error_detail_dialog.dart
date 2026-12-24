@@ -84,7 +84,7 @@ class ErrorDetailDialog extends StatelessWidget {
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-              child: Container(
+              child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: UiFill.card(c, isDark),
                   borderRadius: BorderRadius.circular(UiRadius.card),
@@ -110,7 +110,7 @@ class ErrorDetailDialog extends StatelessWidget {
   Widget _buildListenButton(ThemeColors c, AppLocalizations l10n) {
     final audio = QuranAudioService.instance;
     return ListenableBuilder(
-      listenable: audio.progressListenable,
+      listenable: audio,
       builder: (context, _) {
         final bool isPlaying =
             audio.isPlaying &&
