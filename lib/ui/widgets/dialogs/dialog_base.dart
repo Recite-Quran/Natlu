@@ -315,6 +315,10 @@ class AppDialog extends StatelessWidget {
   /// Otherwise heading and content scroll together. The buttons never move.
   final bool pinned;
 
+  /// One height whatever the content, as far as the screen allows. A dialog
+  /// that then changes its [title] fades from one view to the other.
+  final double? height;
+
   const AppDialog({
     super.key,
     this.icon,
@@ -326,6 +330,7 @@ class AppDialog extends StatelessWidget {
     this.secondaryAction,
     this.customActions,
     this.pinned = false,
+    this.height,
   });
 
   static const EdgeInsets _side = EdgeInsets.symmetric(horizontal: 24);
@@ -388,6 +393,29 @@ class AppDialog extends StatelessWidget {
             ],
           ],
         );
+        final view = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              fit: height == null ? FlexFit.loose : FlexFit.tight,
+              child: pinned
+                  ? body
+                  : SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: body,
+                    ),
+            ),
+            if (customActions != null || primaryAction != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                child:
+                    customActions ??
+                    _Actions(primaryAction!, secondaryAction),
+              ),
+            const SizedBox(height: 20),
+          ],
+        );
         return Directionality(
           textDirection: app.lang.direction,
           child: Dialog(
@@ -408,28 +436,19 @@ class AppDialog extends StatelessWidget {
                   ? DialogTokens.borderSide(c, true)
                   : BorderSide.none,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Flexible(
-                  child: pinned
-                      ? body
-                      : SingleChildScrollView(
-                          physics: const ClampingScrollPhysics(),
-                          child: body,
-                        ),
-                ),
-                if (customActions != null || primaryAction != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                    child:
-                        customActions ??
-                        _Actions(primaryAction!, secondaryAction),
+            child: height == null
+                ? view
+                : AnimatedSwitcher(
+                    duration: UiMotion.slow,
+                    // The old view is gone before the new one shows.
+                    switchInCurve: const Interval(0.4, 1, curve: Curves.easeOut),
+                    switchOutCurve: const Interval(0.6, 1),
+                    child: SizedBox(
+                      key: ValueKey(title),
+                      height: height,
+                      child: view,
+                    ),
                   ),
-                const SizedBox(height: 20),
-              ],
-            ),
           ),
         );
       },

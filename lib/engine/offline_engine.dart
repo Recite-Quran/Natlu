@@ -64,12 +64,31 @@ class LegacyRecitationEngine extends RecitationEngine {
   int _targetEpoch = 0;
   List<rq_legacy.ContinuousQuranWord> _surahWords = const [];
 
+  late final PageAnchorCoordinator<rq_legacy.TranscriptionResult> _pageAnchor =
+      PageAnchorCoordinator(
+    wordsOf: _pageWords,
+    isSound: (code) => _sounds[code] ??= rq_legacy.PhoneticSearch
+        .normalizeQuery(String.fromCharCode(code))
+        .isNotEmpty,
+    istiadha: 'ءعۥذبلاهمنشيطانرجۦم',
+  );
+  final Map<int, bool> _sounds = {};
+
+  /// What the running stream began with before the recitation that was found.
+  String _livePrefix = '';
+
+  /// While the surah that was found is loading, the newest transcript waits.
+  rq_legacy.TranscriptionResult? _heldTranscript;
+
   bool _expectingNewSegment = false;
   String _lastProcessedText = '';
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
   final _eventCtrl = StreamController<EngineEvent>.broadcast();
+  final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
+    sync: true,
+  );
   final _searchLoadingCtrl = StreamController<bool>.broadcast();
   final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
@@ -123,8 +142,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   Stream<EngineEvent> get onRecitationEvent => _eventCtrl.stream;
   @override
-  Stream<PageAnchorEvent> get onPageAnchored =>
-      const Stream<PageAnchorEvent>.empty();
+  Stream<PageAnchorEvent> get onPageAnchored => _pageAnchorCtrl.stream;
   @override
   Stream<bool> get onSearchLoadingChanged => _searchLoadingCtrl.stream;
   @override
@@ -135,11 +153,90 @@ class LegacyRecitationEngine extends RecitationEngine {
   VoiceSearchResult? get currentSearchResult => _currentSearchResult;
 
   @override
-  bool get isPageAnchorArmed => false;
+  bool get isPageAnchorArmed => _pageAnchor.isArmed;
+
+  /// `recite_quran` can only follow a surah from a given word. The words of the
+  /// page are compared here, and it is started at the one that was found.
   @override
-  void armPageAnchor(PageAnchorScope scope) {}
+  void armPageAnchor(PageAnchorScope scope) {
+    if (_disposed) return;
+    ++_targetEpoch; // a target still loading must not take over
+    _pageAnchor.arm(scope);
+    unawaited(_ensurePipelineReady().catchError(_reportError));
+  }
+
   @override
-  void cancelPageAnchor() {}
+  void cancelPageAnchor() => _pageAnchor.disarm();
+
+  Iterable<PageWord>? _pageWords(PageAnchorScope scope) {
+    final repo = _repo;
+    if (repo == null || !_isolateStarted) return null;
+    return [
+      for (final surah in {for (final (surah, _) in scope.ayahs) surah})
+        for (final w in repo.getSurahWords(surah))
+          if (scope.contains(surah, w.ayah))
+            (
+              surah: surah,
+              ayah: w.ayah,
+              wordInAyah: w.wordInAyah,
+              phonemes: w.phoneme,
+            ),
+    ];
+  }
+
+  void _searchPage(rq_legacy.TranscriptionResult res) {
+    final found = _pageAnchor.evaluate(
+      res,
+      epoch: res.streamEpoch,
+      phonemes: res.tokens.join(),
+      isFinal: res.isFinal,
+    );
+    if (found == null) return;
+    final target = found.target;
+    _pageAnchorCtrl.add(target);
+    final int seq = ++_targetEpoch;
+    _trackingActive = true;
+    // The stream always holds all of it: its last transcript is enough.
+    _heldTranscript = found.replayTranscripts.last;
+    unawaited(
+      _applyTargetCoordinate(
+        surah: target.surah,
+        ayah: target.ayah,
+        wordInAyah: target.wordInAyah,
+        seq: seq,
+        keepStream: true,
+      ).then<void>((_) {
+        final held = _heldTranscript;
+        if (_disposed || seq != _targetEpoch || held == null) return;
+        _heldTranscript = null;
+        _livePrefix = found.livePrefix;
+        _track(_withoutLivePrefix(held));
+      }).catchError(_reportError),
+    );
+  }
+
+  /// [res] without what was said before the ayah was found.
+  rq_legacy.TranscriptionResult _withoutLivePrefix(
+    rq_legacy.TranscriptionResult res,
+  ) {
+    if (_livePrefix.isEmpty) return res;
+    if (!res.tokens.join().startsWith(_livePrefix)) {
+      _livePrefix = '';
+      return res;
+    }
+    int skip = 0;
+    for (int chars = 0; chars < _livePrefix.length; skip++) {
+      chars += res.tokens[skip].length;
+    }
+    return rq_legacy.TranscriptionResult(
+      text: res.tokens.skip(skip).join(),
+      isFinal: res.isFinal,
+      startTime: res.startTime,
+      tokens: res.tokens.sublist(skip),
+      timestamps: res.timestamps.skip(skip).toList(),
+      streamEpoch: res.streamEpoch,
+    );
+  }
 
   @override
   Future<bool> isModelCached() => _sherpa.isModelCached();
@@ -299,6 +396,13 @@ class LegacyRecitationEngine extends RecitationEngine {
   void resetBuffer() {
     if (_disposed) return;
     _sherpa.resetBuffer();
+    _pageAnchor.resetBuffers();
+    _heldTranscript = null;
+    _forgetTranscript();
+  }
+
+  void _forgetTranscript() {
+    _livePrefix = '';
     _tokenProcessor.reset();
     _lastProcessedText = '';
     _expectingNewSegment = true;
@@ -311,6 +415,11 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   Future<void> finishTake() async {
     if (_disposed || !_trackingActive || !isInitialized) return;
+    if (_pageAnchor.isArmed) {
+      // No ayah was found, so there is nothing to score.
+      finalize();
+      return;
+    }
     transcribe(Int16List(_tailSamples));
     await Future<void>.delayed(_tailAnswerTime);
   }
@@ -318,6 +427,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   void setTarget({required int surah, int? ayah, int wordInAyah = 0}) {
     if (_disposed || surah < 1 || surah > 114) return;
+    cancelPageAnchor();
     final int nextAyah = (ayah != null && ayah > 0) ? ayah : 1;
     final int seq = ++_targetEpoch;
     _trackingActive = true;
@@ -343,6 +453,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     required int ayah,
     required int seq,
     int wordInAyah = 0,
+    bool keepStream = false,
   }) async {
     await _ensurePipelineReady();
     if (_disposed || seq != _targetEpoch) return;
@@ -351,7 +462,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (repo == null || !_isolateStarted) return;
 
     if (_targetSurah == surah && _surahWords.isNotEmpty) {
-      _jumpWithinLoadedSurah(surah, ayah, wordInAyah);
+      _jumpWithinLoadedSurah(surah, ayah, wordInAyah, keepStream: keepStream);
       return;
     }
 
@@ -379,7 +490,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     _furthestWord = startGlobalWord - 1;
     _surahWords = words;
 
-    resetBuffer();
+    keepStream ? _forgetTranscript() : resetBuffer();
     _isolate.setSurahReference(
       fullPhonemes,
       boundaries,
@@ -399,7 +510,12 @@ class LegacyRecitationEngine extends RecitationEngine {
   ) =>
       (ayah > 1 ? repo.getAyahStartGlobalIndex(surah, ayah) : 0) + wordInAyah;
 
-  void _jumpWithinLoadedSurah(int surah, int ayah, int wordInAyah) {
+  void _jumpWithinLoadedSurah(
+    int surah,
+    int ayah,
+    int wordInAyah, {
+    bool keepStream = false,
+  }) {
     final repo = _repo;
     if (repo == null || !_isolateStarted) return;
     final int clampedAyah = ayah > 0 ? ayah : 1;
@@ -408,13 +524,14 @@ class LegacyRecitationEngine extends RecitationEngine {
     _targetAyah = clampedAyah;
     _currentAyahHint = clampedAyah;
     _furthestWord = startGlobalWord - 1;
-    resetBuffer();
+    keepStream ? _forgetTranscript() : resetBuffer();
     _isolate.jumpToWord(startGlobalWord);
   }
 
   @override
   void finalize() {
     if (_disposed) return;
+    cancelPageAnchor();
     _trackingActive = false;
     resetBuffer();
   }
@@ -463,6 +580,7 @@ class LegacyRecitationEngine extends RecitationEngine {
 
   @override
   Future<void> startSearch() async {
+    cancelPageAnchor();
     if (_repo == null) {
       await _ensurePipelineReady();
       if (_disposed) return;
@@ -497,6 +615,16 @@ class LegacyRecitationEngine extends RecitationEngine {
       _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
     }
 
+    if (_pageAnchor.isArmed) {
+      _searchPage(res);
+    } else if (_heldTranscript != null) {
+      _heldTranscript = res;
+    } else {
+      _track(_withoutLivePrefix(res));
+    }
+  }
+
+  void _track(rq_legacy.TranscriptionResult res) {
     if (!_trackingActive ||
         !_isolateStarted ||
         _targetSurah == 0 ||
@@ -607,20 +735,21 @@ class LegacyRecitationEngine extends RecitationEngine {
   }
 
   /// Whether [config] enables any rule that the offline `recite_quran`
-  /// fallback evaluates (`tashkeel`, `letterSwap`, `madd`, `ghunnah`, `shaddah`).
+  /// fallback evaluates (`letterSwap`, `madd`, `ghunnah`, `shaddah`).
   ///
   /// Notably excludes Qalqalah and plain-letter prolongation (`plainLetters`),
-  /// which `recite_quran` does not evaluate.
+  /// which `recite_quran` does not evaluate, and tashkeel, which it does not
+  /// judge reliably.
   @visibleForTesting
   static bool hasAnySupportedFallbackCheck(TajweedConfig config) =>
-      config.checkTashkeel ||
       config.checkLetterSwap ||
       config.checkMadd ||
       config.checkGhunnah ||
       config.checkShaddah;
 
   /// Returns `true` if [error] belongs to a Tajweed/pronunciation rule
-  /// currently enabled in [config].
+  /// currently enabled in [config]. Tashkeel never does, see
+  /// [hasAnySupportedFallbackCheck].
   @visibleForTesting
   static bool isErrorEnabledForConfig(
     ReciterError error,
@@ -629,7 +758,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (!config.isAnyCheckEnabled) return false;
     switch (error.errorType) {
       case ErrorCategory.tashkeel:
-        return config.checkTashkeel;
+        return false;
       case ErrorCategory.normal:
         return config.checkLetterSwap;
       case ErrorCategory.tajweed:

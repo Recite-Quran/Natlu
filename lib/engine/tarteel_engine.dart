@@ -14,7 +14,16 @@ class TarteelRecitationEngine extends RecitationEngine {
   final AppSdkRunner _sdk;
   final QuranScorer _scorer;
   final VoiceSearchController _search;
-  final PageAnchorCoordinator _pageAnchor;
+  late final PageAnchorCoordinator<TranscriptionResult> _pageAnchor =
+      PageAnchorCoordinator(
+    wordsOf: _pageWords,
+    isSound: (_) => true,
+    istiadha: _istiadha,
+  );
+  final String _istiadha;
+
+  /// What the running stream began with before the recitation that was found.
+  ({int epoch, String text})? _livePrefix;
 
   final _transcriptCtrl =
       StreamController<({String text, bool isFinal})>.broadcast();
@@ -56,15 +65,10 @@ class TarteelRecitationEngine extends RecitationEngine {
           ignorePrefixes: ignoreSearchPrefixes,
           enableDebugLogs: initialConfig.enableDebugLogs,
         ),
-        _pageAnchor = PageAnchorCoordinator(
-          repository: repository,
-          ignorePrefixes: ignoreSearchPrefixes,
-          enableDebugLogs: initialConfig.enableDebugLogs,
-        ) {
+        _istiadha = ignoreSearchPrefixes.firstOrNull ?? '' {
     _logSubs.addAll([
       _scorer.onLog.listen(_emitPackageLog),
       _search.onLog.listen(_emitPackageLog),
-      _pageAnchor.onLog.listen(_emitPackageLog),
     ]);
     _scorerEventSub = _scorer.onEvent.listen(
       _onScorerEvent,
@@ -138,26 +142,64 @@ class TarteelRecitationEngine extends RecitationEngine {
     }
 
     if (_pageAnchor.isArmed) {
-      unawaited(_applyResolvedAnchor(_pageAnchor.evaluateDiscovery(res)));
+      if (!repository.isLoaded || !_scorer.isInitialized) return;
+      final found = _pageAnchor.evaluate(
+        res,
+        epoch: res.streamEpoch,
+        phonemes: extractPhonemes(res),
+        isFinal: res.isFinal,
+      );
+      if (found != null) _applyAnchorResolution(found);
       return;
     }
 
     if (_scorer.isInitialized) {
-      _scorer.feedTranscript(res);
+      _scorer.feedTranscript(_withoutLivePrefix(res));
     }
   }
 
-  Future<void> _applyResolvedAnchor(
-    Future<PageAnchorResolution?> pending,
-  ) async {
-    final resolution = await pending;
-    if (_disposed || resolution == null) return;
-    _applyAnchorResolution(resolution);
+  Iterable<PageWord>? _pageWords(PageAnchorScope scope) => !repository.isLoaded
+      ? null
+      : [
+          for (final (surah, ayah) in scope.ayahs)
+            for (final (i, word)
+                in repository.getVerse(surah, ayah).phonemeWords.indexed)
+              (surah: surah, ayah: ayah, wordInAyah: i, phonemes: word),
+        ];
+
+  /// The transcript of a stream always holds all of it, so what was said before
+  /// the ayah was found is cut from every later one, as it was from the first.
+  TranscriptionResult _withoutLivePrefix(TranscriptionResult res) {
+    final prefix = _livePrefix;
+    if (prefix == null) return res;
+    if (prefix.epoch != res.streamEpoch ||
+        !extractPhonemes(res).startsWith(prefix.text)) {
+      _livePrefix = null;
+      return res;
+    }
+    return trimLeadingPhonemes(res, prefix.text.length);
   }
 
-  void _applyAnchorResolution(PageAnchorResolution resolution) {
-    if (_disposed || !repository.isLoaded || !_scorer.isInitialized) return;
+  /// Extracts raw phoneme text from [res] without ASR control tokens.
+  static String extractPhonemes(TranscriptionResult res) => res.tokens.isEmpty
+      ? res.text.replaceAll(_controlOrSpace, '')
+      : [
+          for (final token in res.tokens)
+            if (!PhoneticSymbols.isControlToken(token)) token,
+        ].join();
+
+  static final RegExp _controlOrSpace = RegExp(r'<[^>]+>|\||\s+');
+
+  void _applyAnchorResolution(
+    PageAnchorResolution<TranscriptionResult> resolution,
+  ) {
     final target = resolution.target;
+    _livePrefix = resolution.livePrefix.isEmpty
+        ? null
+        : (
+            epoch: resolution.replayTranscripts.last.streamEpoch,
+            text: resolution.livePrefix,
+          );
 
     // Notify synchronously first so UI can sync controller state & clear forward
     // highlights before scorer emits RecitationEvents.
@@ -193,7 +235,7 @@ class TarteelRecitationEngine extends RecitationEngine {
     for (final raw in transcripts) {
       TranscriptionResult toFeed = raw;
       if (remainingStrip > 0) {
-        final int len = PageAnchorCoordinator.extractPhonemes(raw).length;
+        final int len = extractPhonemes(raw).length;
         if (remainingStrip >= len) {
           remainingStrip -= len;
           continue;
@@ -240,6 +282,7 @@ class TarteelRecitationEngine extends RecitationEngine {
   @override
   void armPageAnchor(PageAnchorScope scope) {
     if (_disposed) return;
+    _livePrefix = null;
     _pageAnchor.arm(scope);
     if (_scorer.isInitialized) {
       _scorer.resetBuffer();
@@ -259,7 +302,7 @@ class TarteelRecitationEngine extends RecitationEngine {
     if (skipChars <= 0) return res;
     if (res.tokens.isEmpty) {
       final text = (res.text.contains('<') || res.text.contains('|'))
-          ? PageAnchorCoordinator.extractPhonemes(res)
+          ? extractPhonemes(res)
           : res.text.trim();
       return TranscriptionResult(
         text: text.length > skipChars ? text.substring(skipChars) : '',
@@ -360,7 +403,6 @@ class TarteelRecitationEngine extends RecitationEngine {
 
   void _setDebugLogs(bool enabled) {
     _search.enableDebugLogs = enabled;
-    _pageAnchor.enableDebugLogs = enabled;
   }
 
   static void _emitPackageLog(QuranTarteelLog entry) {
@@ -549,7 +591,7 @@ class TarteelRecitationEngine extends RecitationEngine {
       await sub.cancel();
     }
     _logSubs.clear();
-    _pageAnchor.dispose();
+    _pageAnchor.disarm();
     _search.dispose();
     _scorer.dispose();
     await _sdk.destroyAsync(closeClient: closeClient);

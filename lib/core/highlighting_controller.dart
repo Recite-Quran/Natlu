@@ -240,6 +240,7 @@ class HighlightingController extends ChangeNotifier {
   HighlightSource _activeSource = HighlightSource.none;
   int? _leadWordIndex;
   bool _isRemoteReciting = false;
+  bool _isRemoteCursor = false;
 
   int? _audioSurah;
   int? _audioAyah;
@@ -521,6 +522,7 @@ class HighlightingController extends ChangeNotifier {
         (surah != null && surah > 0 && _targetSurah != surah) ||
         (ayah != null && activeAyah.value != ayah);
 
+    _isRemoteCursor = source == HighlightSource.maglis;
     if (_activeSource != source) {
       _activeSource = source;
       changed = true;
@@ -606,6 +608,7 @@ class HighlightingController extends ChangeNotifier {
     // Commit surah and leadWord before activeAyah so activeAyah listeners see a consistent tuple.
     _targetSurah = surah;
     _leadWordIndex = leadWord;
+    _isRemoteCursor = false;
     activeAyah.value = ayah;
     if (notifyCoordinator) {
       onCoordinateSelected?.call(
@@ -617,6 +620,15 @@ class HighlightingController extends ChangeNotifier {
     }
     _commit(verdictsChanged: !preserveOtherSurahStates || clearTargetSurah);
   }
+
+  /// Leaves [surah] open with no ayah selected. Word colors stay.
+  void clearSelection({required int surah}) => setCoordinate(
+        surah,
+        null,
+        preserveOtherSurahStates: true,
+        clearTargetSurah: false,
+        notifyCoordinator: false,
+      );
 
   void setRemoteReciting(bool isReciting) {
     if (_isRemoteReciting == isReciting) return;
@@ -696,6 +708,10 @@ class HighlightingController extends ChangeNotifier {
       (activeAyah.value != null && _targetSurah != 0)
           ? (_targetSurah, activeAyah.value!)
           : null;
+
+  /// The ayah selected on this device, not the one another reciter is at.
+  (int surah, int ayah)? get selectedAyah =>
+      _isRemoteCursor ? null : activeAyahCoordinate;
 
   bool isAyahActive(int surah, int ayah) =>
       activeAyah.value == ayah && targetSurah == surah;

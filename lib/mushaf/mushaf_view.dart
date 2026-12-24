@@ -141,6 +141,23 @@ class _MushafViewState extends State<MushafView>
       if (page != null) _goToPage(page);
     }
     _sync();
+    if (!moved && _autoTurn == null && _live.window.value.atRest) {
+      _dropAyahLeftBehind();
+    }
+  }
+
+  /// An ayah is selected only on the page that shows it: once the reader has
+  /// turned to another page, none is. Audio and another reciter keep theirs.
+  void _dropAyahLeftBehind() {
+    final ctrl = widget.controller;
+    if (ctrl.isAudioActive || ctrl.isRemoteReciting) return;
+    final (surah, ayah) = ctrl.recitationCoordinate;
+    final shown = _provider.surahShownOnPage(_page, surah);
+    if (shown == null) return;
+    final bool isHere = ayah == null
+        ? shown == surah
+        : _provider.isAyahOnPage(pageNumber: _page, surah: surah, ayah: ayah);
+    if (!isHere) ctrl.clearSelection(surah: shown);
   }
 
   void _onThemeChanged() {
@@ -339,6 +356,7 @@ class _MushafViewState extends State<MushafView>
 
   void _settle() {
     final page = _page;
+    _dropAyahLeftBehind();
     _provider.preloadAdjacentPages(page, settled: true);
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), () {

@@ -42,12 +42,16 @@ class VoiceSearchDialog extends StatefulWidget {
       routeSettings: const RouteSettings(name: routeName),
       barrierDismissible: false,
       barrierColor: DialogTokens.barrierColor,
-      builder: (_) => VoiceSearchDialog(
-        onStop: onStop,
-        isLoading: isLoading,
-        searchResultNotifier: searchResultNotifier,
-        onSelectCandidate: onSelectCandidate,
-        onHoldChanged: onHoldChanged,
+      // Larger letters would leave no room for the matches on a small phone.
+      builder: (_) => MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.4,
+        child: VoiceSearchDialog(
+          onStop: onStop,
+          isLoading: isLoading,
+          searchResultNotifier: searchResultNotifier,
+          onSelectCandidate: onSelectCandidate,
+          onHoldChanged: onHoldChanged,
+        ),
       ),
     );
   }
@@ -58,6 +62,9 @@ class VoiceSearchDialog extends StatefulWidget {
 
 class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     with TickerProviderStateMixin {
+  /// Listening and its matches share one height, so nothing jumps.
+  double get _height => MediaQuery.textScalerOf(context).scale(434);
+
   late final AnimationController _pulseCtrl;
   late final AnimationController _countdownCtrl;
   late final ValueNotifier<int> _countdownSeconds;
@@ -306,14 +313,15 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
   Widget _buildListening(ThemeColors c, AppLocalizations l10n, {required bool isLoading}) {
     final bool isShort = DialogTokens.isShort(context);
     return AppDialog(
+      pinned: true,
+      height: _height,
       title: l10n.voiceSearchTitle,
       subtitle: l10n.voiceSearchBody,
       content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          RepaintBoundary(
-            child: SizedBox(
-              height: isShort ? 112 : 210,
-              width: double.infinity,
+          Expanded(
+            child: RepaintBoundary(
               child: CustomPaint(
                 painter: _RipplePainter(
                   _pulseCtrl,
@@ -373,10 +381,10 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
   ) {
     return AppDialog(
       pinned: true,
+      height: _height,
       title: l10n.voiceSearchMatches,
       trailing: _buildHoldButton(c, l10n),
       content: Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
@@ -392,17 +400,18 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
             ),
           ),
           const SizedBox(height: 12),
-          Flexible(
-            child: ListView.separated(
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              itemCount: candidates.length,
-              // The best match is a card of its own; lines part the others.
-              separatorBuilder: (_, i) => i == 0
-                  ? const SizedBox(height: 4)
-                  : const UiDivider(indent: 24, endIndent: 24),
-              itemBuilder: (_, i) =>
-                  _buildMatch(candidates[i], isTop: i == 0, c: c, l10n: l10n),
+          Expanded(
+            // Whoever scrolls is choosing: the first match must not open then.
+            child: NotificationListener<UserScrollNotification>(
+              onNotification: (_) {
+                if (!_isCountdownPaused) _togglePauseCountdown();
+                return false;
+              },
+              child: _MatchList(
+                count: candidates.length,
+                builder: (_, i) =>
+                    _buildMatch(candidates[i], isTop: i == 0, c: c, l10n: l10n),
+              ),
             ),
           ),
         ],
@@ -418,7 +427,11 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
   Widget _buildHoldButton(ThemeColors c, AppLocalizations l10n) {
     return TextButton.icon(
       onPressed: _togglePauseCountdown,
-      style: TextButton.styleFrom(foregroundColor: c.primary),
+      style: TextButton.styleFrom(
+        foregroundColor: c.primary,
+        minimumSize: const Size(0, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       icon: SizedBox.square(
         dimension: 26,
         child: Stack(
@@ -467,10 +480,15 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
       weight: FontWeight.w600,
     );
     final radius = BorderRadius.circular(UiRadius.md);
+    // What was recited may begin in the verse before or end in the next one.
+    final int first = match.startAyah < match.ayah ? 0 : match.startWordIdx;
+    final int last = match.endAyah > match.ayah ? 999 : match.endWordIdx;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Material(
-        color: isTop ? c.primary.withValues(alpha: 0.10) : Colors.transparent,
+        color: isTop
+            ? c.primary.withValues(alpha: 0.10)
+            : UiFill.quiet(c, AppState.instance.isDarkMode),
         borderRadius: radius,
         child: InkWell(
           borderRadius: radius,
@@ -482,37 +500,108 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
               children: [
                 Row(
                   children: [
-                    // A long name gives way; the verse number never does.
-                    Flexible(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: label,
+                    Expanded(
+                      child: Row(
+                        children: [
+                          // A long name gives way; the verse number never does.
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: label,
+                            ),
+                          ),
+                          Text(' · $verse', maxLines: 1, style: label),
+                        ],
                       ),
                     ),
-                    Text(' · $verse', maxLines: 1, style: label),
-                    if (isTop && !DialogTokens.isTight(context)) ...[
-                      const Spacer(),
+                    if (isTop && !DialogTokens.isTight(context))
                       Text(
                         l10n.voiceSearchBest,
                         style: UiType.caption(c.primary, size: 13),
                       ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 2),
                 QuranWords(
                   match.surah,
                   match.ayah,
-                  size: 24,
+                  size: 20,
                   color: c.text,
-                  maxLines: 1,
+                  colorOf: (word) =>
+                      word >= first && word <= last ? c.green : null,
+                  focus: (first, last),
+                  maxLines: 3,
                 ),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The matches, with a scroll bar that stays and a last card that fades out at
+/// the edge, so it is clear that more follow.
+class _MatchList extends StatefulWidget {
+  final int count;
+  final IndexedWidgetBuilder builder;
+
+  const _MatchList({required this.count, required this.builder});
+
+  @override
+  State<_MatchList> createState() => _MatchListState();
+}
+
+class _MatchListState extends State<_MatchList> {
+  static const double _fade = 28;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppState.instance;
+    final Color back = app.isDarkMode
+        ? app.colors.surfaceHigh
+        : app.colors.surface;
+    return Scrollbar(
+      controller: _scroll,
+      thumbVisibility: true,
+      child: Stack(
+        children: [
+          ListView.separated(
+            controller: _scroll,
+            // The end of the list clears the fade.
+            padding: const EdgeInsets.only(bottom: _fade),
+            itemCount: widget.count,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: widget.builder,
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: _fade,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [back, back.withValues(alpha: 0)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -530,7 +619,7 @@ class _RipplePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final center = size.center(Offset.zero);
-    const double core = 46;
+    final double core = math.min(46, size.shortestSide / 2);
     final double reach = size.height / 2 - core;
     for (int i = 0; i < 3; i++) {
       final double t = isStill ? (i + 1) / 3 : (animation.value + i / 3) % 1;

@@ -1,15 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:quran_tarteel/quran_tarteel.dart' show TajweedConfig;
+import 'package:quran_tarteel/quran_tarteel.dart'
+    show MatchingStrictness, TajweedConfig;
 import '../../../core/app_state.dart';
 import '../../../l10n/l10n.dart';
 import '../../design/ui_style.dart';
-import '../quran_words.dart';
 import 'dialog_base.dart';
 
 typedef _Rule = ({
   String key,
+
+  /// The letter or mark the rule is about.
+  String sign,
   L10nText name,
-  L10nText? notice,
   bool supportedOnFallback,
 });
 
@@ -20,7 +24,11 @@ class TajweedRulesDialog extends StatefulWidget {
     return showDialog<void>(
       context: context,
       barrierColor: DialogTokens.barrierColor,
-      builder: (_) => const TajweedRulesDialog(),
+      // Larger letters would push the rules out of view.
+      builder: (_) => MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.4,
+        child: const TajweedRulesDialog(),
+      ),
     );
   }
 
@@ -31,51 +39,43 @@ class TajweedRulesDialog extends StatefulWidget {
 class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   late TajweedConfig _config;
 
-  /// A word of the Quran that shows each rule: surah, verse, word, length.
-  static const Map<String, (int, int, int, int)> _examples = {
-    'checkTashkeel': (1, 1, 0, 1),
-    'checkMadd': (1, 7, 8, 1),
-    'checkShaddah': (1, 2, 2, 1),
-    'checkGhunnah': (114, 6, 2, 1),
-    'checkLetterSwap': (1, 6, 1, 1),
-    'checkQalqalah': (112, 1, 3, 1),
-  };
+  late MatchingStrictness _strictness;
 
   static final List<_Rule> _rules = [
     (
       key: 'checkTashkeel',
+      sign: 'بَ',
       name: (l) => l.ruleTashkeel,
-      notice: null,
-      supportedOnFallback: true,
+      supportedOnFallback: false,
     ),
     (
       key: 'checkMadd',
+      sign: 'آ',
       name: (l) => l.ruleMadd,
-      notice: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkShaddah',
+      sign: 'بّ',
       name: (l) => l.ruleShaddah,
-      notice: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkGhunnah',
+      sign: 'ن',
       name: (l) => l.ruleGhunnah,
-      notice: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkLetterSwap',
+      sign: 'ض',
       name: (l) => l.ruleLetters,
-      notice: null,
       supportedOnFallback: true,
     ),
     (
       key: 'checkQalqalah',
+      sign: 'ق',
       name: (l) => l.ruleQalqalah,
-      notice: (l) => l.ruleQalqalahNotice,
       supportedOnFallback: false,
     ),
   ];
@@ -84,6 +84,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   void initState() {
     super.initState();
     _config = AppState.instance.tajweedConfig;
+    _strictness = AppState.instance.matchingStrictness;
   }
 
   static List<_Rule> _visibleRulesFor(bool isUsingFallback) => isUsingFallback
@@ -126,7 +127,7 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
       final selectAll = !_allSelectedFor(visibleRules);
       _config = _config.copyWith(
         checkMadd: selectAll,
-        checkTashkeel: selectAll,
+        checkTashkeel: isUsingFallback ? _config.checkTashkeel : selectAll,
         checkGhunnah: selectAll,
         checkShaddah: selectAll,
         checkQalqalah: isUsingFallback ? _config.checkQalqalah : selectAll,
@@ -137,14 +138,18 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
 
   void _onDone(bool isUsingFallback) {
     final app = AppState.instance;
+    final bool isOn = app.currentMode == AppMode.tajweed;
+    final bool sameRules = _config == app.tajweedConfig;
+    final bool sameWords = _strictness == app.matchingStrictness;
     app.setTajweedConfig(_config);
-    final hasAnyVisibleCheck = _visibleRulesFor(
-      isUsingFallback,
-    ).any((r) => _isChecked(r.key));
-    if (!hasAnyVisibleCheck) {
-      app.setMode(AppMode.wordChecker);
-    } else {
-      app.setMode(AppMode.tajweed);
+    unawaited(app.setMatchingStrictness(_strictness));
+    // With the rules left as they were, tajweed that is on stays on, and a
+    // change to the word checking alone does not switch it on.
+    if (!sameRules || (!isOn && sameWords)) {
+      final bool hasAnyVisibleCheck = _visibleRulesFor(
+        isUsingFallback,
+      ).any((r) => _isChecked(r.key));
+      app.setMode(hasAnyVisibleCheck ? AppMode.tajweed : AppMode.wordChecker);
     }
     Navigator.of(context).pop();
   }
@@ -153,6 +158,51 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     final app = AppState.instance;
     app.setMode(AppMode.wordChecker);
     Navigator.of(context).pop();
+  }
+
+  Widget _buildStrictness(ThemeColors c, AppLocalizations l10n) {
+    final int selected = _strictness == MatchingStrictness.strict ? 1 : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                l10n.strictnessTitle,
+                style: UiType.rowTitle(c.textSecondary),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AppSegmentedPillSelector(
+                labels: [l10n.strictnessGeneral, l10n.strictnessStrict],
+                selected: selected,
+                c: c,
+                height: 38,
+                onSelected: (i) => setState(
+                  () => _strictness = i == 1
+                      ? MatchingStrictness.strict
+                      : MatchingStrictness.general,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // As tall as the longer hint, so the choice never moves the rules.
+        IndexedStack(
+          index: selected,
+          children: [
+            for (final hint in [
+              l10n.strictnessGeneralHint,
+              l10n.strictnessStrictHint,
+            ])
+              Text(hint, style: UiType.caption(c.textSecondary, size: 12.5)),
+          ],
+        ),
+      ],
+    );
   }
 
   @override
@@ -166,34 +216,56 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
       valueListenable: app.isUsingFallbackNotifier,
       builder: (context, isUsingFallback, _) {
         final rules = _visibleRulesFor(isUsingFallback);
+        final selectAll = TextButton(
+          onPressed: () => _toggleAll(isUsingFallback),
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: Text(
+            _allSelectedFor(rules) ? l10n.deselectAll : l10n.selectAll,
+            style: UiType.button(c.primary, size: 13.5),
+          ),
+        );
         return AppDialog(
-          pinned: true,
-          title: l10n.tajweedTitle,
-          subtitle: l10n.tajweedSubtitle,
-          content: ListView(
-            shrinkWrap: true,
-            padding: EdgeInsets.zero,
+          title: isUsingFallback ? l10n.tajweedTitle : l10n.checkTitle,
+          trailing: isUsingFallback ? selectAll : null,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _RuleRow(
-                title: _allSelectedFor(rules)
-                    ? l10n.deselectAll
-                    : l10n.selectAll,
-                titleColor: c.primary,
-                checked: _allSelectedFor(rules),
-                onTap: () => _toggleAll(isUsingFallback),
-              ),
-              for (final rule in rules) ...[
-                const UiDivider(indent: 64, endIndent: 24),
+              // Only the primary engine can match strictly.
+              if (!isUsingFallback) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: _buildStrictness(c, l10n),
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 24, end: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.tajweedTitle,
+                          style: UiType.rowTitle(c.textSecondary),
+                        ),
+                      ),
+                      selectAll,
+                    ],
+                  ),
+                ),
+              ],
+              for (final rule in rules)
                 _RuleRow(
-                  title: rule.name(l10n),
-                  notice: rule.notice?.call(l10n),
-                  example: DialogTokens.isTight(context)
-                      ? null
-                      : _examples[rule.key],
+                  name: rule.name(l10n),
+                  notice: rule.key == 'checkQalqalah'
+                      ? l10n.ruleQalqalahNotice
+                      : null,
+                  sign: rule.sign,
                   checked: _isChecked(rule.key),
                   onTap: () => _toggle(rule.key),
                 ),
-              ],
             ],
           ),
           primaryAction: AppDialogActionItem(
@@ -216,19 +288,18 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   }
 }
 
+/// A rule to tick, with its letter.
 class _RuleRow extends StatelessWidget {
-  final String title;
-  final Color? titleColor;
+  final String name;
   final String? notice;
-  final (int, int, int, int)? example;
+  final String sign;
   final bool checked;
   final VoidCallback onTap;
 
   const _RuleRow({
-    required this.title,
-    this.titleColor,
+    required this.name,
     this.notice,
-    this.example,
+    required this.sign,
     required this.checked,
     required this.onTap,
   });
@@ -241,45 +312,49 @@ class _RuleRow extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
+          constraints: const BoxConstraints(minHeight: 40),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 3),
             child: Row(
               children: [
                 UiCheck(checked),
-                const SizedBox(width: 16),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        title,
-                        style: UiType.body(
-                          titleColor ?? c.text,
-                          size: 15.5,
-                          height: 1.4,
-                        ),
+                        name,
+                        style: UiType.body(c.text, size: 14.5, height: 1.3),
                       ),
                       if (notice != null)
                         Text(
                           notice!,
-                          style: UiType.caption(c.warning, size: 12),
+                          style: UiType.caption(
+                            c.warning,
+                            size: 11.5,
+                            height: 1.3,
+                          ),
                         ),
                     ],
                   ),
                 ),
-                if (example case (final s, final a, final w, final n)?)
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 12),
-                    child: QuranWords(
-                      s,
-                      a,
-                      start: w,
-                      count: n,
-                      size: 24,
-                      color: checked ? c.primary : c.muted,
+                const SizedBox(width: 8),
+                ExcludeSemantics(
+                  child: SizedBox(
+                    width: 28,
+                    child: Text(
+                      sign,
+                      textAlign: TextAlign.center,
+                      textScaler: TextScaler.noScaling,
+                      style: UiType.display(
+                        checked ? c.primary : c.textSecondary,
+                        size: 19,
+                        height: 1.5,
+                      ),
                     ),
                   ),
+                ),
               ],
             ),
           ),

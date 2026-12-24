@@ -156,6 +156,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final Listenable _listenable = Listenable.merge([
     AppState.instance.themeAndLanguageListenable,
     AppState.instance.mushafModeNotifier,
+    AppState.instance.forceFallbackNotifier,
   ]);
 
   @override
@@ -234,6 +235,21 @@ class _SettingsPageState extends State<SettingsPage> {
           FontSliderTile(c: c, app: app),
           AutoScrollSliderTile(c: c, app: app),
         ],
+      // TEMPORARY: for testing the offline engine. Not translated on purpose.
+      [
+        SettingTile(
+          icon: Icons.bug_report_outlined,
+          title: 'Force offline engine (test)',
+          c: c,
+          onTap: () => app.forceFallbackNotifier.value =
+              !app.forceFallbackNotifier.value,
+          trailing: Switch(
+            value: app.forceFallbackNotifier.value,
+            activeTrackColor: c.primary,
+            onChanged: (on) => app.forceFallbackNotifier.value = on,
+          ),
+        ),
+      ],
     ];
   }
 
@@ -342,6 +358,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   'tajweed_check_qalqalah',
                   'tajweed_check_letter_swap',
                   'tajweed_check_plain_letters',
+                  AppState.strictMatchingKey,
                   'seen_banner_ids',
                   OnboardingScreen.doneKey,
                 ];

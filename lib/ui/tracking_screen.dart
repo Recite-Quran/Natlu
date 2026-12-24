@@ -293,7 +293,8 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (isMushaf) {
       final int currentSurah = widget.controller.targetSurah;
       final int currentAyah =
-          widget.controller.activeAyah.value ?? AppState.instance.lastAyah;
+          widget.controller.activeAyah.value ??
+          AppState.instance.resumeAyahOf(currentSurah);
       final mappedPage =
           MushafProvider.instance.getPageForAyah(currentSurah, currentAyah) ??
           MushafProvider.instance.getPageForAyah(currentSurah, 1);
@@ -336,14 +337,12 @@ class _TrackingScreenState extends State<TrackingScreen>
           )) {
         return activeSurah;
       }
-      final dominant = MushafProvider.instance.getDominantSurahOnPage(page);
-      if (dominant != null) {
-        return dominant;
-      }
-      final first = MushafProvider.instance.getFirstAyahOnPage(page);
-      if (first != null) {
-        return first.$1;
-      }
+      // With no ayah selected, a surah that was opened stays the current one
+      // even where its page begins with the end of another.
+      final shown = activeAyah == null
+          ? MushafProvider.instance.surahShownOnPage(page, activeSurah)
+          : MushafProvider.instance.getDominantSurahOnPage(page);
+      if (shown != null) return shown;
     }
     return widget.controller.targetSurah;
   }
@@ -367,18 +366,19 @@ class _TrackingScreenState extends State<TrackingScreen>
         }
         if (!mounted) return;
 
-        final targetAyah = ayah ?? 1;
+        // Opening a surah selects nothing: that is up to a tap or a recitation.
         widget.controller.setCoordinate(
           n,
-          targetAyah,
+          ayah,
           preserveOtherSurahStates: true,
           clearTargetSurah: false,
         );
-        MushafProvider.instance.syncPositionAndPage(n, targetAyah);
+        MushafProvider.instance.syncPositionAndPage(n, ayah ?? 1);
+        if (ayah == null) _verseListKey.currentState?.showSurahStart();
         unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
         unawaited(QuranAudioService.ensureAyahDownloaded(n, 1));
 
-        _lastAyah = targetAyah;
+        _lastAyah = ayah;
       },
     );
   }

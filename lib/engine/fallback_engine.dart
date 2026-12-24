@@ -114,6 +114,7 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   bool _takeHasWords = false;
   bool _inVoiceSearch = false;
+  bool _forceFallback = false;
   bool _disposed = false;
 
   final ListQueue<Int16List> _replay = ListQueue<Int16List>();
@@ -169,7 +170,9 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   /// Whether Primary passed a whole attempt and can take audio.
   bool get _primaryReady =>
-      _primaryAttempt == null && (_primary?.isInitialized ?? false);
+      !_forceFallback &&
+      _primaryAttempt == null &&
+      (_primary?.isInitialized ?? false);
 
   bool get _handingOver => _handovers > 0;
 
@@ -191,7 +194,22 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   bool get _shouldOfferDownload =>
-      isPrimaryConfigured && _modelOnDevice == false && !_refusedRecently;
+      !_forceFallback &&
+      isPrimaryConfigured &&
+      _modelOnDevice == false &&
+      !_refusedRecently;
+
+  /// Testing aid: keeps every take on Fallback until it is set back. A take
+  /// that is running goes on with the engine it has.
+  set forceFallback(bool force) {
+    if (_disposed || _forceFallback == force) return;
+    _forceFallback = force;
+    if (!force) {
+      refreshPrimary();
+    } else if (!_isBusy) {
+      unawaited(warmUp());
+    }
+  }
 
   Future<bool> _isOnline() async {
     try {
@@ -303,7 +321,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (_inVoiceSearch) {
       await engine.startSearch();
       engine.resetBuffer();
-    } else if (scope != null && identical(engine, _primary)) {
+    } else if (scope != null) {
       engine.armPageAnchor(scope);
       engine.resetBuffer();
     } else {
@@ -326,7 +344,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     bool download = false,
     void Function(int done, int total)? onDownloadProgress,
   }) {
-    if (_disposed || !isPrimaryConfigured) return Future<bool>.value(false);
+    if (_disposed || !isPrimaryConfigured || _forceFallback) {
+      return Future<bool>.value(false);
+    }
     final running = _primaryAttempt;
     if (running != null) {
       if (!download) return running;
@@ -534,16 +554,8 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   /// Gives up on the active Primary; the take goes on on Fallback.
   void _leavePrimary(Object error) {
-    final scope = _anchorScope;
     _verifyPrimary = true;
     _onPrimaryFailed(error, closeClient: false);
-    if (scope != null && !scope.isEmpty && !_inVoiceSearch) {
-      // Fallback cannot search a page by voice: start at the page's first ayah.
-      final (surah, ayah) = scope.ayahs.first;
-      _anchorScope = null;
-      _position = (surah: surah, ayah: ayah, word: 0);
-      _pageAnchorCtrl.add((surah: surah, ayah: ayah, wordInAyah: 0));
-    }
     unawaited(_rescueTake(error));
   }
 
@@ -911,13 +923,16 @@ class FallbackRecitationEngine extends RecitationEngine {
   }
 
   @override
-  bool get isPageAnchorArmed => _active.isPageAnchorArmed;
+  bool get isPageAnchorArmed => _anchorScope != null;
 
   @override
   void armPageAnchor(PageAnchorScope scope) {
     if (_disposed) return;
     _anchorScope = scope;
+    _takeHasWords = false;
     _active.armPageAnchor(scope);
+    // What was said before belongs to another place.
+    resetBuffer();
   }
 
   @override

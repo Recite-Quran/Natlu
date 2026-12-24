@@ -5,6 +5,7 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import '../../../mushaf/mushaf_provider.dart';
 import '../../../audio/quran_audio_service.dart';
 import '../../../core/app_state.dart';
+import '../../../core/phoneme_letters.dart';
 import '../../../l10n/l10n.dart';
 import '../../../verse_list/verse_row.dart';
 import '../../design/ui_style.dart';
@@ -209,6 +210,12 @@ class _ErrorNote extends StatelessWidget {
 
   const _ErrorNote(this.e);
 
+  /// Whether the rule is about a letter with a shaddah on it.
+  bool get _isDoubled => switch (e.expectedRule) {
+    MushaddadGhunnahRule(:final ghunnaExpected) => ghunnaExpected == 2,
+    final rule => rule?.ruleType == TajweedRuleType.shaddah,
+  };
+
   /// Name and advice of this correction.
   (String, String) _describe(AppLocalizations l10n) {
     String title;
@@ -296,11 +303,13 @@ class _ErrorNote extends StatelessWidget {
     final c = AppState.instance.colors;
     final l10n = context.l10n;
     final (title, advice) = _describe(l10n);
-    final String expected = _cleanPhonetic(e.expectedPh, l10n);
-    final String predicted = _cleanPhonetic(e.predictedPh, l10n);
+    final (:expected, :heard) = PhonemeLetters.compare(e);
     final bool hasDuration =
         e.expectedDuration != null && e.actualDuration != null;
     final bool isTajweed = hasDuration || e.errorType == ErrorCategory.tajweed;
+    final String ruleLetter = isTajweed
+        ? PhonemeLetters.write(e.expectedPh, shaddah: _isDoubled)
+        : '';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
@@ -315,7 +324,7 @@ class _ErrorNote extends StatelessWidget {
                   style: UiType.title(c.text, size: 17),
                 ),
               ),
-              if (isTajweed && expected.isNotEmpty)
+              if (ruleLetter.isNotEmpty)
                 Container(
                   constraints: const BoxConstraints(minWidth: 40),
                   height: 40,
@@ -326,7 +335,8 @@ class _ErrorNote extends StatelessWidget {
                     borderRadius: BorderRadius.circular(UiRadius.xs),
                   ),
                   child: Text(
-                    expected,
+                    ruleLetter,
+                    textDirection: TextDirection.rtl,
                     maxLines: 1,
                     textScaler: TextScaler.noScaling,
                     style: UiType.display(c.primary, size: 18),
@@ -344,12 +354,12 @@ class _ErrorNote extends StatelessWidget {
               actual: e.actualDuration!,
               status: e.durationStatus,
             )
-          else if (!isTajweed && (expected.isNotEmpty || predicted.isNotEmpty))
+          else if (!isTajweed && (expected.isNotEmpty || heard.isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 14),
               child: Row(
                 children: [
-                  _reading(l10n.notesYours, predicted, c.red),
+                  _reading(l10n.notesYours, heard, c.red),
                   const SizedBox(width: 10),
                   _reading(l10n.notesCorrect, expected, c.green),
                 ],
@@ -391,81 +401,6 @@ class _ErrorNote extends StatelessWidget {
       ),
     ),
   );
-
-  static final RegExp _repeatedLetterRegex = RegExp(r'([\u0621-\u064A])\1+');
-  static final RegExp _repeatedClusterRegex = RegExp(
-    r'([\u0621-\u064A][\u064B-\u065F]?)(?:\1)+',
-  );
-
-  static String _cleanPhonetic(String input, AppLocalizations l10n) {
-    if (input.isEmpty) return input;
-    final s = input.trim();
-
-    switch (s) {
-      case 'a':
-        return l10n.soundFathah;
-      case 'i':
-        return l10n.soundKasrah;
-      case 'u':
-        return l10n.soundDammah;
-      case 'aa':
-        return l10n.soundAlif;
-      case 'ii':
-        return l10n.soundYaa;
-      case 'uu':
-        return l10n.soundWaaw;
-      case 'ں':
-        return l10n.soundGhunnah;
-    }
-
-    if (s.length == 2) {
-      final c = s[0], v = s[1];
-      if (v == 'a') return '$c\u064E';
-      if (v == 'i') return '$c\u0650';
-      if (v == 'u') return '$c\u064F';
-    }
-
-    if (s.length == 3) {
-      final c = s[0], m = s.substring(1);
-      if (m == 'aa') return '$c\u0627';
-      if (m == 'ii') return '$c\u064A';
-      if (m == 'uu') return '$c\u0648';
-    }
-
-    String cleaned = s
-        .replaceAll('aa', '\u0627')
-        .replaceAll('ii', '\u064A')
-        .replaceAll('uu', '\u0648')
-        .replaceAll('a', '\u064E')
-        .replaceAll('i', '\u0650')
-        .replaceAll('u', '\u064F')
-        .replaceAll('\u06e5', 'و')
-        .replaceAll('\u06e6', 'ي')
-        .replaceAll('\u06ba', 'ن')
-        .replaceAll('\u06fe', 'م')
-        .replaceAll('\u0687', '')
-        .replaceAll('ڇ', '')
-        .replaceAll('ۜ', '')
-        .replaceAll('۪', '')
-        .replaceAll('ؙ', '')
-        .replaceAll('ٲ', 'أ')
-        .replaceAll('\u0640', '')
-        .replaceAll('\u200B', '')
-        .replaceAll('\u200C', '')
-        .replaceAll('\u200D', '');
-
-    cleaned = cleaned.replaceAllMapped(
-      _repeatedLetterRegex,
-      (match) => match.group(1)!,
-    );
-
-    cleaned = cleaned.replaceAllMapped(
-      _repeatedClusterRegex,
-      (match) => match.group(1)!,
-    );
-
-    return cleaned.trim();
-  }
 }
 
 /// How long the sound was held, with a mark where it should have ended.

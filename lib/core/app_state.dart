@@ -140,6 +140,10 @@ class AppState extends ChangeNotifier {
 
   bool get isUsingFallback => isUsingFallbackNotifier.value;
 
+  /// TEMPORARY testing aid: use the offline engine even when the primary one
+  /// works. Not saved, so a restart always goes back to normal.
+  final ValueNotifier<bool> forceFallbackNotifier = ValueNotifier<bool>(false);
+
   void setUsingFallback(bool usingFallback) {
     if (isUsingFallbackNotifier.value == usingFallback) return;
     isUsingFallbackNotifier.value = usingFallback;
@@ -471,6 +475,9 @@ class AppState extends ChangeNotifier {
 
   int lastSurah = 1;
   int lastAyah = 1;
+
+  /// Where [surah] goes on when none of its ayahs is selected.
+  int resumeAyahOf(int surah) => surah == lastSurah ? lastAyah : 1;
   Timer? _savePositionDebounce;
 
   Future<void> saveLastPosition(int surah, int ayah) async {
@@ -526,8 +533,28 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // ── Word Matching (primary engine only) ────────────────────────────────────
+  static const String strictMatchingKey = 'strict_matching';
+
+  /// `strict` turns a word red for one wrong letter or vowel mark.
+  final ValueNotifier<MatchingStrictness> matchingStrictnessNotifier =
+      ValueNotifier<MatchingStrictness>(MatchingStrictness.general);
+  MatchingStrictness get matchingStrictness => matchingStrictnessNotifier.value;
+
+  Future<void> setMatchingStrictness(MatchingStrictness strictness) async {
+    if (matchingStrictness == strictness) return;
+    matchingStrictnessNotifier.value = strictness;
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setBool(
+        strictMatchingKey,
+        strictness == MatchingStrictness.strict,
+      );
+    } catch (_) {}
+  }
+
   // ── Primary Engine Tracker Configuration ───────────────────────────────────
-  // Primary (`quran_tarteel`) uses `general` matching; local lookback targets
+  // Primary (`quran_tarteel`) matches words as the user chose; local lookback targets
   // skipped & tajweed warnings only (default), and global auto-reanchor stays
   // forward-only so green words are never rewound. The offline fallback engine
   // (`LegacyRecitationEngine`) owns its own isolated `recite_quran` config.
@@ -535,7 +562,7 @@ class AppState extends ChangeNotifier {
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
-    matchingStrictness: MatchingStrictness.general,
+    matchingStrictness: matchingStrictness,
     enableAutoReanchor: true,
     reanchor: const ReanchorPolicy(allowBackward: false),
     tajweed: _tajweedConfig,
@@ -900,6 +927,10 @@ class AppState extends ChangeNotifier {
         _tajweedConfig = defaultTajweedConfig;
       }
       tajweedConfigNotifier.value = _tajweedConfig;
+      matchingStrictnessNotifier.value =
+          prefs.getBool(strictMatchingKey) ?? false
+          ? MatchingStrictness.strict
+          : MatchingStrictness.general;
 
       final savedMode = prefs.getString('app_mode');
       if (savedMode != null) {

@@ -58,6 +58,17 @@ class VerseListViewState extends State<VerseListView>
 
   bool get isAutoScrolling => _isAutoScrolling;
 
+  /// The selected ayah, or else the one to open the surah at.
+  int get _currentAyah =>
+      widget.controller.activeAyah.value ??
+      AppState.instance.resumeAyahOf(widget.controller.targetSurah);
+
+  /// Shows the beginning of the surah, without selecting an ayah.
+  void showSurahStart() {
+    _lastAyah = null;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   List<QuranVerse> get _displayVerses {
     if (!widget.repository.isLoaded) return const [];
     if (_cachedDisplayVerses == null ||
@@ -80,7 +91,7 @@ class VerseListViewState extends State<VerseListView>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           _ensureAyahVisibleSmart(
-            widget.controller.activeAyah.value ?? AppState.instance.lastAyah,
+            _currentAyah,
             isManualTap: true,
           );
         });
@@ -88,8 +99,7 @@ class VerseListViewState extends State<VerseListView>
     }
     _autoScrollTicker = createTicker(_onAutoScrollTick);
     _lastSurah = widget.controller.targetSurah;
-    _lastAyah =
-        widget.controller.activeAyah.value ?? AppState.instance.lastAyah;
+    _lastAyah = _currentAyah;
 
     widget.controller.addListener(_onControllerUpdate);
     widget.controller.activeAyah.addListener(_onActiveAyahChanged);
@@ -97,9 +107,7 @@ class VerseListViewState extends State<VerseListView>
     // Initial position alignment
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        final targetAyah =
-            widget.controller.activeAyah.value ?? AppState.instance.lastAyah;
-        _ensureAyahVisibleSmart(targetAyah, isManualTap: true);
+        _ensureAyahVisibleSmart(_currentAyah, isManualTap: true);
       }
     });
   }

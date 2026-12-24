@@ -237,6 +237,32 @@ class MushafProvider {
   int? getDominantSurahOnPage(int pageNumber) =>
       getFirstAyahOnPage(pageNumber)?.$1;
 
+  /// [surah] when some of it is on the page, else the surah the page opens with.
+  int? surahShownOnPage(int pageNumber, int surah) {
+    final range = _isReady ? _atlas!.pageRange(pageNumber) : null;
+    if (range == null) return null;
+    return surah >= range.first.$1 && surah <= range.last.$1
+        ? surah
+        : range.first.$1;
+  }
+
+  /// Every ayah of the page in reading order; null while pages are not loaded.
+  List<(int surah, int ayah)>? ayahsOnPage(int pageNumber) {
+    final range = _isReady ? _atlas!.pageRange(pageNumber) : null;
+    if (range == null) return null;
+    final ayahs = <(int, int)>[];
+    (int, int)? next = range.first;
+    while (next != null) {
+      ayahs.add(next);
+      if (next == range.last) break;
+      final (surah, ayah) = next;
+      next =
+          QuranMetadata.getNextAyah(surah, ayah) ??
+          (surah < QuranMetadata.maxSurah ? (surah + 1, 1) : null);
+    }
+    return ayahs;
+  }
+
   bool isAyahOnPage({
     required int pageNumber,
     required int surah,
