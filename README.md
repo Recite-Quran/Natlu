@@ -3,7 +3,7 @@
 **بفضل الله وبرحمته - و ما اسالكم عليه اجرا ان اجري الا على رب العالمين**
 
 <a href="https://natlu.pages.dev/">
-  <img src="docs/readme/banner.webp" width="100%" alt="Natlu in use. Words turn green as they are recited, a skipped word turns red, a short madd shows 0.36 s held against a target of 0.60 s, and two phones follow the same recitation in a meeting." />
+  <img src=".github/images/banner.webp" width="100%" alt="Natlu in use. Words turn green as they are recited, a skipped word turns red, a short madd shows 0.36 s held against a target of 0.60 s, and two phones follow the same recitation in a meeting." />
 </a>
 
 # Natlu (نتلو)
@@ -52,10 +52,10 @@ To get an APK you can install, run `flutter build apk --debug`. A release APK ne
 
 <table>
   <tr>
-    <td width="25%"><img src="docs/readme/hifz.webp" alt="Hidden verses in Surah Ad-Duha. Recited words have appeared in green and one skipped word is red." /></td>
-    <td width="25%"><img src="docs/readme/tajweed.webp" alt="Tajweed card for a mottasel madd: too short, 0.36 seconds held, target 0.60 seconds." /></td>
-    <td width="25%"><img src="docs/readme/mistakes.webp" alt="List of mistakes in Surah An-Naba with a Recite again button." /></td>
-    <td width="25%"><img src="docs/readme/meeting.webp" alt="A meeting of two people. The page follows the one who recites." /></td>
+    <td width="25%"><img src=".github/images/hifz.webp" alt="Hidden verses in Surah Ad-Duha. Recited words have appeared in green and one skipped word is red." /></td>
+    <td width="25%"><img src=".github/images/tajweed.webp" alt="Tajweed card for a mottasel madd: too short, 0.36 seconds held, target 0.60 seconds." /></td>
+    <td width="25%"><img src=".github/images/mistakes.webp" alt="List of mistakes in Surah An-Naba with a Recite again button." /></td>
+    <td width="25%"><img src=".github/images/meeting.webp" alt="A meeting of two people. The page follows the one who recites." /></td>
   </tr>
   <tr>
     <td align="center">Hidden verses</td>
