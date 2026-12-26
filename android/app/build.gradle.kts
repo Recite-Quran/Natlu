@@ -87,8 +87,9 @@ android {
     }
 }
 
-// Without the key a release would use the offline engine on every phone.
-gradle.taskGraph.whenReady {
+// Without the key a store release would use the offline engine on every phone.
+// A clone has no key.properties and builds without a key.
+if (rootProject.file("key.properties").exists()) gradle.taskGraph.whenReady {
     val defines = (findProperty("dart-defines") as String? ?: "").split(",")
         .map { String(Base64.getDecoder().decode(it)) }
     check(!hasTask(":app:compileFlutterBuildRelease") || defines.any { it.startsWith("QURANLAB_KEY=qlk_") }) {
