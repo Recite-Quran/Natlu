@@ -940,7 +940,10 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
       0.0,
       screen.height - topPadding - bottomPadding,
     );
-    final Size pageSize = MushafView.pageSize(Size(screen.width, usableHeight));
+    final Size pageSize = MushafView.pageSize(
+      Size(screen.width, usableHeight),
+      MediaQuery.orientationOf(context),
+    );
     final double pageLabelLeft = screen.width > pageSize.width
         ? ((screen.width - pageSize.width) / 2 + 16.0)
         : (safeLeft + 16.0);

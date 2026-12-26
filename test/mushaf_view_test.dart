@@ -222,7 +222,75 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('a page takes the whole width of tablets and lying phones', (
+  testWidgets('an upright screen shows the whole page and never scrolls', (
+    tester,
+  ) async {
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      debugDefaultTargetPlatformOverride = platform;
+      await open(tester);
+      final pager = find.byType(PageView);
+      for (final (size, width) in const [
+        (Size(390, 800), 390.0),
+        (Size(360, 640), 360.0), // short phone
+        (Size(393, 659), 393.0), // iPhone, under the bars of its browser
+        (Size(673, 841), (841 - 82) * 0.72), // unfolded phone
+        (Size(800, 1280), 800.0), // tablet
+        (Size(1024, 1366), (1366 - 82) * 0.72), // iPad
+      ]) {
+        app.currentMushafPage.value = 50;
+        await settle(tester);
+        // From lying and scrolled down, as when the reader turns the device.
+        tester.view.physicalSize = size.flipped;
+        await settle(tester);
+        await tester.dragFrom(const Offset(300, 200), const Offset(0, -3000));
+        await settle(tester);
+        tester.view.physicalSize = size;
+        await settle(tester);
+        final Rect page = Rect.fromLTWH(
+          (size.width - width) / 2,
+          8,
+          width,
+          size.height - 8 - 74,
+        );
+        void expectWhole() => expect(
+          tester.getRect(pager),
+          rectMoreOrLessEquals(page, epsilon: 0.01),
+          reason: '$size',
+        );
+        expectWhole();
+
+        // Neither a finger nor the recitation moves it.
+        final finger = await tester.startGesture(const Offset(200, 300));
+        await finger.moveBy(const Offset(0, -40));
+        await finger.moveBy(const Offset(0, -200));
+        await tester.pump();
+        expectWhole();
+        await finger.up();
+        final last = provider.getCachedPage(50)!.words.last;
+        controller.selectCoordinate(last.surah, last.ayah);
+        await settle(tester);
+        expectWhole();
+        controller.selectCoordinate(3, 1);
+
+        // The wheel of a mouse turns it.
+        final wheel = TestPointer(1, PointerDeviceKind.mouse)
+          ..hover(const Offset(200, 300));
+        final int before = app.currentMushafPage.value;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 250)),
+        );
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, 100)));
+        await settle(tester);
+        expect(app.currentMushafPage.value, before + 1, reason: '$size');
+        expectWhole();
+        expect(tester.takeException(), isNull);
+      }
+      await close(tester);
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('a page takes the whole width of tablets and phones that lie', (
     tester,
   ) async {
     for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
@@ -231,10 +299,8 @@ void main() {
       final pager = find.byType(PageView);
       for (final size in const [
         Size(640, 320), // small phone on its side
-        Size(800, 1280), // tablet
-        Size(1280, 800),
-        Size(1024, 1366), // iPad
-        Size(1366, 1024),
+        Size(1280, 800), // tablet
+        Size(1366, 1024), // iPad
       ]) {
         tester.view.physicalSize = size;
         app.currentMushafPage.value = 50;
@@ -258,16 +324,12 @@ void main() {
         expect(app.currentMushafPage.value, 50);
         expect(tester.getTopLeft(pager).dy, 8);
       }
-      // Upright, a page fits a phone and nothing scrolls.
-      tester.view.physicalSize = const Size(390, 800);
-      await settle(tester);
-      expect(tester.getSize(pager), const Size(390, 800 - 8 - 74));
       await close(tester);
     }
     // A window on a desk still shows a whole page.
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     expect(
-      MushafView.pageSize(const Size(1600, 900)),
+      MushafView.pageSize(const Size(1600, 900), Orientation.landscape),
       const Size(900 * 0.72, 900),
     );
     debugDefaultTargetPlatformOverride = null;

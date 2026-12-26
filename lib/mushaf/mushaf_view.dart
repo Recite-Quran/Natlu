@@ -33,16 +33,18 @@ class MushafView extends StatefulWidget {
     this.isRecordingListenable,
   });
 
-  /// How large a page is shown in [view]. It takes the whole width of a phone or
-  /// a tablet, and the pager scrolls when that makes it taller than the screen.
-  static Size pageSize(Size view) {
-    // No page has lines that touch each other once it is 1.57 times as high as it
-    // is wide, and at 1.5 few do. An upright phone shows the whole page.
-    if (view.height >= view.width * 1.5) return view;
-    if (PlatformCapabilities.isHandheld) {
+  /// How large a page is shown in [view], the part of the screen left for it.
+  ///
+  /// The whole page is in view and stays still, except on a phone or a tablet
+  /// that lies on its side: there it takes the whole width, and the pager scrolls.
+  static Size pageSize(Size view, Orientation orientation) {
+    if (orientation == Orientation.landscape &&
+        PlatformCapabilities.isHandheld) {
+      // No page has lines that touch each other once it is 1.57 times as high as
+      // it is wide.
       return Size(view.width, view.width * 1.6);
     }
-    // A window on a desk shows a whole page, not a poster.
+    // A wide screen shows a page, not a poster.
     return view.width <= 650
         ? view
         : Size(math.min(view.width, view.height * 0.72), view.height);
@@ -64,7 +66,7 @@ class _MushafViewState extends State<MushafView>
   /// Set while the pager turns to a page by itself.
   Object? _autoTurn;
 
-  /// On a tablet or a phone lying on its side a page is taller than the screen,
+  /// On a phone or a tablet lying on its side a page is taller than the screen,
   /// and this moves it. Elsewhere the page fits and never moves.
   final ScrollController _lying = ScrollController();
   bool get _isTall => _lying.hasClients && _lying.position.maxScrollExtent > 1;
@@ -521,7 +523,10 @@ class _MushafViewState extends State<MushafView>
                   final Size view = constraints
                       .deflate(EdgeInsets.only(bottom: bottom))
                       .biggest;
-                  final Size page = MushafView.pageSize(view);
+                  final Size page = MushafView.pageSize(
+                    view,
+                    MediaQuery.orientationOf(context),
+                  );
                   final bool isTall = page.height > view.height;
                   isTall ? _showLine() : _lineShown = null;
                   return SingleChildScrollView(
