@@ -69,10 +69,13 @@ void main() {
     );
     final all = <String>[], green = <String>[];
     text.text.visitChildren((span) {
-      final value = (span as TextSpan).text?.trim();
+      // Words in a row with the same color are one span.
+      final value = (span as TextSpan).text?.trim().split(' ');
       if (value != null) {
-        all.add(value);
-        if (span.style?.color == AppState.instance.colors.green) green.add(value);
+        all.addAll(value);
+        if (span.style?.color == AppState.instance.colors.green) {
+          green.addAll(value);
+        }
       }
       return true;
     });

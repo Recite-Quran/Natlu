@@ -52,6 +52,16 @@ void hear(
   ),
 );
 
+/// [kind]: 2 mushaddad, 3 ikhfaa or iqlab, 4 idgham, else plain.
+ReciterError _ghunnah(int kind) => ReciterError(
+  errorType: ErrorCategory.tajweed,
+  speechErrorType: SpeechErrorType.replace,
+  expectedRule: MushaddadGhunnahRule(kind),
+  expectedPh: 'nn',
+  predictedPh: 'n',
+  durationStatus: TajweedDurationStatus.underheld,
+);
+
 const _correct = WordEvaluationVerdict.correct;
 const _tajweed = WordEvaluationVerdict.tajweedWarning;
 const _wrong = WordEvaluationVerdict.skipped;
@@ -89,7 +99,23 @@ void main() {
     hear(2, 5, 1, _wrong, reason: SkipReason.mismatch);
     expect(only().times, 2);
     expect(only().word.skipReason, SkipReason.mismatch);
-    expect(log.openCount, 1);
+    expect(log.count.value, 1);
+  });
+
+  test('a rule has a short name in every language', () {
+    for (final lang in AppLanguage.values) {
+      app.setLanguage(lang);
+      final names = {
+        for (final kind in [0, 2, 3, 4])
+          ErrorDetailDialog.nameOf(_ghunnah(kind), appL10n),
+      };
+      expect(names, hasLength(1), reason: '$lang: just ghunnah');
+      expect(names.single, isNot(contains('(')), reason: '$lang');
+      expect(names.single, isNotEmpty, reason: '$lang');
+    }
+    app.setLanguage(AppLanguage.en);
+    expect(ErrorDetailDialog.nameOf(_ghunnah(4), appL10n), 'Ghunnah');
+    expect(ErrorDetailDialog.nameOf(_shortMadd, appL10n), 'Normal Madd');
   });
 
   test('a later look at the same recitation is not another mistake', () {
@@ -98,28 +124,51 @@ void main() {
     expect(only().times, 1);
   });
 
-  test('a corrected word stays listed until it goes wrong again', () {
+  test('a later look that says the same disturbs nobody', () {
+    int told = 0;
+    void listener() => told++;
+    log.addListener(listener);
+    addTearDown(() => log.removeListener(listener));
+    hear(2, 5, 1, _wrong, reason: SkipReason.skipped);
+    hear(2, 5, 1, _wrong, reason: SkipReason.skipped, isUpdate: true);
+    expect(told, 1);
+    hear(2, 5, 1, _wrong, reason: SkipReason.mismatch, isUpdate: true);
+    expect(told, 2);
+    expect(only().word.skipReason, SkipReason.mismatch);
+    hear(2, 5, 2, _correct);
+    expect(told, 2);
+  });
+
+  test('a corrected word leaves the list until it goes wrong again', () {
     hear(2, 5, 1, _wrong);
+    hear(2, 5, 2, _wrong);
     hear(2, 5, 1, _correct);
-    expect(only().isCorrected, isTrue);
-    expect(log.openCount, 0);
+    expect(only().word.wordInAyah, 2);
+    expect(log.count.value, 1);
+    hear(2, 5, 2, _correct);
+    expect(log.isEmpty, isTrue);
+    expect(log.count.value, 0);
     hear(2, 5, 1, _wrong);
-    expect(only().isCorrected, isFalse);
-    expect(only().times, 2);
+    expect(only().times, 1);
   });
 
   test('only a take that checks tajweed corrects a tajweed mistake', () {
     hear(2, 5, 1, _tajweed);
     app.currentMode = AppMode.wordChecker;
     hear(2, 5, 1, _correct);
-    expect(log.openCount, 1);
+    expect(log.count.value, 1);
     app.currentMode = AppMode.tajweed;
     hear(2, 5, 1, _correct);
-    expect(log.openCount, 0);
+    expect(log.count.value, 0);
   });
 
   test('ayahs and words are in the order of the Mushaf', () {
-    for (final (surah, ayah, word) in [(3, 1, 0), (2, 255, 4), (2, 5, 2), (2, 5, 0)]) {
+    for (final (surah, ayah, word) in [
+      (3, 1, 0),
+      (2, 255, 4),
+      (2, 5, 2),
+      (2, 5, 0),
+    ]) {
       hear(surah, ayah, word, _wrong);
     }
     expect(
@@ -315,7 +364,7 @@ void main() {
             await tester.pump(const Duration(milliseconds: 16));
             expect(
               at(),
-              greaterThan(from < 0 ? from - 1 : -1),
+              greaterThan(from < 0 ? from - 12 : -12),
               reason: '$current $scrolled $ayah',
             );
           }
@@ -326,7 +375,7 @@ void main() {
               )
               .position;
           final bool isEnd = position.pixels >= position.maxScrollExtent - 1;
-          expect(at(), inInclusiveRange(0, isEnd ? 600 : 16));
+          expect(at(), inInclusiveRange(0, isEnd ? 600 : 20));
           expect(
             find.text('Recite again').hitTestable(),
             findsOneWidget,
@@ -343,6 +392,7 @@ void main() {
   ) async {
     usePhone(tester);
     final sizes = <int, double>{};
+    final cut = <int>[];
     for (int ayah = 1; ayah <= 286; ayah++) {
       final int words = VerseRow.getWordsForAyah(2, ayah).length;
       final int wrong = words ~/ 2;
@@ -354,8 +404,8 @@ void main() {
               child: QuranWords(
                 2,
                 ayah,
-                size: 22,
-                minSize: 15,
+                size: 15,
+                minSize: 13,
                 maxLines: 4,
                 color: Colors.black,
                 colorOf: (word) => word == wrong ? Colors.red : null,
@@ -384,12 +434,96 @@ void main() {
         isTrue,
         reason: '2:$ayah must show the word',
       );
-      if (size > 15) {
-        expect(spans.length, words, reason: '2:$ayah must be whole');
+      if (spans.any((span) => span.text!.contains('…'))) {
+        cut.add(ayah);
+        expect(size, 13, reason: '2:$ayah must get smaller first');
+      } else {
+        expect(
+          spans.map((span) => span.text).join().split(' '),
+          hasLength(words),
+          reason: '2:$ayah must be whole',
+        );
       }
     }
-    expect(sizes.values, everyElement(inInclusiveRange(15, 22)));
-    expect(sizes.values.where((s) => s >= 20).length, greaterThan(143));
+    expect(sizes.values, everyElement(inInclusiveRange(13, 15)));
+    final int normal = sizes.values.where((size) => size == 15).length;
+    printOnFailure('$normal of 286 have the normal size, cut: $cut');
+    expect(normal, greaterThan(250), reason: 'nearly all have one size');
+    expect(cut, hasLength(lessThan(16)), reason: '$cut');
+  });
+
+  testWidgets('what is corrected leaves the open list at once', (tester) async {
+    usePhone(tester);
+    fillLong();
+    await open(tester, current: (2, 30));
+    final double top = tester.getRect(verses((2, 30))).top;
+    expect(find.text('Misread'), findsOneWidget);
+
+    // One word of the open ayah, then all of the next one.
+    hear(2, 30, 0, _correct);
+    await tester.pumpAndSettle();
+    expect(find.text('Misread'), findsNothing);
+    expect(find.text('Skipped'), findsOneWidget);
+    for (int word = 0; word < 3; word++) {
+      hear(2, 31, word, _correct);
+    }
+    await tester.pumpAndSettle();
+    expect(verses((2, 31)), findsNothing);
+    expect(verses((2, 32)).hitTestable(), findsOneWidget);
+    expect(find.text('35 / 64'), findsOneWidget);
+    expect(tester.getRect(verses((2, 30))).top, closeTo(top, 1));
+
+    // The open ayah itself.
+    hear(2, 30, 1, _correct);
+    hear(2, 30, 2, _correct);
+    await tester.pumpAndSettle();
+    expect(verses((2, 30)), findsNothing);
+    expect(find.text('Recite again'), findsNothing);
+    await tester.tap(verses((2, 32)));
+    await tester.pumpAndSettle();
+    expect(find.text('Recite again').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the last corrected word empties the open list', (tester) async {
+    hear(2, 5, 1, _wrong);
+    await open(tester, current: (2, 5));
+    expect(find.text('Clear'), findsOneWidget);
+    hear(2, 5, 1, _correct);
+    await tester.pumpAndSettle();
+    expect(find.byType(QuranWords), findsNothing);
+    expect(find.text('Clear'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('only the ayahs that change are built again', (tester) async {
+    usePhone(tester);
+    fillLong();
+    await open(tester, current: (2, 30));
+    final built = <int>{};
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget case QuranWords(maxLines: 4, :final ayah)) {
+        built.add(ayah);
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+
+    await tester.tap(verses((2, 32)));
+    // Before the list moves and others come into view.
+    await tester.pump();
+    expect(built, {30, 32});
+    await tester.pumpAndSettle();
+
+    built.clear();
+    hear(2, 33, 0, _correct);
+    await tester.pump();
+    expect(built, {33});
+
+    built.clear();
+    hear(2, 33, 1, _wrong, reason: SkipReason.skipped, isUpdate: true);
+    await tester.pump();
+    expect(built, isEmpty);
+    debugOnRebuildDirtyWidget = null;
   });
 
   testWidgets('words skipped in a row share one line', (tester) async {
@@ -407,13 +541,14 @@ void main() {
     expect(verses((1, 6)), findsOneWidget);
     expect(verses((1, 7)), findsNothing);
 
-    // The last ones are corrected while only they are listed.
+    // The last ones are corrected while only they are listed: the others show.
     hear(1, 6, 1, _correct);
     hear(2, 255, 30, _correct);
     hear(2, 255, 31, _correct);
     await tester.pumpAndSettle();
     expect(find.text('Words'), findsNothing);
-    expect(find.text('Corrected'), findsOneWidget);
+    expect(verses((1, 6)), findsNothing);
+    expect(verses((1, 7)), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

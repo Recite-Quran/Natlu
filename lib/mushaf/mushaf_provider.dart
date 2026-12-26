@@ -82,7 +82,11 @@ class MushafProvider {
   int resolveInitialPage() {
     final app = AppState.instance;
     final page = app.currentMushafPage.value;
-    if (page > 1 && QuranMetadata.isValidPage(page)) return page;
+    // Page 1 is also what a reader who never opened the Mushaf has.
+    if ((page > 1 || app.hasSavedMushafPage) &&
+        QuranMetadata.isValidPage(page)) {
+      return page;
+    }
     return _atlas?.pageOf(app.lastSurah, app.lastAyah) ??
         _atlas?.pageOf(app.lastSurah, 1) ??
         QuranMetadata.clampPage(page);

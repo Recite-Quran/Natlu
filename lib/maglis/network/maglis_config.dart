@@ -107,6 +107,9 @@ abstract final class MaglisConfig {
     };
   }
 
+  @visibleForTesting
+  static void forgetForTesting() => _loading = null;
+
   /// Reads what the last [refresh] saved.
   static Future<void> load() => _loading ??= () async {
         try {

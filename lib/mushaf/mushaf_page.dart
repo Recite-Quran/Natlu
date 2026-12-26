@@ -1,7 +1,6 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show PaintingContextCallback;
 import 'package:flutter/scheduler.dart';
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
@@ -11,6 +10,7 @@ import '../ui/design/ui_style.dart' show UiRadius;
 import '../ui/feature_hints.dart';
 import '../ui/hint_pointer.dart';
 import 'mushaf_overlays.dart';
+import 'mushaf_picture.dart';
 import 'mushaf_provider.dart';
 import 'tap_zones.dart';
 
@@ -44,11 +44,9 @@ class _MushafPageState extends State<MushafPage>
   bool _isLoading = false;
   final QvpViewController _view = QvpViewController();
 
-  /// The text as a finished picture. A slow phone needs 60 ms to draw the
-  /// outlines of a page, and every frame of a swipe would draw them again.
-  final SnapshotController _picture = SnapshotController(
-    allowSnapshotting: PlatformCapabilities.isAndroid,
-  );
+  final MushafPictureController _picture = MushafPictureController();
+  final bool _keepsPicture = PlatformCapabilities.isAndroid;
+  Timer? _inkTimer;
   late final Listenable _reader = Listenable.merge([
     widget.live.page,
     widget.live.window,
@@ -68,7 +66,7 @@ class _MushafPageState extends State<MushafPage>
     super.initState();
     _reader.addListener(_onReaderMoved);
     _hintSpots.forEach(FeatureHints.instance.addSpot);
-    _view.addListener(_picture.clear);
+    _view.addListener(_onLookChanged);
     if (_isDue) _load();
   }
 
@@ -82,9 +80,9 @@ class _MushafPageState extends State<MushafPage>
   void dispose() {
     _reader.removeListener(_onReaderMoved);
     _hintSpots.forEach(FeatureHints.instance.removeSpot);
-    _page?.removeListener(_picture.clear);
+    _page?.removeListener(_onLookChanged);
+    _inkTimer?.cancel();
     _view.dispose();
-    _picture.dispose();
     super.dispose();
   }
 
@@ -104,7 +102,8 @@ class _MushafPageState extends State<MushafPage>
     if (!mounted) return;
     updateKeepAlive();
     // The memory of a picture is only spent on pages a swipe can reach.
-    if (_distance > 1 && widget.live.window.value.atRest) _picture.clear();
+    if (_distance > 1 && widget.live.window.value.atRest) _picture.drop();
+    _drawAhead();
     if (_isLoading || !_isDue || !(_page?.isDisposed ?? true)) return;
     // A resize can end a scroll while the tree is being laid out.
     if (SchedulerBinding.instance.schedulerPhase ==
@@ -129,8 +128,47 @@ class _MushafPageState extends State<MushafPage>
   }
 
   void _show(QvpPage page) {
-    _page = page..addListener(_picture.clear);
+    _page?.removeListener(_onLookChanged);
+    _page = page..addListener(_onLookChanged);
     widget.onReady(page);
+    _drawAhead();
+  }
+
+  // ── Drawing ahead ──
+
+  /// True when the next swipe can bring this page in, and none is running.
+  bool get _isNext =>
+      _distance == 1 &&
+      widget.live.window.value.atRest &&
+      !(Scrollable.maybeOf(context)?.position.isScrollingNotifier.value ??
+          false);
+
+  /// The frame that last drew a picture ahead.
+  static Duration? _lastAhead;
+
+  /// Draws the picture of a page next to the reader, who is still. Drawn when a
+  /// swipe brings the page in, it would hold up that swipe.
+  void _drawAhead() {
+    if (!_keepsPicture || _distance != 1) return;
+    if (!widget.live.window.value.atRest) return;
+    SchedulerBinding.instance
+      ..addPostFrameCallback((frame) {
+        if (!mounted || !_isNext) return;
+        // One page in a frame, so that no frame waits for two.
+        if (_lastAhead == frame) return _drawAhead();
+        _lastAhead = frame;
+        _picture.drawAhead();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  /// New ink on a page nobody sees can wait until the app is quiet again.
+  void _onLookChanged() {
+    if (!_keepsPicture) return;
+    _inkTimer?.cancel();
+    _inkTimer = _distance == 1
+        ? Timer(const Duration(milliseconds: 300), _drawAhead)
+        : null;
   }
 
   // ── Hints and taps ──
@@ -225,10 +263,11 @@ class _MushafPageState extends State<MushafPage>
         Listener(
           // The page reports what was tapped, but not where.
           onPointerUp: (e) => _tapX = e.localPosition.dx,
-          child: SnapshotWidget(
+          child: MushafPicture(
+            page: page,
+            view: _view,
             controller: _picture,
-            painter: _picturePainter,
-            autoresize: true,
+            isKept: _keepsPicture,
             child: QvpPageView(
               page: page,
               controller: _view,
@@ -261,8 +300,6 @@ class _MushafPageState extends State<MushafPage>
       ],
     );
   }
-
-  static final _PicturePainter _picturePainter = _PicturePainter();
 
   static Widget _layer(MushafLayer painter) => Positioned.fill(
     child: IgnorePointer(
@@ -332,41 +369,4 @@ class _MushafPageState extends State<MushafPage>
       height,
     );
   }
-}
-
-/// Draws the picture of a page pixel for pixel, so that it is as sharp as the
-/// text itself.
-class _PicturePainter extends SnapshotPainter {
-  /// Keeps an edge that falls between two pixels from going either way.
-  static const double _nudge = 0.01;
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset,
-    Size size,
-    PaintingContextCallback painter,
-  ) => painter(context, offset);
-
-  @override
-  void paintSnapshot(
-    PaintingContext context,
-    Offset offset,
-    Size size,
-    ui.Image image,
-    Size sourceSize,
-    double pixelRatio,
-  ) {
-    final pixels = Size(image.width.toDouble(), image.height.toDouble());
-    context.canvas.drawImageRect(
-      image,
-      Offset.zero & pixels,
-      offset.translate(_nudge / pixelRatio, _nudge / pixelRatio) &
-          pixels / pixelRatio,
-      Paint()..filterQuality = FilterQuality.none,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_PicturePainter old) => false;
 }

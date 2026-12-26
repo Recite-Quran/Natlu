@@ -20,6 +20,8 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
 import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 // TODO(playstore-fgs): Restore AudioServiceActivity when re-enabling FOREGROUND_SERVICE_MEDIA_PLAYBACK.
@@ -48,7 +50,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep screen awake continuously while app is in foreground (Standard Android Window Flag)
+        MaglisReminder.hide(this) // Left over if Android ended the app during a meeting.
+        // The screen never turns off by itself while the app is open.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -67,10 +70,37 @@ class MainActivity : FlutterActivity() {
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
+    /** Full screen from the splash on: Dart asks for it too, but only once it runs. */
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume() // Until Dart runs, Flutter sets its default here: bars shown.
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars() // Back from a permission question or the notifications.
+    }
+
+    /** So that the phone does not fall asleep between two ayahs when its screen is off. */
+    private val awake by lazy {
+        (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "natlu:recitation")
+            .apply { setReferenceCounted(false) }
+    }
+
     override fun onDestroy() {
+        if (awake.isHeld) awake.release()
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {}
+        MaglisReminder.hide(this)
         super.onDestroy()
     }
 
@@ -100,13 +130,34 @@ class MainActivity : FlutterActivity() {
                 val isInteractive = powerManager?.isInteractive ?: true
                 val isLocked = keyguardManager?.isKeyguardLocked ?: false
                 result.success((!isInteractive) || isLocked || isScreenOff)
+            } else if (call.method == "reciting") {
+                // Asked for again with every ayah, and longer than any of them takes.
+                if (call.arguments == true) awake.acquire(20 * 60 * 1000L)
+                else if (awake.isHeld) awake.release()
+                result.success(null)
             } else {
                 result.notImplemented()
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MAGLIS_SERVICE_CHANNEL).setMethodCallHandler { call, result ->
+        val maglisChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MAGLIS_SERVICE_CHANNEL)
+        MaglisReminder.onLeave = { maglisChannel.invokeMethod("leave", null) }
+        maglisChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "showReminder" -> {
+                    MaglisReminder.show(
+                        this,
+                        call.argument<String>("channel")!!,
+                        call.argument<String>("title")!!,
+                        call.argument<String>("text")!!,
+                        call.argument<String>("leave")!!
+                    )
+                    result.success(null)
+                }
+                "hideReminder" -> {
+                    MaglisReminder.hide(this)
+                    result.success(null)
+                }
                 "startService" -> {
                     // TODO(playstore-fgs): Temporarily no-op while FOREGROUND_SERVICE_MICROPHONE is disabled.
                     // val intent = Intent(this, MaglisCallService::class.java).apply {
@@ -173,7 +224,10 @@ class MainActivity : FlutterActivity() {
         // Unless a new activity has already put its own engine there.
         val engines = FlutterEngineCache.getInstance()
         val name = AudioServicePlugin.getFlutterEngineId()
-        if (engines.get(name) === flutterEngine) engines.remove(name)
+        if (engines.get(name) === flutterEngine) {
+            engines.remove(name)
+            MaglisReminder.onLeave = null
+        }
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

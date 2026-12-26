@@ -112,6 +112,10 @@ class MaglisNetworkEngine {
   static Future<void> _within(int seconds, Future<void> Function() work) =>
       work().timeout(Duration(seconds: seconds), onTimeout: () {});
 
+  /// Tells the others at once that we are gone, without waiting for anything.
+  void sayGoodbye() => _sendToAll(
+      MaglisPacket(type: MaglisPacketType.leave, senderId: localPeerId));
+
   Future<void> dispose() => _closing ??= _close();
 
   Future<void> _close() async {
@@ -125,8 +129,7 @@ class MaglisNetworkEngine {
     unawaited(_connectivitySub?.cancel());
     unawaited(MaglisPlatform.stopBackgroundCallService());
 
-    _sendToAll(
-        MaglisPacket(type: MaglisPacketType.leave, senderId: localPeerId));
+    sayGoodbye();
     try {
       await _signaling.send('leave');
       // Lets the goodbye leave the device before the connections close.

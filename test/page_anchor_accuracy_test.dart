@@ -14,13 +14,15 @@ import 'package:the_great_quran/mushaf/mushaf_provider.dart';
 const _istiadha = 'ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم';
 
 String _root(String package) {
+  final file = File('.dart_tool/package_config.json').absolute;
   final config = jsonDecode(
-    File('.dart_tool/package_config.json').readAsStringSync(),
+    file.readAsStringSync(),
   ) as Map<String, dynamic>;
   final p = (config['packages'] as List)
       .cast<Map<String, dynamic>>()
       .firstWhere((p) => p['name'] == package);
-  return Directory.fromUri(Uri.parse(p['rootUri'] as String)).path;
+  // A package beside this one has a path that starts at the file.
+  return Directory.fromUri(file.uri.resolve(p['rootUri'] as String)).path;
 }
 
 typedef _Words = List<String> Function(int surah, int ayah);

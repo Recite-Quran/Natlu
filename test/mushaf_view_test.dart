@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/core/app_state.dart';
 import 'package:the_great_quran/core/highlighting_controller.dart';
 import 'package:the_great_quran/engine/recitation_engine.dart';
+import 'package:the_great_quran/mushaf/mushaf_picture.dart';
 import 'package:the_great_quran/mushaf/mushaf_view.dart';
 
 final AppState app = AppState.instance;
@@ -115,6 +117,18 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('opens at page 1 if it was the last one shown', (tester) async {
+    await open(tester);
+    await close(tester);
+    app
+      ..lastSurah = 18
+      ..lastAyah = 40;
+    addTearDown(() => app.lastSurah = app.lastAyah = 1);
+    app.currentMushafPage.value = 1;
+    await app.saveMushafPage(1);
+    expect(provider.resolveInitialPage(), 1);
+  });
+
   testWidgets('hifz mode hides what is not recited, on the next page too', (
     tester,
   ) async {
@@ -167,6 +181,45 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('on a phone lying on its side the page is large and follows', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await open(tester);
+    tester.view.physicalSize = const Size(860, 390);
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    final pager = find.byType(PageView);
+    expect(tester.getSize(pager).width, 600);
+    double top() => tester.getTopLeft(pager).dy;
+    final double start = top();
+
+    // The last word of the page comes into view when it is recited.
+    final last = provider.getCachedPage(50)!.words.last;
+    controller.selectCoordinate(last.surah, last.ayah);
+    await settle(tester);
+    expect(top(), lessThan(start - 100));
+
+    // A finger moves it back, and a swipe turns to the top of the next page.
+    await tester.dragFrom(const Offset(430, 150), const Offset(0, 900));
+    await settle(tester);
+    expect(top(), start);
+    await tester.dragFrom(const Offset(430, 150), const Offset(0, -200));
+    await settle(tester);
+    expect(top(), lessThan(start));
+    await tester.dragFrom(const Offset(250, 150), const Offset(400, 0));
+    await settle(tester);
+    expect(app.currentMushafPage.value, 51);
+    expect(top(), start);
+
+    tester.view.physicalSize = const Size(390, 800);
+    await settle(tester);
+    expect(tester.getSize(pager).width, 390);
+    expect(top(), start);
+    await close(tester);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('the finished picture of a page looks like the page itself', (
     tester,
   ) async {
@@ -202,17 +255,64 @@ void main() {
       return all;
     }
 
-    final pictures = await looks(TargetPlatform.android);
+    addTearDown(
+      () => MushafPicture.patches = ui.ImageFilter.isShaderFilterSupported,
+    );
     final texts = await looks(TargetPlatform.iOS);
-    for (int i = 0; i < texts.length; i++) {
-      int different = 0;
-      for (int b = 0; b < texts[i].length; b++) {
-        // One step in 255 is only how the colors were rounded.
-        if ((texts[i][b] - pictures[i][b]).abs() > 1) different++;
+    // Drawn whole for every change, then with only the changed words redrawn.
+    for (final patches in [false, true]) {
+      MushafPicture.patches = patches;
+      final pictures = await looks(TargetPlatform.android);
+      for (int i = 0; i < texts.length; i++) {
+        int different = 0;
+        for (int b = 0; b < texts[i].length; b++) {
+          // One step in 255 is only how the colors were rounded.
+          if ((texts[i][b] - pictures[i][b]).abs() > 1) different++;
+        }
+        expect(different, lessThan(50), reason: 'look $i');
+        if (i > 0) expect(listEquals(texts[i], texts[i - 1]), isFalse);
       }
-      expect(different, lessThan(50), reason: 'look $i');
-      if (i > 0) expect(listEquals(texts[i], texts[i - 1]), isFalse);
     }
+  });
+
+  testWidgets('a swipe never waits for the picture of a page', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    int made = 0, kept = 0;
+    ui.Image.onCreate = (_) {
+      made++;
+      kept++;
+    };
+    ui.Image.onDispose = (_) => kept--;
+    addTearDown(() => ui.Image.onCreate = ui.Image.onDispose = null);
+
+    Future<void> swipe(double by) async {
+      final int before = made;
+      final finger = await tester.startGesture(Offset(195 - by * 6, 400));
+      for (int i = 0; i < 12; i++) {
+        await finger.moveBy(Offset(by, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(made, before);
+      await finger.up();
+      await settle(tester);
+      expect(kept, 3); // the page and the two that a swipe can reach
+    }
+
+    await open(tester);
+    expect(kept, 3);
+    await swipe(25);
+    await swipe(25);
+    await swipe(-25);
+    expect(app.currentMushafPage.value, 51);
+
+    // Ink that changed on the pages beside is ready for the next swipe too.
+    setHifz(true);
+    await settle(tester);
+    await swipe(25);
+    expect(app.currentMushafPage.value, 52);
+    await close(tester);
+    expect(kept, 0);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('progress that changes nothing draws nothing', (tester) async {

@@ -20,8 +20,11 @@
 
   if (isStandalone) return;
 
+  // Someone invited to a meeting needs the Join button that the banner covers.
+  const isInvited = /\/\d{5}\/?$/.test(window.location.pathname + window.location.hash);
+
   function isDismissed() {
-    return sessionStorage.getItem('pwa_banner_dismissed') === 'true';
+    return isInvited || sessionStorage.getItem('pwa_banner_dismissed') === 'true';
   }
 
   function dismissBanner(id) {

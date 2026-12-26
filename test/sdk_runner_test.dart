@@ -41,6 +41,88 @@ void main() {
     return (runner, errors);
   }
 
+  group('Qalqalah', () {
+    /// Recites on a model whose sessions give [heads]. [strict] refuses to
+    /// open for another one, as the web SDK does.
+    Future<(AppSdkRunner, List<Object>, int, List<List<String>?>)> recite(
+      List<String> heads, {
+      bool calibrated = true,
+      bool strict = false,
+    }) async {
+      final asked = <List<String>?>[];
+      final sessions = <_FakeSdkSession>[];
+      final runner = AppSdkRunner(
+        apiKey: 'qlk_v1_test',
+        closeTimeout: const Duration(milliseconds: 20),
+        clientFactory: (_, _) async => _FakeSdkClient(
+          readyModel: _FakeSdkModel(
+            calibration: calibrated ? _FakeSdkCalibration() : null,
+            onSession: (options) {
+              asked.add(options.heads);
+              if (strict &&
+                  options.heads!.contains('attr_qalqalah') &&
+                  !heads.contains('attr_qalqalah')) {
+                throw const TajweedError(
+                  TajweedErrorCode.invalidArgument,
+                  'unknown head "attr_qalqalah"',
+                );
+              }
+            },
+            sessionFactory: () {
+              sessions.add(_FakeSdkSession(heads: heads));
+              return sessions.last;
+            },
+          ),
+        ),
+      );
+      addTearDown(runner.destroyAsync);
+      final errors = <Object>[];
+      var results = 0;
+      runner.transcriptionStream.listen((_) => results++, onError: errors.add);
+      await runner.initialize();
+      await runner.verify(); // a session of its own
+      runner.transcribe(_seconds(1));
+      await _until(() => sessions.length == 2 && sessions.last.pushedCount > 0);
+      sessions.last.emitChunk(0, speech: true, tokens: 1);
+      await _until(() => results + errors.length > 0);
+      return (runner, errors, results, asked);
+    }
+
+    test('is checked with its output and threshold', () async {
+      final (runner, errors, results, asked) = await recite(const [
+        'log_probs',
+        'attr_qalqalah',
+      ]);
+      expect(errors, isEmpty);
+      expect(results, 1);
+      expect(runner.calibratedQalqalahTau, 0.433);
+      expect(asked, everyElement(contains('attr_qalqalah')));
+    });
+
+    for (final strict in [false, true]) {
+      test('a model without it still listens (refuses: $strict)', () async {
+        final (runner, errors, results, _) = await recite(const [
+          'log_probs',
+        ], strict: strict);
+        expect(errors, isEmpty);
+        expect(results, 1);
+        expect(runner.calibratedQalqalahTau, isNull);
+      });
+    }
+
+    test('is not asked for without a threshold', () async {
+      final (runner, errors, results, asked) = await recite(
+        const ['log_probs'],
+        calibrated: false,
+        strict: true,
+      );
+      expect(errors, isEmpty);
+      expect(results, 1);
+      expect(runner.calibratedQalqalahTau, isNull);
+      expect(asked, everyElement(isNot(contains('attr_qalqalah'))));
+    });
+  });
+
   group('Download', () {
     test('a partial download does not count as a model on the device', () async {
       final prefs = await SharedPreferences.getInstance();
@@ -718,7 +800,13 @@ class _FakeSdkSession implements TajweedSession {
   bool wasCancelled = false;
   int? pushedBeforeFinish;
 
-  _FakeSdkSession({this.pushError, this.onPush});
+  final List<String> heads;
+
+  _FakeSdkSession({
+    this.pushError,
+    this.onPush,
+    this.heads = const ['log_probs', 'attr_qalqalah'],
+  });
 
   void emitChunk(int index, {bool speech = false, int tokens = 0}) =>
       _chunks.add(
@@ -735,7 +823,7 @@ class _FakeSdkSession implements TajweedSession {
       speech: speech,
       heads: TajweedHeads(
         [
-          for (final name in ['log_probs', 'attr_qalqalah'])
+          for (final name in heads)
             TajweedHead(
               name: name,
               kind: TajweedHeadKind.values.first,
@@ -822,22 +910,40 @@ class _FakeSdkModel implements TajweedModel {
   @override
   final TajweedTokens tokens = _FakeSdkTokens();
   @override
-  TajweedCalibration? get calibration => null;
+  final TajweedCalibration? calibration;
+  @override
+  String get defaultContext => 'c16_l128';
+  final void Function(TajweedSessionOptions options)? onSession;
 
   _FakeSdkModel({
     required this.sessionFactory,
     this.asyncSessionFactory,
+    this.calibration,
+    this.onSession,
   });
 
   @override
   Future<TajweedSession> session({
     TajweedSessionOptions options = const TajweedSessionOptions(),
-  }) async =>
-      asyncSessionFactory != null ? await asyncSessionFactory!() : sessionFactory();
+  }) async {
+    onSession?.call(options);
+    return asyncSessionFactory != null
+        ? await asyncSessionFactory!()
+        : sessionFactory();
+  }
 
   @override
   Future<void> close() async {}
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeSdkCalibration implements TajweedCalibration {
+  @override
+  String get json => '{"contexts":{"c16_l128":{"qalqalah":{"tau":0.433}}}}';
+  @override
+  String? get defaultPreset => null;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

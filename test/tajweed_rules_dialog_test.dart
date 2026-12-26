@@ -9,8 +9,10 @@ import 'package:the_great_quran/ui/widgets/dialogs/tajweed_rules_dialog.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // Once: the app keeps the first storage it opens.
+  setUpAll(() => SharedPreferences.setMockInitialValues({}));
+
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
     final app = AppState.instance;
     app.setLanguage(AppLanguage.en);
     app.setMode(AppMode.tajweed);
@@ -65,6 +67,18 @@ void main() {
     expect(scroll.position.maxScrollExtent, 0);
   });
 
+  testWidgets('a model without Qalqalah hides only that rule', (tester) async {
+    AppState.instance.canCheckQalqalah = () => false;
+    addTearDown(() => AppState.instance.canCheckQalqalah = () => true);
+
+    await openDialog(tester);
+
+    expect(find.text('Recitation check'), findsOneWidget);
+    expect(find.text('Qalqalah (Echo)'), findsNothing);
+    expect(find.text('Tashkeel (Diacritics)'), findsOneWidget);
+    expect(find.text('Shaddah (Gemination)'), findsOneWidget);
+  });
+
   testWidgets('Fallback mode hides Qalqalah, Tashkeel and the strict choice', (
     tester,
   ) async {
@@ -86,8 +100,7 @@ void main() {
     expect(find.text('Tashkeel (Diacritics)'), findsNothing);
     expect(find.text(appL10n.strictnessStrict), findsNothing);
     expect(find.text('Shaddah (Gemination)'), findsOneWidget);
-    // Every rule that can be seen is on.
-    expect(find.text(appL10n.deselectAll), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
   });
 
   testWidgets(
@@ -107,7 +120,7 @@ void main() {
       );
 
       Future<void> close() async {
-        await tester.tap(find.text(appL10n.done));
+        await tester.tap(find.text(appL10n.save));
         await tester.pumpAndSettle();
       }
 
@@ -118,8 +131,8 @@ void main() {
       // Qalqalah choice stays saved for the primary engine.
       await tester.tap(find.text('Madd (Elongations)'));
       await tester.pumpAndSettle();
-      expect(find.text(appL10n.selectAll), findsOneWidget);
-      // Nothing is applied before the dialog is confirmed.
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+      // Nothing is applied before it is saved.
       expect(app.currentMode, AppMode.tajweed);
       await close();
       expect(app.currentMode, AppMode.wordChecker);
@@ -127,10 +140,10 @@ void main() {
       expect(app.tajweedConfig.checkTashkeel, isTrue);
       expect(app.tajweedConfig.checkQalqalah, isTrue);
 
-      // "Select all" turns every visible rule back on.
+      // With no rule chosen, the switch chooses all that can be seen.
       await tester.tap(find.text('OpenTajweed'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(appL10n.selectAll));
+      await tester.tap(find.byType(Switch));
       await tester.pumpAndSettle();
       await close();
       expect(app.currentMode, AppMode.tajweed);
@@ -141,12 +154,12 @@ void main() {
     },
   );
 
-  Future<void> done(WidgetTester tester) async {
-    await tester.tap(find.text(appL10n.done));
+  Future<void> save(WidgetTester tester) async {
+    await tester.tap(find.text(appL10n.save));
     await tester.pumpAndSettle();
   }
 
-  testWidgets('Strict is applied and saved on Done, not before', (tester) async {
+  testWidgets('Strict is applied on Save, not before', (tester) async {
     final app = AppState.instance;
     await openDialog(tester);
     await tester.tap(find.text(appL10n.strictnessStrict));
@@ -154,7 +167,7 @@ void main() {
     expect(find.text(appL10n.strictnessStrictHint), findsOneWidget);
     expect(app.trackerConfig.matchingStrictness, MatchingStrictness.general);
 
-    await done(tester);
+    await save(tester);
     expect(app.trackerConfig.matchingStrictness, MatchingStrictness.strict);
     expect(app.currentMode, AppMode.tajweed);
     final prefs = await SharedPreferences.getInstance();
@@ -167,24 +180,74 @@ void main() {
     await openDialog(tester);
     await tester.tap(find.text(appL10n.strictnessStrict));
     await tester.pumpAndSettle();
-    await done(tester);
+    await save(tester);
     expect(app.matchingStrictness, MatchingStrictness.strict);
     expect(app.currentMode, AppMode.wordChecker);
 
-    // Done with nothing changed is how tajweed is switched on.
+    // The switch brings the rules back that were chosen before.
     await openDialog(tester);
-    await done(tester);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    await save(tester);
     expect(app.currentMode, AppMode.tajweed);
+    expect(app.tajweedConfig.checkTashkeel, isTrue);
+    expect(app.tajweedConfig.checkMadd, isFalse);
     app.dismissBanner();
   });
 
-  testWidgets('Done in fallback keeps tajweed on when only Tashkeel is chosen', (
+  testWidgets('A tap on a rule turns tajweed on, Cancel changes nothing', (
+    tester,
+  ) async {
+    final app = AppState.instance;
+    app.setMode(AppMode.wordChecker);
+    for (final button in [appL10n.cancel, appL10n.save]) {
+      await openDialog(tester);
+      await tester.tap(find.text('Madd (Elongations)'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(app.currentMode, AppMode.wordChecker);
+      await tester.tap(find.text(button));
+      await tester.pumpAndSettle();
+    }
+    expect(app.currentMode, AppMode.tajweed);
+    expect(app.tajweedConfig.checkMadd, isTrue);
+    app.dismissBanner();
+  });
+
+  testWidgets('The teacher comes and goes with tajweed, or by himself', (
+    tester,
+  ) async {
+    final app = AppState.instance;
+    addTearDown(() => app.teacherNotifier.value = false);
+    app.setMode(AppMode.wordChecker);
+    Future<void> tapAndSave(Finder what, {required bool tajweed}) async {
+      await openDialog(tester);
+      await tester.tap(what);
+      await tester.pumpAndSettle();
+      await save(tester);
+      expect(app.currentMode == AppMode.tajweed, tajweed);
+    }
+
+    final onOff = find.byType(Switch);
+    await tapAndSave(onOff, tajweed: true);
+    expect(app.isTeacherOn, isTrue);
+    await tapAndSave(find.text(appL10n.onMistakeGoOn), tajweed: true);
+    expect(app.isTeacherOn, isFalse);
+    await tapAndSave(onOff, tajweed: false);
+    expect(app.isTeacherOn, isFalse);
+    await tapAndSave(find.text(appL10n.onMistakeRepeat), tajweed: false);
+    expect(app.isTeacherOn, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(AppState.teacherKey), isTrue);
+  });
+
+  testWidgets('Save in fallback keeps tajweed on when only Tashkeel is chosen', (
     tester,
   ) async {
     final app = AppState.instance;
     app.setUsingFallback(true);
     await openDialog(tester);
-    await done(tester);
+    await save(tester);
     expect(app.currentMode, AppMode.tajweed);
   });
 }

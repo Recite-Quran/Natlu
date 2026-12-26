@@ -20,3 +20,8 @@
 -keep class org.webrtc.** { *; }
 -keep class org.jni_zero.** { *; }
 -dontwarn org.jni_zero.JniZeroJni
+
+# WorkManager (used by the Quran Lab SDK) creates these by reflection. Without
+# their constructors the release app crashes at start.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class * extends androidx.work.InputMerger { <init>(); }

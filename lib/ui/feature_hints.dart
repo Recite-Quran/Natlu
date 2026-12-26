@@ -49,6 +49,7 @@ enum FeatureHint {
   autoScroll(Icons.keyboard_double_arrow_down_rounded, HintPlace.guide),
   hideVerses(Icons.visibility_off_rounded, HintPlace.reciting),
   tajweed(Icons.record_voice_over_rounded, HintPlace.reciting),
+  teacher(Icons.school_rounded, HintPlace.reciting),
   yellowWord(Icons.lightbulb_outline_rounded, HintPlace.yellowWord),
   mistakes(Icons.rule_rounded, HintPlace.reciting),
   invite(Icons.ios_share_rounded, HintPlace.meetingAlone),
@@ -73,6 +74,7 @@ enum FeatureHint {
     autoScroll => l10n.hintAutoScrollTitle,
     hideVerses => l10n.hintHideVersesTitle,
     tajweed => l10n.hintTajweedTitle,
+    teacher => l10n.hintTeacherTitle,
     yellowWord => l10n.hintYellowWordTitle,
     mistakes => l10n.hintMistakesTitle,
     invite => l10n.hintInviteTitle,
@@ -93,6 +95,7 @@ enum FeatureHint {
     autoScroll => l10n.hintAutoScrollBody,
     hideVerses => l10n.hintHideVersesBody,
     tajweed => l10n.hintTajweedBody,
+    teacher => l10n.hintTeacherBody,
     yellowWord => l10n.hintYellowWordBody,
     mistakes => l10n.hintMistakesBody,
     invite => l10n.hintInviteBody,
@@ -165,7 +168,7 @@ class FeatureHints extends HintPointer {
     for (final hint in FeatureHint.values) {
       if (hint.place != place) continue;
       if (kIsWeb && hint == FeatureHint.download) continue;
-      // Its button is only there once something went wrong.
+      // There is nothing to see before something went wrong.
       if (hint == FeatureHint.mistakes && MistakeLog.instance.isEmpty) continue;
       if (isNeeded(hint)) return show(hint);
     }
@@ -573,6 +576,7 @@ class FeatureGuideSheet extends StatefulWidget {
         FeatureHint.recite,
         FeatureHint.hideVerses,
         FeatureHint.tajweed,
+        FeatureHint.teacher,
         FeatureHint.yellowWord,
         FeatureHint.mistakes,
       ],

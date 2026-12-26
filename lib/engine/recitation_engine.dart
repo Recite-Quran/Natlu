@@ -93,13 +93,19 @@ class QuranDataException implements Exception {
   String toString() => 'The Quran text could not be read: $cause';
 }
 
+/// The letters of the running stream so far, and whether a voice is heard now.
+typedef Transcript = ({String text, bool isVoice, bool isFinal});
+
 /// Unified ASR + word-scoring + voice-search contract implemented by
 /// [TarteelRecitationEngine], [LegacyRecitationEngine], and
 /// [FallbackRecitationEngine], and consumed by `RecitationOrchestrator`.
 abstract class RecitationEngine {
   bool get isInitialized;
 
-  Stream<({String text, bool isFinal})> get onTranscript;
+  /// Whether the open model can judge Qalqalah. True while none is open.
+  bool get canCheckQalqalah => true;
+
+  Stream<Transcript> get onTranscript;
   Stream<EngineEvent> get onRecitationEvent;
   Stream<PageAnchorEvent> get onPageAnchored;
   Stream<bool> get onSearchLoadingChanged;

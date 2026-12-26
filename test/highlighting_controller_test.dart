@@ -316,6 +316,14 @@ void main() {
       ctrl.dispose();
     });
 
+    test('clearHighlights keeps the surah and ayah that are open', () {
+      final ctrl = HighlightingController(initialSurah: 36, initialAyah: 5);
+      ctrl.clearHighlights();
+      expect(ctrl.targetSurah, 36);
+      expect(ctrl.recitationCoordinate, (36, 5));
+      ctrl.dispose();
+    });
+
     test('clearHighlightsForwardFrom preserves earlier ayahs and clears >= startAyah', () {
       final ctrl = HighlightingController(initialSurah: 1, initialAyah: 1);
       ctrl.applyWordVerdict(

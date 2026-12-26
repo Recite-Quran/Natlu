@@ -120,4 +120,72 @@ void main() {
       expect(asked, contains(true));
     });
   });
+
+  test('a minimized meeting shows a reminder until it is reopened or left', () {
+    fakeAsync((async) {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(voices, (call) async {
+        if (call.method.endsWith('Reminder')) calls.add(call.method);
+        return true;
+      });
+      final maglis = MaglisController.instance;
+      void join() => maglis.showSessionForTesting(MaglisActiveSession(
+            roomCode: '12345',
+            localPeerId: 'me',
+            // Muted by the user: the reminder does not depend on it.
+            net: FakeNetwork()
+              ..isMicMuted = true
+              ..participantCount = 2,
+            page: 1,
+            cursor: (surah: 1, ayah: 1, word: null),
+          ));
+      final lifecycle = MaglisLifecycle()..onPaused();
+      async.elapse(const Duration(seconds: 2));
+      expect(calls, isEmpty, reason: 'no meeting');
+      lifecycle.onResumed();
+
+      join();
+      lifecycle.onPaused();
+      async.elapse(const Duration(seconds: 1));
+      lifecycle.onResumed();
+      async.elapse(const Duration(seconds: 2));
+      expect(calls, isEmpty, reason: 'only a quick system sheet');
+
+      lifecycle.onPaused();
+      async.elapse(const Duration(seconds: 2));
+      expect(calls, ['showReminder']);
+      lifecycle.onResumed();
+      async.elapse(const Duration(seconds: 1));
+      expect(calls, ['showReminder', 'hideReminder']);
+
+      calls.clear();
+      lifecycle.onPaused();
+      async.elapse(const Duration(seconds: 2));
+      messenger.handlePlatformMessage(
+        voices.name,
+        voices.codec.encodeMethodCall(const MethodCall('leave')),
+        (_) {},
+      );
+      async.elapse(const Duration(seconds: 20));
+      expect(maglis.inSession, isFalse);
+      expect(calls, ['showReminder', 'hideReminder']);
+      lifecycle.onResumed();
+
+      calls.clear();
+      lifecycle.onPaused(); // Minimized while still joining.
+      async.elapse(const Duration(seconds: 5));
+      expect(calls, isEmpty);
+      join();
+      async.elapse(const Duration(seconds: 2));
+      expect(calls, ['showReminder']);
+      // Whatever happens in the meeting, one the user swiped away stays away.
+      unawaited(maglis.setMicMuted(true));
+      async.elapse(const Duration(seconds: 5));
+      expect(calls, ['showReminder']);
+      maglis.showSessionForTesting(null);
+      lifecycle.dispose();
+      async.elapse(const Duration(seconds: 1));
+      expect(calls, ['showReminder', 'hideReminder']);
+    });
+  });
 }

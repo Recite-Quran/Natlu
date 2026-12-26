@@ -6,6 +6,7 @@ import 'package:quran_tarteel/quran_tarteel.dart'
 import '../../../core/app_state.dart';
 import '../../../l10n/l10n.dart';
 import '../../design/ui_style.dart';
+import '../../feature_hints.dart';
 import 'dialog_base.dart';
 
 typedef _Rule = ({
@@ -20,14 +21,15 @@ typedef _Rule = ({
 class TajweedRulesDialog extends StatefulWidget {
   const TajweedRulesDialog({super.key});
 
-  static Future<void> show(BuildContext context) {
+  /// The choice that [about] is about wears its gold ring.
+  static Future<void> show(BuildContext context, {FeatureHint? about}) {
     return showDialog<void>(
       context: context,
       barrierColor: DialogTokens.barrierColor,
       // Larger letters would push the rules out of view.
       builder: (_) => MediaQuery.withClampedTextScaling(
         maxScaleFactor: 1.4,
-        child: const TajweedRulesDialog(),
+        child: HintPointerHost(hint: about, child: const TajweedRulesDialog()),
       ),
     );
   }
@@ -37,9 +39,11 @@ class TajweedRulesDialog extends StatefulWidget {
 }
 
 class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
+  // Nothing is applied before it is saved.
+  late bool _isOn;
   late TajweedConfig _config;
-
   late MatchingStrictness _strictness;
+  late bool _hasTeacher;
 
   static final List<_Rule> _rules = [
     (
@@ -83,13 +87,21 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
   @override
   void initState() {
     super.initState();
-    _config = AppState.instance.tajweedConfig;
-    _strictness = AppState.instance.matchingStrictness;
+    final app = AppState.instance;
+    _isOn = app.currentMode == AppMode.tajweed;
+    _config = app.tajweedConfig;
+    _strictness = app.matchingStrictness;
+    _hasTeacher = app.teacherNotifier.value;
   }
 
-  static List<_Rule> _visibleRulesFor(bool isUsingFallback) => isUsingFallback
-      ? _rules.where((r) => r.supportedOnFallback).toList(growable: false)
-      : _rules;
+  static List<_Rule> _visibleRulesFor(bool isUsingFallback) => [
+    for (final rule in _rules)
+      if (isUsingFallback
+          ? rule.supportedOnFallback
+          : rule.key != 'checkQalqalah' ||
+                AppState.instance.canCheckQalqalah())
+        rule,
+  ];
 
   bool _isChecked(String key) => switch (key) {
     'checkMadd' => _config.checkMadd,
@@ -100,188 +112,208 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
     _ => _config.checkLetterSwap,
   };
 
-  void _toggle(String key) {
-    setState(() {
-      _config = switch (key) {
-        'checkMadd' => _config.copyWith(checkMadd: !_config.checkMadd),
-        'checkTashkeel' => _config.copyWith(
-          checkTashkeel: !_config.checkTashkeel,
-        ),
-        'checkGhunnah' => _config.copyWith(checkGhunnah: !_config.checkGhunnah),
-        'checkShaddah' => _config.copyWith(checkShaddah: !_config.checkShaddah),
-        'checkQalqalah' => _config.copyWith(
-          checkQalqalah: !_config.checkQalqalah,
-        ),
-        _ => _config.copyWith(checkLetterSwap: !_config.checkLetterSwap),
-      };
-    });
+  void _check(String key, bool on) => _config = switch (key) {
+    'checkMadd' => _config.copyWith(checkMadd: on),
+    'checkTashkeel' => _config.copyWith(checkTashkeel: on),
+    'checkGhunnah' => _config.copyWith(checkGhunnah: on),
+    'checkShaddah' => _config.copyWith(checkShaddah: on),
+    'checkQalqalah' => _config.copyWith(checkQalqalah: on),
+    _ => _config.copyWith(checkLetterSwap: on),
+  };
+
+  /// The teacher comes and goes with tajweed. After that he can be chosen by
+  /// himself.
+  void _setTajweed(bool on) {
+    if (on != _isOn) _hasTeacher = on;
+    _isOn = on;
   }
 
-  bool _allSelectedFor(
-    List<_Rule> rules,
-  ) => rules.every((r) => _isChecked(r.key));
+  /// Tajweed is on while a rule is ticked. A tap on a rule turns it on too.
+  void _toggle(String key, List<_Rule> rules) => setState(() {
+    _check(key, !_isOn || !_isChecked(key));
+    _setTajweed(rules.any((r) => _isChecked(r.key)));
+  });
 
-  void _toggleAll(bool isUsingFallback) {
-    final visibleRules = _visibleRulesFor(isUsingFallback);
-    setState(() {
-      final selectAll = !_allSelectedFor(visibleRules);
-      _config = _config.copyWith(
-        checkMadd: selectAll,
-        checkTashkeel: isUsingFallback ? _config.checkTashkeel : selectAll,
-        checkGhunnah: selectAll,
-        checkShaddah: selectAll,
-        checkQalqalah: isUsingFallback ? _config.checkQalqalah : selectAll,
-        checkLetterSwap: selectAll,
-      );
-    });
+  /// The rules chosen before come back. The first time these are all of them
+  /// but Qalqalah, which only works in a slow recitation.
+  void _switch(bool on, List<_Rule> rules) => setState(() {
+    _setTajweed(on);
+    if (!on || rules.any((r) => _isChecked(r.key))) return;
+    for (final rule in rules) {
+      _check(rule.key, rule.key != 'checkQalqalah');
+    }
+  });
+
+  /// The teacher has a wrong word repeated.
+  void _setTeacher(bool on) {
+    unawaited(FeatureHints.instance.used(FeatureHint.teacher));
+    setState(() => _hasTeacher = on);
   }
 
-  void _onDone(bool isUsingFallback) {
+  void _save() {
     final app = AppState.instance;
-    final bool isOn = app.currentMode == AppMode.tajweed;
-    final bool sameRules = _config == app.tajweedConfig;
-    final bool sameWords = _strictness == app.matchingStrictness;
     app.setTajweedConfig(_config);
     unawaited(app.setMatchingStrictness(_strictness));
-    // With the rules left as they were, tajweed that is on stays on, and a
-    // change to the word checking alone does not switch it on.
-    if (!sameRules || (!isOn && sameWords)) {
-      final bool hasAnyVisibleCheck = _visibleRulesFor(
-        isUsingFallback,
-      ).any((r) => _isChecked(r.key));
-      app.setMode(hasAnyVisibleCheck ? AppMode.tajweed : AppMode.wordChecker);
-    }
+    unawaited(app.setTeacher(_hasTeacher));
+    app.setMode(_isOn ? AppMode.tajweed : AppMode.wordChecker);
     Navigator.of(context).pop();
   }
 
-  void _onTurnOff() {
-    final app = AppState.instance;
-    app.setMode(AppMode.wordChecker);
-    Navigator.of(context).pop();
-  }
-
-  Widget _buildStrictness(ThemeColors c, AppLocalizations l10n) {
-    final int selected = _strictness == MatchingStrictness.strict ? 1 : 0;
-    return Column(
+  /// Two ways to correct, and what the chosen one does in words. These take the
+  /// height of the longer one of [hints], so a choice moves nothing.
+  static Widget _choice(
+    ThemeColors c,
+    String title, {
+    required List<String> labels,
+    required List<String> hints,
+    required int selected,
+    required ValueChanged<int> onSelected,
+    Set<FeatureHint> glow = const {},
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
             Expanded(
-              child: Text(
-                l10n.strictnessTitle,
-                style: UiType.rowTitle(c.textSecondary),
-              ),
+              flex: 5,
+              child: Text(title, style: UiType.rowTitle(c.text)),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: AppSegmentedPillSelector(
-                labels: [l10n.strictnessGeneral, l10n.strictnessStrict],
-                selected: selected,
-                c: c,
-                height: 38,
-                onSelected: (i) => setState(
-                  () => _strictness = i == 1
-                      ? MatchingStrictness.strict
-                      : MatchingStrictness.general,
+              flex: 6,
+              child: HintGlow(
+                hints: glow,
+                radius: UiRadius.sm,
+                child: AppSegmentedPillSelector(
+                  labels: labels,
+                  selected: selected,
+                  c: c,
+                  height: 38,
+                  onSelected: onSelected,
                 ),
               ),
             ),
           ],
         ),
         const SizedBox(height: 6),
-        // As tall as the longer hint, so the choice never moves the rules.
         IndexedStack(
           index: selected,
           children: [
-            for (final hint in [
-              l10n.strictnessGeneralHint,
-              l10n.strictnessStrictHint,
-            ])
+            for (final hint in hints)
               Text(hint, style: UiType.caption(c.textSecondary, size: 12.5)),
           ],
         ),
       ],
-    );
-  }
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
     final l10n = context.l10n;
-    final bool isOn = app.currentMode == AppMode.tajweed;
 
     return ValueListenableBuilder<bool>(
       valueListenable: app.isUsingFallbackNotifier,
       builder: (context, isUsingFallback, _) {
         final rules = _visibleRulesFor(isUsingFallback);
-        final selectAll = TextButton(
-          onPressed: () => _toggleAll(isUsingFallback),
-          style: TextButton.styleFrom(
-            minimumSize: const Size(0, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          child: Text(
-            _allSelectedFor(rules) ? l10n.deselectAll : l10n.selectAll,
-            style: UiType.button(c.primary, size: 13.5),
+        final onOff = Semantics(
+          label: l10n.tajweedTitle,
+          child: Switch(
+            value: _isOn,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (on) => _switch(on, rules),
           ),
         );
         return AppDialog(
           title: isUsingFallback ? l10n.tajweedTitle : l10n.checkTitle,
-          trailing: isUsingFallback ? selectAll : null,
+          trailing: isUsingFallback ? onOff : null,
           content: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Only the primary engine can match strictly.
               if (!isUsingFallback) ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: _buildStrictness(c, l10n),
+                _choice(
+                  c,
+                  l10n.strictnessTitle,
+                  labels: [l10n.strictnessGeneral, l10n.strictnessStrict],
+                  hints: [
+                    l10n.strictnessGeneralHint,
+                    l10n.strictnessStrictHint,
+                  ],
+                  selected: _strictness == MatchingStrictness.strict ? 1 : 0,
+                  onSelected: (i) => setState(
+                    () => _strictness = i == 1
+                        ? MatchingStrictness.strict
+                        : MatchingStrictness.general,
+                  ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
+              ],
+              _choice(
+                c,
+                l10n.onMistakeTitle,
+                labels: [l10n.onMistakeGoOn, l10n.onMistakeRepeat],
+                hints: [l10n.onMistakeGoOnHint, l10n.onMistakeRepeatHint],
+                selected: _hasTeacher ? 1 : 0,
+                onSelected: (i) => _setTeacher(i == 1),
+                glow: const {FeatureHint.teacher},
+              ),
+              const SizedBox(height: 10),
+              const UiDivider(indent: 24, endIndent: 24),
+              const SizedBox(height: 6),
+              if (!isUsingFallback) ...[
                 Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 24, end: 16),
+                  // The switch keeps 4 around itself.
+                  padding: const EdgeInsetsDirectional.only(start: 24, end: 20),
                   child: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          l10n.tajweedTitle,
-                          style: UiType.rowTitle(c.textSecondary),
+                        child: ExcludeSemantics(
+                          child: Text(
+                            l10n.tajweedTitle,
+                            style: UiType.rowTitle(c.text),
+                          ),
                         ),
                       ),
-                      selectAll,
+                      onOff,
                     ],
                   ),
                 ),
+                const SizedBox(height: 2),
               ],
-              for (final rule in rules)
-                _RuleRow(
-                  name: rule.name(l10n),
-                  notice: rule.key == 'checkQalqalah'
-                      ? l10n.ruleQalqalahNotice
-                      : null,
-                  sign: rule.sign,
-                  checked: _isChecked(rule.key),
-                  onTap: () => _toggle(rule.key),
+              // A tap on what is dimmed turns it on.
+              AnimatedOpacity(
+                opacity: _isOn ? 1 : 0.5,
+                duration: UiMotion.fast,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final rule in rules)
+                      _RuleRow(
+                        name: rule.name(l10n),
+                        notice: rule.key == 'checkQalqalah'
+                            ? l10n.ruleQalqalahNotice
+                            : null,
+                        sign: rule.sign,
+                        checked: _isChecked(rule.key),
+                        onTap: () => _toggle(rule.key, rules),
+                      ),
+                  ],
                 ),
+              ),
             ],
           ),
           primaryAction: AppDialogActionItem(
-            label: l10n.done,
-            onPressed: () => _onDone(isUsingFallback),
+            label: l10n.save,
+            onPressed: _save,
           ),
-          secondaryAction: isOn
-              ? AppDialogActionItem(
-                  label: l10n.tajweedTurnOff,
-                  isDestructive: true,
-                  onPressed: _onTurnOff,
-                )
-              : AppDialogActionItem(
-                  label: l10n.cancel,
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
+          secondaryAction: AppDialogActionItem(
+            label: l10n.cancel,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
         );
       },
     );

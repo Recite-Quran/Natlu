@@ -120,8 +120,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   final ListQueue<Int16List> _replay = ListQueue<Int16List>();
   int _replaySamples = 0;
 
-  final _transcriptCtrl =
-      StreamController<({String text, bool isFinal})>.broadcast();
+  final _transcriptCtrl = StreamController<Transcript>.broadcast();
   final _eventCtrl = StreamController<EngineEvent>.broadcast();
   final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
     sync: true,
@@ -164,6 +163,9 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   bool get isPrimaryConfigured => apiKey.trim().isNotEmpty;
   bool get isUsingFallback => identical(_active, _fallback);
+
+  @override
+  bool get canCheckQalqalah => _primary?.canCheckQalqalah ?? true;
 
   /// Whether a model download the user agreed to is running.
   bool get isDownloading => _downloading != null;
@@ -429,8 +431,9 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (error is TajweedError && error.code == TajweedErrorCode.cancelled) {
       return;
     }
-    // In release builds too: the browser's console is all a website shows.
-    debugPrint(
+    // The browser's console is all a website shows, and debugPrint is off in
+    // release builds.
+    debugPrintSynchronously(
       '[RecitationEngine] Primary failed (${kind.name}): $error'
       '${error is TajweedError && error.cause != null ? ' ${error.cause}' : ''}',
     );
@@ -797,8 +800,7 @@ class FallbackRecitationEngine extends RecitationEngine {
   bool get isInitialized => _active.isInitialized;
 
   @override
-  Stream<({String text, bool isFinal})> get onTranscript =>
-      _transcriptCtrl.stream;
+  Stream<Transcript> get onTranscript => _transcriptCtrl.stream;
   @override
   Stream<EngineEvent> get onRecitationEvent => _eventCtrl.stream;
   @override
@@ -1098,12 +1100,12 @@ enum PrimaryFailure {
       TajweedErrorCode.serverRejected ||
       TajweedErrorCode.sdkTooOld ||
       TajweedErrorCode.runtimeUnsupported ||
+      TajweedErrorCode.modelIncompatible ||
       TajweedErrorCode.modelUnavailable => refused,
       TajweedErrorCode.checksumMismatch ||
       TajweedErrorCode.modelInvalid ||
       TajweedErrorCode.signatureInvalid ||
-      TajweedErrorCode.modelMissing ||
-      TajweedErrorCode.modelIncompatible => damagedModel,
+      TajweedErrorCode.modelMissing => damagedModel,
       TajweedErrorCode.engineFailed => glitch,
       _ => unavailable,
     };

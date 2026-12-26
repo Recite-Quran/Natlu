@@ -13,22 +13,29 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app_state.dart';
 import '../l10n/l10n.dart';
+import 'web/ayah_audio_storage.dart'
+    if (dart.library.js_interop) 'web/ayah_audio_storage_web.dart';
 
 /// Al-Husary's recitation, one 64 kbps file per ayah: where it comes from and
-/// what is saved on this device. A browser saves nothing here and streams.
+/// what is saved on this device. Nothing is downloaded twice: what is saved is
+/// used, one request serves everybody who asks, and a download that broke off
+/// goes on from where it was.
 abstract final class AyahAudioFiles {
   static const String _baseUrl = 'https://everyayah.com/data/Husary_64kbps';
 
   /// A connection that delivers nothing for this long is given up.
-  static const Duration _stall = Duration(seconds: 20);
-
-  /// No recitation is this short; a smaller file is damaged.
-  static const int _minBytes = 1024;
+  static const Duration _stall = Duration(seconds: 12);
 
   static final http.Client _client = http.Client();
-  static final Map<String, Future<bool>> _fetching = {};
+  static final Map<String, Future<bool>> _ensuring = {};
+
+  /// What arrived of the downloads that broke off.
+  static final Map<String, BytesBuilder> _parts = {};
   static Future<Set<String>>? _saved;
   static String? _dir;
+
+  /// Browsers only: the address of each ayah that is ready to play.
+  static final Map<String, String> _opened = {};
 
   /// Why the last download that failed did.
   static AudioFailureReason lastFailure = AudioFailureReason.networkOffline;
@@ -44,7 +51,7 @@ abstract final class AyahAudioFiles {
     } catch (e) {
       log('Cannot open the audio folder: $e', name: 'AyahAudioFiles');
       _saved = null;
-      return const {};
+      return {};
     }
   }
 
@@ -62,7 +69,7 @@ abstract final class AyahAudioFiles {
     for (final file in Directory(dir).listSync().whereType<File>()) {
       if (file.path.endsWith('.tmp')) {
         file.deleteSync(); // The app was closed in the middle of a download.
-      } else if (file.path.endsWith('.mp3') && file.lengthSync() > _minBytes) {
+      } else if (file.path.endsWith('.mp3')) {
         names.add(file.uri.pathSegments.last);
       }
     }
@@ -70,55 +77,123 @@ abstract final class AyahAudioFiles {
   });
 
   /// What the player should open: the saved file, or else the stream.
-  static Future<List<UriAudioSource>> sourcesOf(
-    int surah,
-    Iterable<int> ayahs,
-  ) async {
-    final names = await saved();
-    return [
-      for (final name in ayahs.map((ayah) => nameOf(surah, ayah)))
-        AudioSource.uri(
-          names.contains(name)
-              ? Uri.file('$_dir/$name')
-              : Uri.parse('$_baseUrl/$name'),
-        ),
-    ];
+  static Future<UriAudioSource> sourceOf(int surah, int ayah) async {
+    final name = nameOf(surah, ayah);
+    return AudioSource.uri(
+      (await saved()).contains(name)
+          ? Uri.file('$_dir/$name')
+          : Uri.parse(_opened[name] ?? '$_baseUrl/$name'),
+    );
   }
 
   /// Saves an ayah unless it already is. Returns whether it is saved now.
-  static Future<bool> ensure(
-    int surah,
-    int ayah, {
-    http.Client? client,
-  }) async {
-    if (kIsWeb) return false;
+  static Future<bool> ensure(int surah, int ayah, {http.Client? client}) {
     final name = nameOf(surah, ayah);
-    if ((await saved()).contains(name)) return true;
-    return _fetching[name] ??= _fetch(name, client ?? _client).whenComplete(() {
-      _fetching.remove(name);
+    return _ensuring[name] ??= _ensure(name, client ?? _client).whenComplete(
+      () {
+        _ensuring.remove(name);
+      },
+    );
+  }
+
+  static Future<bool> _ensure(String name, http.Client client) async {
+    if (kIsWeb) {
+      if (_opened.containsKey(name)) return true;
+      final kept = await readKeptAudio('$_baseUrl/$name');
+      if (kept == null) return _fetch(name, client);
+      _opened[name] = openAudio(kept);
+      return true;
+    }
+    final names = await saved();
+    if (names.contains(name)) {
+      if (await _isSound(File('$_dir/$name'))) return true;
+      names.remove(name);
+    }
+    return _fetch(name, client);
+  }
+
+  /// Downloads an ayah the player cannot play once more. The old copy stays
+  /// until the new one has arrived.
+  static Future<bool> renew(int surah, int ayah) {
+    final name = nameOf(surah, ayah);
+    release(surah, ayah);
+    return _ensuring[name] ??= _fetch(name, _client).whenComplete(() {
+      _ensuring.remove(name);
     });
   }
 
-  static Future<bool> _fetch(String name, http.Client client) async {
+  /// This ayah was heard: a browser need not hold it in memory any longer.
+  static void release(int surah, int ayah) {
+    if (_opened.remove(nameOf(surah, ayah)) case final address?) {
+      closeAudio(address);
+    }
+  }
+
+  /// Whether it is there, and a recitation: the login page of a public network
+  /// also arrives as if it were the file.
+  static Future<bool> _isSound(File file) async {
     try {
-      final request = http.Request('GET', Uri.parse('$_baseUrl/$name'))
-        ..headers['User-Agent'] = 'Flutter/Natlu';
+      return _isMp3(await file.openRead(0, 3).first);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Begins with a frame of sound, or with a title ("ID3") before it.
+  static bool _isMp3(List<int> bytes) =>
+      bytes.length > 2 &&
+      ((bytes[0] == 0xFF && bytes[1] >= 0xE0) ||
+          (bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33));
+
+  static Future<bool> _fetch(String name, http.Client client) async {
+    final url = '$_baseUrl/$name';
+    final part = _parts[name] ??= BytesBuilder(copy: false);
+    final given = Completer<void>(); // Up: also ends a request without answer.
+    try {
+      final request = http.AbortableRequest(
+        'GET',
+        Uri.parse(url),
+        abortTrigger: given.future,
+      );
+      // A browser would have to ask the server first whether it may send this.
+      if (!kIsWeb) request.headers['User-Agent'] = 'Flutter/Natlu';
+      if (part.isNotEmpty) request.headers['Range'] = 'bytes=${part.length}-';
       final response = await client.send(request).timeout(_stall);
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in response.stream.timeout(_stall)) {
-        bytes.add(chunk);
-      }
-      if (response.statusCode != 200 || bytes.length <= _minBytes) {
+      if (response.statusCode != 206) part.clear(); // Not the rest of it.
+      if (response.statusCode != 200 && response.statusCode != 206) {
         lastFailure = response.statusCode == 429
             ? AudioFailureReason.rateLimited
             : AudioFailureReason.serverUnavailable;
         return false;
       }
+      final int? size = switch (response.contentLength) {
+        final rest? => part.length + rest,
+        null => null,
+      };
+      await for (final chunk in response.stream.timeout(_stall)) {
+        part.add(chunk);
+      }
+      if (size != null && part.length < size) {
+        lastFailure = AudioFailureReason.networkOffline;
+        return false;
+      }
+      final bytes = part.takeBytes();
+      _parts.remove(name);
+      if (!_isMp3(bytes)) {
+        lastFailure = AudioFailureReason.serverUnavailable;
+        return false;
+      }
+      if (kIsWeb) {
+        _opened[name] = openAudio(bytes);
+        unawaited(keepAudio(url, bytes));
+        return true;
+      }
       // Renamed only once complete, so a saved file is never half a file.
+      final names = await saved();
       final file = File('$_dir/$name.tmp');
-      await file.writeAsBytes(bytes.takeBytes(), flush: true);
+      await file.writeAsBytes(bytes, flush: true);
       await file.rename('$_dir/$name');
-      (await saved()).add(name);
+      names.add(name);
       return true;
     } catch (e) {
       log('$name: $e', name: 'AyahAudioFiles');
@@ -126,6 +201,9 @@ abstract final class AyahAudioFiles {
           ? AudioFailureReason.storageFull
           : AudioFailureReason.networkOffline;
       return false;
+    } finally {
+      if (part.isEmpty) _parts.remove(name);
+      given.complete();
     }
   }
 }
@@ -307,18 +385,23 @@ class QuranDownloadService {
       if (!await _isOnline()) {
         // Costs no attempt: it goes on by itself once there is a connection.
         while (run == _run && !await _isOnline()) {
-          statusMessage.value = (l) => l.downloadOffline;
+          _say((l) => l.downloadOffline);
           await Future<void>.delayed(const Duration(seconds: 3));
         }
-        if (run == _run) statusMessage.value = (l) => l.downloadBackOnline;
+        if (run == _run) _say((l) => l.downloadBackOnline);
         attempt = 0;
         continue;
       }
       if (attempt == _attempts) return false;
       final int current = attempt;
-      statusMessage.value = (l) => l.downloadRetrying(current, _attempts);
+      _say((l) => l.downloadRetrying(current, _attempts));
       await Future<void>.delayed(Duration(milliseconds: 1200 * attempt));
     }
+  }
+
+  /// Work that was under way when the reader paused must not hide the pause.
+  void _say(L10nText text) {
+    if (!isPaused.value) statusMessage.value = text;
   }
 
   static Future<bool> _isOnline() async {

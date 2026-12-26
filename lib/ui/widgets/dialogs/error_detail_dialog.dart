@@ -52,8 +52,17 @@ class ErrorDetailDialog extends StatelessWidget {
   }
 
   /// What [error] is about, as the notes call it.
-  static String nameOf(ReciterError error, AppLocalizations l10n) =>
-      _ErrorNote(error)._describe(l10n).$1;
+  /// The name alone, without what the notes add in brackets: every kind of
+  /// ghunnah is just "Ghunnah".
+  static String nameOf(ReciterError error, AppLocalizations l10n) {
+    final bool isGhunnah =
+        error.errorType == ErrorCategory.tajweed &&
+        error.expectedRule?.ruleType == TajweedRuleType.ghunnah;
+    final String name = isGhunnah
+        ? l10n.noteGhunnah
+        : _ErrorNote(error)._describe(l10n).$1;
+    return name.split(' (').first;
+  }
 
   bool get _hasPosition => surah != null && ayah != null && wordIndex != null;
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -63,6 +64,10 @@ class LegacyRecitationEngine extends RecitationEngine {
   final Stopwatch _sinceAnswer = Stopwatch();
   int _unansweredSamples = 0;
 
+  /// The model does not tell a pause from a long vowel, so the loudness does.
+  bool _isVoice = false;
+  double _loudest = 0;
+
   final rq_legacy.SherpaEngine _sherpa;
   final rq_legacy.PhonemeAlignmentIsolate _isolate;
   late final rq_legacy.AsrTokenProcessor _tokenProcessor;
@@ -110,7 +115,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   String _lastProcessedText = '';
 
   final _transcriptCtrl =
-      StreamController<({String text, bool isFinal})>.broadcast();
+      StreamController<Transcript>.broadcast();
   final _eventCtrl = StreamController<EngineEvent>.broadcast();
   final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
     sync: true,
@@ -163,7 +168,7 @@ class LegacyRecitationEngine extends RecitationEngine {
   int get targetAyah => _targetAyah;
 
   @override
-  Stream<({String text, bool isFinal})> get onTranscript =>
+  Stream<Transcript> get onTranscript =>
       _transcriptCtrl.stream;
   @override
   Stream<EngineEvent> get onRecitationEvent => _eventCtrl.stream;
@@ -393,9 +398,14 @@ class LegacyRecitationEngine extends RecitationEngine {
   void transcribe(Int16List audioChunk) {
     if (_disposed) return;
     final floatChunk = Float32List(audioChunk.length);
+    double sum = 0;
     for (int i = 0; i < audioChunk.length; i++) {
       floatChunk[i] = audioChunk[i] / 32768.0;
+      sum += floatChunk[i].abs();
     }
+    final double level = audioChunk.isEmpty ? 0 : sum / audioChunk.length;
+    _loudest = max(level, _loudest * 0.997);
+    _isVoice = level > _loudest * 0.15;
     _sherpa.transcribe(floatChunk);
     if (!kIsWeb && _sherpa.isInitialized) _expectAnswer(audioChunk.length);
   }
@@ -640,7 +650,9 @@ class LegacyRecitationEngine extends RecitationEngine {
     if (res.streamEpoch != _sherpa.currentStreamEpoch) return;
 
     if (!_transcriptCtrl.isClosed) {
-      _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
+      _transcriptCtrl.add(
+        (text: res.text, isVoice: _isVoice, isFinal: res.isFinal),
+      );
     }
 
     if (_pageAnchor.isArmed) {

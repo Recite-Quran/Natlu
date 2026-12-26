@@ -1,6 +1,7 @@
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:the_great_quran/audio/quran_audio_service.dart';
 import 'package:the_great_quran/audio/quran_download_service.dart';
 import 'package:the_great_quran/audio/quran_timing_service.dart';
 import 'package:the_great_quran/core/app_state.dart';
+import 'package:the_great_quran/teacher/teacher.dart';
 
 /// Behaves like the native side: play() answers only when the sound ends.
 class FakePlayer extends AudioPlayerPlatform {
@@ -23,6 +25,7 @@ class FakePlayer extends AudioPlayerPlatform {
   int track = 0;
   static Completer<void>? holdLoad;
   static bool failLoad = false;
+  Duration? startsAt;
 
   void emit(ProcessingStateMessage state, {int ms = 0, int? error}) =>
       events.add(
@@ -64,6 +67,7 @@ class FakePlayer extends AudioPlayerPlatform {
   Future<LoadResponse> load(LoadRequest r) async {
     await holdLoad?.future;
     if (failLoad) throw PlatformException(code: '0', message: 'no source');
+    startsAt = r.initialPosition;
     tracks = (r.audioSourceMessage as ConcatenatingAudioSourceMessage).children;
     at(r.initialIndex ?? 0);
     return LoadResponse(duration: const Duration(seconds: 60));
@@ -79,6 +83,14 @@ class FakePlayer extends AudioPlayerPlatform {
   Future<PauseResponse> pause(PauseRequest r) async {
     endSound();
     return PauseResponse();
+  }
+
+  @override
+  Future<ConcatenatingInsertAllResponse> concatenatingInsertAll(
+    ConcatenatingInsertAllRequest r,
+  ) async {
+    tracks = [...tracks]..insertAll(r.index, r.children);
+    return ConcatenatingInsertAllResponse();
   }
 
   @override
@@ -156,13 +168,12 @@ void main() {
     (_) async => files.path,
   );
   for (final name in ['audio_session', 'android_audio_manager']) {
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.$name'),
-      (call) async {
-        if (name == 'audio_session') sessionCalls.add(call.method);
-        return null;
-      },
-    );
+    messenger.setMockMethodCallHandler(MethodChannel('com.ryanheise.$name'), (
+      call,
+    ) async {
+      if (name == 'audio_session') sessionCalls.add(call.method);
+      return null;
+    });
   }
 
   String state() =>
@@ -180,6 +191,18 @@ void main() {
     expect(state(), expected);
   }
 
+  /// The player goes on to [track], once it has been given it.
+  Future<void> movesTo(int track) async {
+    for (int i = 0; i < 100 && fake.player.tracks.length <= track; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    fake.player.at(track);
+  }
+
+  setUp(() {
+    QuranAudioService.retryAfter = const Duration(milliseconds: 20);
+    QuranAudioService.watchEvery = const Duration(milliseconds: 50);
+  });
   tearDown(() async {
     FakePlayer.holdLoad = null;
     FakePlayer.failLoad = false;
@@ -190,24 +213,83 @@ void main() {
   });
   tearDownAll(() => files.deleteSync(recursive: true));
 
+  http.Response mp3(http.Request _) =>
+      http.Response.bytes([0xFF, 0xF3, ...List.filled(5000, 1)], 200);
+
   group('playback', () {
+    setUpAll(() async {
+      for (int surah = 111; surah <= 114; surah++) {
+        for (int a = 1; a <= QuranMetadata.getAyahCount(surah); a++) {
+          final client = MockClient((request) async => mp3(request));
+          expect(await AyahAudioFiles.ensure(surah, a, client: client), isTrue);
+        }
+      }
+    });
+    tearDownAll(() async {
+      (await AyahAudioFiles.saved()).clear();
+      for (final file in folder.listSync()) {
+        file.deleteSync();
+      }
+    });
+
+    test('no ayah is downloaded a second time by the player', () async {
+      final answers = [for (int a = 0; a < 3; a++) Completer<void>()];
+      final client = MockClient((request) async {
+        final name = request.url.pathSegments.last;
+        await answers[int.parse(name.substring(3, 6)) - 1].future;
+        return mp3(request);
+      });
+      for (int a = 1; a <= 3; a++) {
+        unawaited(AyahAudioFiles.ensure(110, a, client: client));
+      }
+      void expectSaved(int count) {
+        final tracks = fake.player.tracks.cast<UriAudioSourceMessage>();
+        expect(tracks, hasLength(count));
+        expect(tracks.map((t) => Uri.parse(t.uri).scheme).toSet(), {'file'});
+      }
+
+      unawaited(audio.play(surah: 110, ayah: 1, continuous: true));
+      await reaches('110:1 buffering');
+      answers[0].complete();
+      await reaches('110:1 playing');
+      expectSaved(1);
+      answers[1].complete();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expectSaved(2);
+      fake.player.at(1);
+      await reaches('110:2 playing');
+
+      // Heard faster than it arrives.
+      fake.player.complete();
+      await reaches('110:3 buffering');
+      answers[2].complete();
+      await reaches('110:3 playing');
+      expect(
+        (fake.player.tracks.first as UriAudioSourceMessage).uri,
+        endsWith('110003.mp3'),
+      );
+    });
+
     test('goes on from surah to surah until the end of the Quran', () async {
       unawaited(audio.play(surah: 111, ayah: 5, continuous: true));
       await reaches('111:5 playing');
-      for (final (surah, last) in [(112, 4), (113, 5), (114, 6)]) {
-        fake.player.complete();
-        await reaches('$surah:1 playing');
-        fake.player.at(last - 1);
-        await reaches('$surah:$last playing');
+      final player = fake.player;
+      int track = 0;
+      for (final (surah, count) in [(112, 4), (113, 5), (114, 6)]) {
+        for (int ayah = 1; ayah <= count; ayah++) {
+          await movesTo(++track);
+          await reaches('$surah:$ayah playing');
+        }
       }
+      expect(fake.player, same(player), reason: 'no gap between surahs');
       fake.player.complete();
       await reaches('null:null');
     });
 
-    test('a stream that hangs at the end of a surah still goes on', () async {
+    test('a player that hangs at the end of a surah still goes on', () async {
       unawaited(audio.play(surah: 112, ayah: 4, continuous: true));
       await reaches('112:4 playing');
-      fake.player.at(0, ms: 59950);
+      fake.player.at(0, ms: 60000);
       await reaches('113:1 playing');
     });
 
@@ -220,15 +302,15 @@ void main() {
 
     test('after a phone call the ayah goes on, still highlighted', () async {
       await audio.toggleAyah(surah: 112, ayah: 1);
-      fake.player.at(1);
+      await movesTo(1);
       await reaches('112:2 playing');
       await audio.player!.pause(); // What the player does by itself.
       await reaches('112:2 paused');
 
       await audio.toggleAyah(surah: 112, ayah: 2);
-      expect(fake.player.tracks, hasLength(4), reason: 'not loaded again');
+      expect(fake.player.track, 1, reason: 'not loaded again');
       await reaches('112:2 playing');
-      fake.player.at(2);
+      await movesTo(2);
       await reaches('112:3 playing');
       await audio.toggleAyah(surah: 112, ayah: 3);
       await reaches('null:null');
@@ -296,11 +378,67 @@ void main() {
       await reaches('114:1 playing');
       expect((audio.isSingleWordMode, audio.activeWordIndex), (true, 2));
       final cut = fake.player.tracks.single as ClippingAudioSourceMessage;
-      expect(cut.start, const Duration(milliseconds: 2490));
-      expect(cut.end, const Duration(milliseconds: 4010));
+      expect(cut.start, const Duration(milliseconds: 2414));
+      expect(cut.end, const Duration(milliseconds: 3934));
+      // Windows would take it as the start of the ayah and play all of it.
+      expect(fake.player.startsAt, isNull);
       fake.player.complete();
       await reaches('null:null');
       expect(audio.isSingleWordMode, isFalse);
+    });
+
+    test('or a few words, to the end of the ayah at most', () async {
+      for (final (count, endMs) in [(1, 3934), (2, 7198), (9, 7198)]) {
+        final cut = await QuranAudioService.cut(114, 1, 2, count: count);
+        expect(cut.start, const Duration(milliseconds: 2414));
+        expect(cut.end!.inMilliseconds, endMs, reason: '$count');
+      }
+    });
+
+    test('the teacher says a word to its end', () async {
+      final voice = TeacherVoice();
+      Future<void> isSpeaking() async {
+        for (int i = 0; i < 150; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (fake.player.sound != null) return;
+        }
+        fail('nothing is heard');
+      }
+
+      final word = await QuranAudioService.cut(114, 1, 2);
+      var isSaid = false;
+      final first = voice.play(word).then((_) => isSaid = true);
+      await isSpeaking();
+      expect(fake.player.tracks, hasLength(1));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(isSaid, isFalse, reason: 'the word is still heard');
+      fake.player.complete();
+      await first;
+      expect(fake.player.sound, isNull);
+
+      final second = voice.play(word);
+      await isSpeaking();
+      await voice.stop();
+      await second;
+      expect(fake.player.sound, isNull);
+
+      // Stopped while it loads, it must not begin afterwards.
+      final hold = FakePlayer.holdLoad = Completer();
+      final third = voice.play(word);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await voice.stop();
+      hold.complete();
+      await third;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(fake.player.sound, isNull);
+
+      // Windows can miss that it has loaded.
+      final missed = FakePlayer.holdLoad = Completer();
+      final fourth = voice.play(word);
+      await isSpeaking();
+      fake.player.complete();
+      await fourth;
+      missed.complete();
     });
 
     test('next and previous cross from surah to surah', () async {
@@ -328,37 +466,43 @@ void main() {
       expect(banners, 1);
       AppState.instance.dismissBanner();
 
+      // Only what stays broken: after a single error it is loaded again.
       FakePlayer.failLoad = false;
       await audio.play(surah: 112, ayah: 1, continuous: true);
       await reaches('112:1 playing');
-      fake.player.emit(ProcessingStateMessage.idle, error: 7);
-      await reaches('null:null');
-      expect(banners, 2);
-    });
-
-    test('the microphone waits from the tap to the end, played or not', () async {
-      final changes = <bool>[];
-      void follow() {
-        final isBusy = audio.isPlaying || audio.isBuffering;
-        if (isBusy != (changes.lastOrNull ?? false)) changes.add(isBusy);
-      }
-
-      audio.addListener(follow);
-      addTearDown(() => audio.removeListener(follow));
-      await audio.play(surah: 112, ayah: 1, continuous: false);
+      final broken = fake.player;
+      broken.emit(ProcessingStateMessage.idle, error: 7);
       await reaches('112:1 playing');
-      fake.player.complete();
-      await reaches('null:null');
-      expect(changes, [true, false]);
-
-      // Stopped while it was still loading.
-      changes.clear();
-      final loading = audio.play(surah: 112, ayah: 2, continuous: false);
-      await audio.stop();
-      await loading;
-      await reaches('null:null');
-      expect(changes, [true, false]);
+      expect(fake.player, isNot(broken));
+      expect(banners, 1);
     });
+
+    test(
+      'the microphone waits from the tap to the end, played or not',
+      () async {
+        final changes = <bool>[];
+        void follow() {
+          final isBusy = audio.isPlaying || audio.isBuffering;
+          if (isBusy != (changes.lastOrNull ?? false)) changes.add(isBusy);
+        }
+
+        audio.addListener(follow);
+        addTearDown(() => audio.removeListener(follow));
+        await audio.play(surah: 112, ayah: 1, continuous: false);
+        await reaches('112:1 playing');
+        fake.player.complete();
+        await reaches('null:null');
+        expect(changes, [true, false]);
+
+        // Stopped while it was still loading.
+        changes.clear();
+        final loading = audio.play(surah: 112, ayah: 2, continuous: false);
+        await audio.stop();
+        await loading;
+        await reaches('null:null');
+        expect(changes, [true, false]);
+      },
+    );
 
     test('on iOS a followed recitation keeps its audio session', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -388,6 +532,16 @@ void main() {
         expect(timing, isNotNull, reason: '$surah:$a');
         expect(timing!.words, isNotEmpty, reason: '$surah:$a');
         expect(timing.words.first.wordIndex, 0, reason: '$surah:$a');
+        // Every word can be played alone, and starts in the order heard.
+        final heard = {for (final word in timing.words) word.wordIndex};
+        expect(heard.length, heard.reduce(math.max) + 1, reason: '$surah:$a');
+        expect(
+          timing.words.map((word) => word.startMs),
+          orderedEquals(
+            [for (final word in timing.words) word.startMs]..sort(),
+          ),
+          reason: '$surah:$a',
+        );
         for (final word in timing.words) {
           expect(word.endMs, greaterThan(word.startMs), reason: '$surah:$a');
         }
@@ -397,8 +551,6 @@ void main() {
 
   group('downloads', () {
     final download = QuranDownloadService.instance;
-    http.Response mp3(http.Request _) =>
-        http.Response.bytes(List.filled(5000, 1), 200);
 
     Future<List<String>> queue() async =>
         (await SharedPreferences.getInstance()).getStringList(
@@ -430,7 +582,9 @@ void main() {
       expect(folder.listSync().map((f) => f.uri.pathSegments.last), [
         '001001.mp3',
       ]);
-      final sources = await AyahAudioFiles.sourcesOf(1, [1, 2]);
+      final sources = [
+        for (final ayah in [1, 2]) await AyahAudioFiles.sourceOf(1, ayah),
+      ];
       expect(sources.map((s) => s.uri.scheme), ['file', 'https']);
     });
 
@@ -465,10 +619,10 @@ void main() {
         () => MockClient((request) async => mp3(request)),
       );
       expect(download.isDownloading.value, isFalse);
-      expect((download.completedAyahs.value, download.totalAyahs.value), (
-        11,
-        11,
-      ));
+      expect(
+        (download.completedAyahs.value, download.totalAyahs.value),
+        (11, 11),
+      );
       expect(await queue(), isEmpty);
       final status = await QuranDownloadService.getCachedStatus();
       expect(status.downloadedSurahs, {1, 112});
@@ -488,10 +642,7 @@ void main() {
       await prefs.setStringList('audio_download_queue', ['113']);
       await prefs.setBool('audio_download_paused', true);
 
-      final resumed = http.runWithClient(
-        download.init,
-        () => MockClient(slow),
-      );
+      final resumed = http.runWithClient(download.init, () => MockClient(slow));
       await until(() => download.isPaused.value);
       expect(download.isMinimized.value, isTrue);
       await Future<void>.delayed(const Duration(milliseconds: 100));

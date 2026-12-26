@@ -27,7 +27,7 @@ class TarteelRecitationEngine extends RecitationEngine {
   ({int epoch, String text})? _livePrefix;
 
   final _transcriptCtrl =
-      StreamController<({String text, bool isFinal})>.broadcast();
+      StreamController<Transcript>.broadcast();
   final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
     sync: true,
   );
@@ -140,7 +140,9 @@ class TarteelRecitationEngine extends RecitationEngine {
     if (res.streamEpoch < _sdk.minAcceptedEpoch) return;
     if (!res.isFinal && res.streamEpoch != _sdk.currentStreamEpoch) return;
     if (!_transcriptCtrl.isClosed) {
-      _transcriptCtrl.add((text: res.text, isFinal: res.isFinal));
+      _transcriptCtrl.add(
+        (text: res.text, isVoice: res.speech, isFinal: res.isFinal),
+      );
     }
 
     if (_pageAnchor.isArmed) {
@@ -263,7 +265,7 @@ class TarteelRecitationEngine extends RecitationEngine {
           _sdk.runDebugSampleClipAndDiagnose();
 
   @override
-  Stream<({String text, bool isFinal})> get onTranscript =>
+  Stream<Transcript> get onTranscript =>
       _transcriptCtrl.stream;
   @override
   Stream<EngineEvent> get onRecitationEvent => _eventCtrl.stream;
@@ -412,6 +414,10 @@ class TarteelRecitationEngine extends RecitationEngine {
       debugPrint(entry.toString());
     }
   }
+
+  @override
+  bool get canCheckQalqalah =>
+      !_sdk.isInitialized || _sdk.calibratedQalqalahTau != null;
 
   @override
   Future<bool> isModelCached() => _sdk.isModelCached();
@@ -911,11 +917,7 @@ class AppSdkRunner {
     if (model == null || _disposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
     }
-    final session = await StallGuard.run(
-      model.session(options: _sessionOptions),
-      _effectivePushTimeout,
-      'TajweedFormer session did not open.',
-    );
+    final session = await _openSession(model);
     try {
       await StallGuard.run(
         session.pushInt16(Int16List(_sampleRate)),
@@ -1015,7 +1017,10 @@ class AppSdkRunner {
         throw _downloadCancelledError;
       }
       _model = model;
-      _decoder = TajweedTakeDecoder(vocab: model.tokens);
+      _decoder = TajweedTakeDecoder(
+        vocab: model.tokens,
+        requireQalqalahHead: false,
+      );
       _calibratedQalqalahTau = TajweedTakeDecoder.resolveCalibrationProfile(model)
           ?.resolvedQalqalahTau(model.calibration?.defaultPreset);
       if (_clientFactory == null && !_prefetchStarted) {
@@ -1114,10 +1119,30 @@ class AppSdkRunner {
     return completer.future;
   }
 
-  static const TajweedSessionOptions _sessionOptions = TajweedSessionOptions(
-    heads: TajweedTakeDecoder.activeHeads,
-    topK: TajweedTakeDecoder.defaultTopK,
-  );
+  /// A model without a Qalqalah output, or without its threshold, is used
+  /// without that one check. The web SDK refuses to open a session for an
+  /// output the model does not have.
+  Future<TajweedSession> _openSession(TajweedModel model) async {
+    final hasQalqalah = _calibratedQalqalahTau != null;
+    try {
+      return await StallGuard.run(
+        model.session(
+          options: TajweedSessionOptions(
+            heads: hasQalqalah
+                ? TajweedTakeDecoder.activeHeads
+                : TajweedTakeDecoder.wordOnlyHeads,
+            topK: TajweedTakeDecoder.defaultTopK,
+          ),
+        ),
+        _effectivePushTimeout,
+        'TajweedFormer session did not open.',
+      );
+    } on TajweedError catch (e) {
+      if (!hasQalqalah || e.code != TajweedErrorCode.invalidArgument) rethrow;
+      _calibratedQalqalahTau = null;
+      return _openSession(model);
+    }
+  }
 
   static bool _isSessionLifecycleCode(String code) =>
       code == TajweedErrorCode.sessionClosed ||
@@ -1138,7 +1163,10 @@ class AppSdkRunner {
     await _eventSub?.cancel();
     _eventSub = null;
 
-    final decoder = TajweedTakeDecoder(vocab: model.tokens);
+    final decoder = TajweedTakeDecoder(
+      vocab: model.tokens,
+      requireQalqalahHead: false,
+    );
     _decoder = decoder;
     _sawFinalChunk = false;
     _endedWithError = false;
@@ -1154,11 +1182,7 @@ class AppSdkRunner {
     _heard.clear();
     if (!continues) _written = _earlier = null;
 
-    final session = await StallGuard.run(
-      model.session(options: _sessionOptions),
-      _effectivePushTimeout,
-      'TajweedFormer session did not open.',
-    );
+    final session = await _openSession(model);
     if (_disposed || _isDropped(cancelEpoch)) {
       try {
         await session.cancel().timeout(_closeTimeout);
@@ -1185,6 +1209,7 @@ class AppSdkRunner {
         _pushGuard?.restart();
         if (sessionEpoch != _streamEpoch) return;
         _followWriting(chunk);
+        if (chunk.heads['attr_qalqalah'] == null) _calibratedQalqalahTau = null;
         try {
           final result = _continued(
             decoder.decodeChunk(chunk, streamEpoch: sessionEpoch),

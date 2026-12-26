@@ -98,3 +98,14 @@ void initModelDownloadTracker() {
     progressCallback,
   );
 }
+
+/// Flutter does not tell of a browser tab that is being closed. Only what
+/// [action] does at once still happens; the rest waits in case the browser
+/// brings the page back.
+void onPageClosed(void Function() action) {
+  globalContext.callMethod(
+    'addEventListener'.toJS,
+    'pagehide'.toJS,
+    ((JSObject _) => action()).toJS,
+  );
+}

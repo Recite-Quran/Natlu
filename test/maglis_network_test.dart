@@ -484,6 +484,15 @@ void main() {
       });
     });
 
+    test('a closed browser tab is gone at once', () {
+      simulate((room) {
+        final [a, b] = room.join(2);
+        a.maglis.sayGoodbye();
+        room.settle(500);
+        expect(b.net.participantCount, 1);
+      });
+    });
+
     test('leaving ends although the device never answers', () {
       simulate((room) {
         final [a, b] = room.join(2);

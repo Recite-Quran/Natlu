@@ -6,6 +6,8 @@
 
 const RELEASE = 'dev'; // Put in by web/scripts/package_release.js.
 const CACHE_NAME = `recite-quran-pwa-${RELEASE}`;
+// Recitations, which the app keeps itself (lib/audio/web) for every release.
+const AUDIO_CACHE_NAME = 'recite-quran-audio';
 
 // Quran Lab's hosted web SDK loader. The Flutter page loads it as a
 // cross-origin <script> on every start, even when the model is already
@@ -48,6 +50,7 @@ const PRECACHE = [
   'assets/assets/fonts/HafsSmart_08.ttf',
   'assets/fonts/MaterialIcons-Regular.otf',
   'assets/assets/icon/app_icon.png',
+  'assets/assets/quran_words.json',
   'assets/packages/recite_quran/assets/model/tokens.txt',
   'assets/packages/qvp_flutter/assets/wasm/qvp_ffi.wasm',
   'assets/packages/quran_tarteel/assets/words_phonemes.json',
@@ -98,7 +101,7 @@ async function install() {
 
 async function activate() {
   const names = await caches.keys();
-  await Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name)));
+  await Promise.all(names.filter((name) => name !== CACHE_NAME && name !== AUDIO_CACHE_NAME).map((name) => caches.delete(name)));
   await self.clients.claim();
 }
 

@@ -75,14 +75,14 @@ void main() {
   });
 
   test('no word of the Quran leaves a Latin or private sign behind', () {
-    final config = jsonDecode(
-      File('.dart_tool/package_config.json').readAsStringSync(),
-    ) as Map;
+    final file = File('.dart_tool/package_config.json').absolute;
+    final config = jsonDecode(file.readAsStringSync()) as Map;
     final root = (config['packages'] as List).firstWhere(
       (p) => p['name'] == 'quran_tarteel',
     )['rootUri'] as String;
     final data = jsonDecode(
-      File.fromUri(Uri.parse('$root/assets/words_phonemes.json'))
+      // A package beside this one has a path that starts at the file.
+      File.fromUri(file.uri.resolve('$root/assets/words_phonemes.json'))
           .readAsStringSync(),
     ) as Map;
     final arabic = RegExp('^[\u0621-\u063A\u0640-\u0652]+\$');

@@ -41,6 +41,7 @@ class MaglisRelayFleet implements MaglisSignaling {
   final List<String> _sent = [];
   bool _isClockChecked = false;
   Completer<void>? _opened;
+  Completer<MaglisJoinResult>? _answer;
   Timer? _checkTimer;
   int _checks = 0;
 
@@ -113,7 +114,7 @@ class MaglisRelayFleet implements MaglisSignaling {
   /// Asks for a meeting with this code that has a free place. The connections
   /// stay open, ready for joining it.
   Future<MaglisJoinResult> findRoom() async {
-    final answer = Completer<MaglisJoinResult>();
+    final answer = _answer = Completer<MaglisJoinResult>();
     void found(MaglisJoinResult result) {
       if (!answer.isCompleted) answer.complete(result);
     }
@@ -316,6 +317,9 @@ class MaglisRelayFleet implements MaglisSignaling {
   void dispose() {
     _disposed = true;
     if (_opened?.isCompleted == false) _opened!.complete();
+    if (_answer?.isCompleted == false) {
+      _answer!.complete(MaglisJoinResult.error);
+    }
     _checkTimer?.cancel();
     for (final relay in [...publicRelays, reserve]) {
       relay.close();

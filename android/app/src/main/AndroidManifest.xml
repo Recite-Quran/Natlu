@@ -4,11 +4,12 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- For MaglisReminder, an ordinary notification: needs no Play Console declaration. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- TODO(playstore-fgs): Temporarily disabled until foreground service declarations & videos are submitted.
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     -->
 
     <!-- Mark hardware features as optional so Google Play does not drop devices without Bluetooth or Camera -->
@@ -72,6 +73,8 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+
+        <receiver android:name=".MaglisReminder" android:exported="false" />
 
         <!-- TODO(playstore-fgs): Temporarily disabled until foreground service declarations & videos are submitted.
         <service android:name=".MaglisCallService"

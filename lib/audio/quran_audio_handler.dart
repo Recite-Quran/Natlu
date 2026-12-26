@@ -93,11 +93,11 @@ class QuranAudioHandler extends BaseAudioHandler
   }
 
   /// Updates the current verse metadata in the system notification.
-  void updateVerse({required int surah, required int ayah, Duration? duration}) {
+  void updateVerse({required int surah, required int ayah}) {
     if (!_isServiceInitialized) return;
 
     final String itemId = '$surah:$ayah';
-    if (_lastMediaItemId == itemId && duration == null) return;
+    if (_lastMediaItemId == itemId) return;
     _lastMediaItemId = itemId;
 
     final l10n = appL10n;
@@ -109,7 +109,6 @@ class QuranAudioHandler extends BaseAudioHandler
       title: verseLabel,
       displayTitle: l10n.quranTitle,
       displaySubtitle: verseLabel,
-      duration: duration,
       artUri: _cachedArtUri,
     );
 

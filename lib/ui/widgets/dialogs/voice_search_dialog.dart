@@ -28,7 +28,9 @@ class VoiceSearchDialog extends StatefulWidget {
 
   static const String routeName = 'voice_search_dialog';
 
-  static Future<void> show(
+  /// Null when something else than a choice in it closed the window: Back, or a
+  /// meeting link.
+  static Future<bool?> show(
     BuildContext context, {
     required VoidCallback onStop,
     ValueListenable<bool>? isLoading,
@@ -36,7 +38,7 @@ class VoiceSearchDialog extends StatefulWidget {
     void Function(int surah, int ayah)? onSelectCandidate,
     ValueChanged<bool>? onHoldChanged,
   }) {
-    return showDialog<void>(
+    return showDialog<bool>(
       context: context,
       useRootNavigator: true,
       routeSettings: const RouteSettings(name: routeName),
@@ -266,7 +268,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     _hasSelected = true;
     _countdownCtrl.stop();
     if (Navigator.of(context, rootNavigator: true).canPop()) {
-      Navigator.of(context, rootNavigator: true).pop();
+      Navigator.of(context, rootNavigator: true).pop(true);
     }
     widget.onSelectCandidate?.call(surah, ayah);
   }
@@ -276,7 +278,7 @@ class _VoiceSearchDialogState extends State<VoiceSearchDialog>
     _hasSelected = true;
     _countdownCtrl.stop();
     if (Navigator.of(context, rootNavigator: true).canPop()) {
-      Navigator.of(context, rootNavigator: true).pop();
+      Navigator.of(context, rootNavigator: true).pop(true);
     }
     widget.onStop();
   }

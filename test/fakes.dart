@@ -107,7 +107,7 @@ class FakeEngine extends RecitationEngine {
   final List<int> heard = [];
 
   final _transcripts =
-      StreamController<({String text, bool isFinal})>.broadcast(sync: true);
+      StreamController<Transcript>.broadcast(sync: true);
   final _events = StreamController<EngineEvent>.broadcast(sync: true);
   // ignore: close_sinks
   final _searchLoading = StreamController<bool>.broadcast();
@@ -127,7 +127,8 @@ class FakeEngine extends RecitationEngine {
   });
 
   void fail(Object error) => _errors.add(error);
-  void say(String text) => _transcripts.add((text: text, isFinal: false));
+  void say(String text, {bool isVoice = true}) =>
+      _transcripts.add((text: text, isVoice: isVoice, isFinal: false));
   void place(int surah, int ayah, int word) =>
       _events.add(WordPlaced(surah: surah, ayah: ayah, wordInAyah: word));
 
@@ -154,10 +155,15 @@ class FakeEngine extends RecitationEngine {
     skipReason: SkipReason.mismatch,
   ));
 
+  /// Finds the reader at another word.
+  void jump(int surah, int ayah, int word) => _events.add(
+    CursorReanchored(surah: surah, ayah: ayah, wordInAyah: word),
+  );
+
   @override
   bool get isInitialized => initialized && !destroyed;
   @override
-  Stream<({String text, bool isFinal})> get onTranscript => _transcripts.stream;
+  Stream<Transcript> get onTranscript => _transcripts.stream;
   @override
   Stream<EngineEvent> get onRecitationEvent => _events.stream;
   @override

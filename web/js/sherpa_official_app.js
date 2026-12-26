@@ -251,6 +251,48 @@ function reportSherpaModelProgress(loaded, total) {
 }
 window.reportSherpaModelProgress = reportSherpaModelProgress;
 
+// --- Downloader that a silent or dropped line cannot stop ---
+const STALL_MS = 15000;
+const MAX_FAILURES = 3;
+
+// Fills [part] with the bytes from [start] on. A connection that breaks, or
+// brings nothing for STALL_MS, is opened again from the last byte received.
+async function downloadPart(url, start, part, onBytes) {
+  let have = 0;
+  let failures = 0;
+  while (have < part.length) {
+    const abort = new AbortController();
+    let stall;
+    const watch = () => {
+      clearTimeout(stall);
+      stall = setTimeout(() => abort.abort(), STALL_MS);
+    };
+    try {
+      watch();
+      const range = `bytes=${start + have}-${start + part.length - 1}`;
+      const res = await fetch(url, { headers: { Range: range }, signal: abort.signal });
+      if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        watch();
+        part.set(value, have);
+        have += value.length;
+        failures = 0;
+        onBytes(value.length);
+      }
+      if (have < part.length) throw new Error('Connection ended early');
+    } catch (e) {
+      if (++failures > MAX_FAILURES) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * failures));
+    } finally {
+      clearTimeout(stall);
+      abort.abort();
+    }
+  }
+}
+
 // --- Multi-Chunk Downloader with Live Progress Tracking ---
 let activeModelDownloadPromise = null;
 
@@ -279,7 +321,7 @@ window.fetchSherpaModel = async function(url) {
       let activeUrl = targetUrl;
 
       try {
-        let headRes = await fetch(activeUrl, { method: 'HEAD' });
+        let headRes = await fetch(activeUrl, { method: 'HEAD', signal: AbortSignal.timeout(STALL_MS) });
         const cType = headRes.headers.get('content-type') || '';
         const cLen = parseInt(headRes.headers.get('content-length') || '0', 10);
 
@@ -287,7 +329,7 @@ window.fetchSherpaModel = async function(url) {
         if (!headRes.ok || cType.includes('text/html') || (headRes.status === 200 && cLen < 1000000)) {
           console.warn('[Sherpa] /download-model is not serving ONNX binary. Falling back to direct CDN mirror...');
           activeUrl = 'https://tathbeet.pythonanywhere.com/api/recitation/model/';
-          headRes = await fetch(activeUrl, { method: 'HEAD' }).catch(() => null);
+          headRes = await fetch(activeUrl, { method: 'HEAD', signal: AbortSignal.timeout(STALL_MS) }).catch(() => null);
         }
 
         if (headRes && headRes.ok) {
@@ -302,65 +344,17 @@ window.fetchSherpaModel = async function(url) {
       let arrayBuffer = null;
       if (supportsRanges && totalSize > 10000000) {
         try {
-          // 4-way parallel chunk download
-          const numChunks = 4;
-          const chunkSize = Math.ceil(totalSize / numChunks);
-          const chunkLoaded = new Array(numChunks).fill(0);
-
-          const updateProgress = () => {
-            const sum = chunkLoaded.reduce((a, b) => a + b, 0);
-            reportSherpaModelProgress(sum, totalSize);
-          };
-
-          const chunkPromises = Array.from({ length: numChunks }, (_, i) => {
-            const start = i * chunkSize;
-            const end = Math.min(start + chunkSize - 1, totalSize - 1);
-            const expectedSize = end - start + 1;
-
-            return new Promise((resolve, reject) => {
-              const xhr = new XMLHttpRequest();
-              xhr.open('GET', activeUrl, true);
-              xhr.responseType = 'arraybuffer';
-              xhr.setRequestHeader('Range', `bytes=${start}-${end}`);
-
-              xhr.onprogress = (e) => {
-                chunkLoaded[i] = Math.min(e.loaded, expectedSize);
-                updateProgress();
-              };
-
-              xhr.onload = () => {
-                if (xhr.status === 206) {
-                  chunkLoaded[i] = xhr.response.byteLength;
-                  updateProgress();
-                  resolve({ index: i, buffer: xhr.response });
-                } else if (xhr.status === 200 && xhr.response.byteLength > 50000000) {
-                  // Upstream server returned entire file in this request
-                  chunkLoaded[i] = xhr.response.byteLength;
-                  updateProgress();
-                  resolve({ index: 0, fullBuffer: xhr.response });
-                } else {
-                  reject(new Error(`Chunk ${i} HTTP ${xhr.status}`));
-                }
-              };
-              xhr.onerror = () => reject(new Error(`Chunk ${i} failed`));
-              xhr.send();
-            });
-          });
-
-          const results = await Promise.all(chunkPromises);
-          const fullRes = results.find((r) => r && r.fullBuffer);
-          if (fullRes) {
-            arrayBuffer = fullRes.fullBuffer;
-          } else {
-            results.sort((a, b) => a.index - b.index);
-            const assembled = new Uint8Array(totalSize);
-            let offset = 0;
-            for (const r of results) {
-              assembled.set(new Uint8Array(r.buffer), offset);
-              offset += r.buffer.byteLength;
-            }
-            arrayBuffer = assembled.buffer;
-          }
+          // 4 connections at once, written straight into one buffer.
+          const full = new Uint8Array(totalSize);
+          const chunkSize = Math.ceil(totalSize / 4);
+          let loaded = 0;
+          await Promise.all([0, 1, 2, 3].map((i) => downloadPart(
+            activeUrl,
+            i * chunkSize,
+            full.subarray(i * chunkSize, (i + 1) * chunkSize),
+            (bytes) => reportSherpaModelProgress(loaded += bytes, totalSize),
+          )));
+          arrayBuffer = full.buffer;
         } catch (chunkErr) {
           console.warn('[Sherpa] Multi-chunk download failed, gracefully falling back to single stream:', chunkErr);
           arrayBuffer = null;
@@ -373,9 +367,18 @@ window.fetchSherpaModel = async function(url) {
           const xhr = new XMLHttpRequest();
           xhr.open('GET', activeUrl, true);
           xhr.responseType = 'arraybuffer';
+          let stall;
+          const watch = () => {
+            clearTimeout(stall);
+            stall = setTimeout(() => xhr.abort(), STALL_MS);
+          };
+          watch();
           xhr.onprogress = (e) => {
+            watch();
             reportSherpaModelProgress(e.loaded, e.total || totalSize);
           };
+          xhr.onloadend = () => clearTimeout(stall);
+          xhr.onabort = () => reject(new Error('Download stalled'));
           xhr.onload = () => {
             if (xhr.status >= 200 && xhr.status < 300 && xhr.response.byteLength > 1000000) {
               reportSherpaModelProgress(xhr.response.byteLength, xhr.response.byteLength);

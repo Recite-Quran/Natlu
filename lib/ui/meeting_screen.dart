@@ -69,7 +69,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
             if (!PlatformCapabilities.isWeb) {
               // On Web, browsers block WebRTC mic capture & remote audio autoplay
               // until a real user gesture; pre-fill the code and let the user tap Join.
-              _join();
+              unawaited(_joinFromLink(extracted));
             }
           } else if (maglis.roomCode != extracted) {
             _showToast(context.l10n.meetingAlreadyInOther);
@@ -111,6 +111,12 @@ class _MeetingScreenState extends State<MeetingScreen> {
       ayah: app.lastAyah,
     );
     if (!ok && mounted) _showToast(context.l10n.meetingStartFailed);
+  }
+
+  /// The link opened last is the one meant, also while another is being tried.
+  Future<void> _joinFromLink(String code) async {
+    await MaglisController.instance.cancelStart(code: code);
+    if (mounted) await _join();
   }
 
   Future<void> _join() async {
@@ -504,7 +510,7 @@ class _MeetingEntryBody extends StatelessWidget {
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 2. COMPACT 2-ROW LIVE SESSION SHEET
-//    Row 1: Hide pill · Live room count · Tappable room code (zero overflow)
+//    Row 1: Hide · Room code in the middle, tap to copy · People in the room
 //    Row 2: 4 aligned eye-comfort controls (Audio · Mute · Invite · End/Leave)
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -614,13 +620,10 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
     unawaited(HapticFeedback.lightImpact());
     final next = !MaglisPlatform.isSpeakerOn;
     await MaglisPlatform.setUserSpeaker(next);
-    if (!mounted) return;
+    // As in a phone call, the lit button says it all.
+    if (!mounted || PlatformCapabilities.isMobile) return;
     _showToast(
-      next
-          ? context.l10n.meetingSpeakerOn
-          : (PlatformCapabilities.isMobile
-                ? context.l10n.meetingEarpiece
-                : context.l10n.meetingAudioMuted),
+      next ? context.l10n.meetingSpeakerOn : context.l10n.meetingAudioMuted,
       duration: const Duration(milliseconds: 1500),
     );
   }
@@ -677,174 +680,115 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // 1. Clean borderless typographic header (zero pills / zero grey boxes)
+                  // 1. As on a call screen: hide · whose room it is · who is in it
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        return FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.center,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              minWidth: constraints.maxWidth,
-                            ),
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: _HeaderItem(
+                            alignment: AlignmentDirectional.centerStart,
+                            onTap: widget.onHide,
                             child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                // Start: Zoom meeting badge · Room ID (tap to copy) | Live count
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      width: 28,
-                                      height: 28,
-                                      decoration: BoxDecoration(
-                                        gradient: UiFill.accent(c.primary),
-                                        borderRadius: BorderRadius.circular(
-                                          UiRadius.xs,
-                                        ),
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: MeetingLogoIcon(
-                                        size: 16,
-                                        color: c.onPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    InkWell(
-                                      onTap: _copyCode,
-                                      borderRadius: BorderRadius.circular(
-                                        UiRadius.xs,
-                                      ),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 4,
-                                          vertical: 4,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Directionality(
-                                              textDirection: TextDirection.ltr,
-                                              child: Text(
-                                                displayCode,
-                                                style: UiType.display(
-                                                  _justCopied
-                                                      ? c.primary
-                                                      : c.text,
-                                                  size: 16,
-                                                  weight: FontWeight.w700,
-                                                  letterSpacing: 1.0,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 5),
-                                            Icon(
-                                              _justCopied
-                                                  ? Icons.check_rounded
-                                                  : Icons.copy_rounded,
-                                              size: 14,
-                                              color: _justCopied
-                                                  ? c.primary
-                                                  : c.muted,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                      ),
-                                      child: Container(
-                                        width: 1,
-                                        height: 14,
-                                        color: _hairlineBorder(c, isDark),
-                                      ),
-                                    ),
-                                    Semantics(
-                                      label: l10n.digits(
-                                        l10n.meetingParticipants(count),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            width: 6,
-                                            height: 6,
-                                            decoration: BoxDecoration(
-                                              color: c.green,
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Icon(
-                                            Icons.people_outline_rounded,
-                                            size: 16,
-                                            color: c.textSecondary,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Directionality(
-                                            textDirection: TextDirection.ltr,
-                                            child: AnimatedSwitcher(
-                                              duration: UiMotion.fast,
-                                              child: Text(
-                                                countLabel,
-                                                key: ValueKey(countLabel),
-                                                style: UiType.display(
-                                                  c.textSecondary,
-                                                  size: 13.5,
-                                                  weight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 22,
+                                  color: c.textSecondary,
                                 ),
-                                const SizedBox(width: 12),
-
-                                // End: Clean borderless Hide button
-                                InkWell(
-                                  onTap: widget.onHide,
-                                  borderRadius: BorderRadius.circular(
-                                    UiRadius.xs,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 4,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          l10n.hide,
-                                          style: UiType.display(
-                                            c.textSecondary,
-                                            size: 13.5,
-                                            weight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 2),
-                                        Icon(
-                                          Icons.keyboard_arrow_down_rounded,
-                                          size: 18,
-                                          color: c.textSecondary,
-                                        ),
-                                      ],
-                                    ),
+                                const SizedBox(width: 2),
+                                Text(
+                                  l10n.hide,
+                                  style: UiType.display(
+                                    c.textSecondary,
+                                    size: 14,
+                                    weight: FontWeight.w600,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                        );
-                      },
+                        ),
+                        Expanded(
+                          flex: 4,
+                          child: _HeaderItem(
+                            alignment: Alignment.center,
+                            onTap: _copyCode,
+                            child: Column(
+                              children: [
+                                Text(
+                                  l10n.meetingId,
+                                  style: UiType.caption(
+                                    c.textSecondary,
+                                    size: 12,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    // As wide as the icon: the code is centered.
+                                    const SizedBox(width: 21),
+                                    Directionality(
+                                      textDirection: TextDirection.ltr,
+                                      child: Text(
+                                        displayCode,
+                                        style: UiType.display(
+                                          _justCopied ? c.primary : c.text,
+                                          size: 19,
+                                          weight: FontWeight.w700,
+                                          letterSpacing: 1.0,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Icon(
+                                      _justCopied
+                                          ? Icons.check_rounded
+                                          : Icons.copy_rounded,
+                                      size: 15,
+                                      color: _justCopied ? c.primary : c.muted,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          flex: 3,
+                          child: Semantics(
+                            label: l10n.digits(l10n.meetingParticipants(count)),
+                            child: _HeaderItem(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.people_outline_rounded,
+                                    size: 20,
+                                    color: c.textSecondary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Directionality(
+                                    textDirection: TextDirection.ltr,
+                                    child: AnimatedSwitcher(
+                                      duration: UiMotion.fast,
+                                      child: Text(
+                                        countLabel,
+                                        key: ValueKey(countLabel),
+                                        style: UiType.display(
+                                          c.textSecondary,
+                                          size: 14,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   Divider(
@@ -873,21 +817,22 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
                       children: [
                         Expanded(
                           child: _CallDockButton(
-                            icon: speakerOn
+                            icon: speakerOn || isMobile
                                 ? Icons.volume_up_outlined
-                                : (isMobile
-                                      ? Icons.hearing_rounded
-                                      : Icons.volume_off_outlined),
-                            label: speakerOn
-                                ? l10n.meetingAudio
-                                : (isMobile
-                                      ? l10n.meetingEarpiece
+                                : Icons.volume_off_outlined,
+                            label: isMobile
+                                ? l10n.meetingSpeaker
+                                : (speakerOn
+                                      ? l10n.meetingAudio
                                       : l10n.meetingAudioOff),
                             bg: speakerOn
                                 ? c.primary.withValues(alpha: tintAlpha)
                                 : chipBg,
-                            fg: speakerOn ? c.primary : c.textSecondary,
+                            fg: speakerOn ? c.primary : c.text,
                             labelColor: speakerOn ? c.primary : c.textSecondary,
+                            line: speakerOn
+                                ? const Color(0x00000000)
+                                : _hairlineBorder(c, isDark),
                             onTap: _toggleSpeaker,
                           ),
                         ),
@@ -954,6 +899,35 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
   }
 }
 
+/// One of the three parts of the header. It shrinks rather than overflows.
+class _HeaderItem extends StatelessWidget {
+  final AlignmentGeometry alignment;
+  final VoidCallback? onTap;
+  final Widget child;
+
+  const _HeaderItem({
+    required this.alignment,
+    this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: alignment,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(UiRadius.xs),
+        child: Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: FittedBox(fit: BoxFit.scaleDown, child: child),
+        ),
+      ),
+    );
+  }
+}
+
 class _CallDockButton extends StatelessWidget {
   final Set<FeatureHint> hints;
   final IconData icon;
@@ -1003,14 +977,16 @@ class _CallDockButton extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: UiType.display(
-                labelColor,
-                size: 12.5,
-                weight: FontWeight.w500,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: UiType.display(
+                  labelColor,
+                  size: 12.5,
+                  weight: FontWeight.w500,
+                ),
               ),
             ),
           ],

@@ -46,7 +46,7 @@ abstract final class DialogService {
     );
   }
 
-  static Future<void> showVoiceSearch(
+  static Future<bool?> showVoiceSearch(
     BuildContext context, {
     required VoidCallback onStop,
     ValueListenable<bool>? isLoading,
@@ -126,9 +126,10 @@ abstract final class DialogService {
     return AppSheets.show<void>(context, builder: (_) => const SettingsSheet());
   }
 
-  static Future<void> showTajweedSettings(BuildContext context) {
-    return TajweedRulesDialog.show(context);
-  }
+  static Future<void> showTajweedSettings(
+    BuildContext context, {
+    FeatureHint? about,
+  }) => TajweedRulesDialog.show(context, about: about);
 
   static Future<void> showMaglisEntry(
     BuildContext context, {

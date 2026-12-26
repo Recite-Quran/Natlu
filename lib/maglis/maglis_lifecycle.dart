@@ -4,35 +4,49 @@ import 'maglis_controller.dart';
 import 'network/maglis_platform.dart';
 
 /// What a meeting does while the app is in the background on a phone: Android
-/// mutes the microphone, and a room nobody else is in closes after 10 minutes.
+/// mutes the microphone and shows a reminder, and a room nobody else is in
+/// closes after 10 minutes.
 /// Never used on desktop and web, where switching windows changes nothing.
 class MaglisLifecycle {
   static const Duration _aloneLimit = Duration(minutes: 10);
 
   final MaglisController _maglis = MaglisController.instance;
-  Timer? _muteTimer;
+  Timer? _awayTimer;
   Timer? _aloneTimer;
   DateTime? _pausedAt;
   DateTime? _aloneSince;
   bool _autoMuted = false;
+  bool _isReminding = false;
 
   MaglisLifecycle() {
-    _maglis.sessionListenable.addListener(_watchForOthers);
+    _maglis.sessionListenable.addListener(_watchSession);
   }
 
   bool get _isAlone => _maglis.inSession && _maglis.participantCount <= 1;
 
   void onPaused() {
     _pausedAt = DateTime.now();
-    if (!_maglis.inSession) return;
-    if (defaultTargetPlatform == TargetPlatform.android &&
-        !_maglis.isMicMuted) {
-      // Debounced, so quick system sheets (share, permissions) do not mute.
-      _muteTimer?.cancel();
-      _muteTimer = Timer(const Duration(milliseconds: 1500), () {
-        if (_pausedAt == null || !_maglis.inSession || _maglis.isMicMuted) {
-          return;
-        }
+    _watchSession();
+  }
+
+  /// Also for a meeting that was still being joined when the app was minimized.
+  void _watchSession() {
+    if (_pausedAt == null) return;
+    if (!_maglis.inSession) {
+      _awayTimer?.cancel();
+      _awayTimer = null;
+      _hideReminder();
+    } else if (_awayTimer == null &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      // Debounced, so quick system sheets (share, permissions) change nothing.
+      // Kept once done: swiped away, the reminder stays away.
+      _awayTimer = Timer(const Duration(milliseconds: 1500), () {
+        if (_pausedAt == null || !_maglis.inSession) return;
+        _isReminding = true;
+        unawaited(MaglisPlatform.showReminder(
+          onLeave: () => unawaited(_maglis.leaveSession()),
+        ));
+        if (_maglis.isMicMuted) return;
         _autoMuted = true;
         unawaited(_maglis.setMicMuted(true));
       });
@@ -65,7 +79,6 @@ class MaglisLifecycle {
   }
 
   void _watchForOthers() {
-    if (_pausedAt == null) return;
     if (!_isAlone) {
       _aloneTimer?.cancel();
       _aloneTimer = null;
@@ -78,17 +91,24 @@ class MaglisLifecycle {
     }
   }
 
+  void _hideReminder() {
+    if (!_isReminding) return;
+    _isReminding = false;
+    unawaited(MaglisPlatform.hideReminder());
+  }
+
   /// Forgets the pause, e.g. because the meeting ended.
   void reset() {
-    _muteTimer?.cancel();
+    _hideReminder();
+    _awayTimer?.cancel();
     _aloneTimer?.cancel();
-    _muteTimer = _aloneTimer = null;
+    _awayTimer = _aloneTimer = null;
     _pausedAt = _aloneSince = null;
     _autoMuted = false;
   }
 
   void dispose() {
     reset();
-    _maglis.sessionListenable.removeListener(_watchForOthers);
+    _maglis.sessionListenable.removeListener(_watchSession);
   }
 }

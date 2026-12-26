@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:qvp_flutter/qvp_flutter.dart';
 import '../core/app_state.dart';
@@ -47,6 +48,10 @@ class _MushafViewState extends State<MushafView>
 
   /// Set while the pager turns to a page by itself.
   Object? _autoTurn;
+
+  /// On a phone lying on its side a page is taller than the screen, and this
+  /// moves it. Elsewhere the page fits and never moves.
+  final ScrollController _lying = ScrollController();
   Timer? _saveTimer;
   int _lastWheelMs = 0;
 
@@ -120,6 +125,7 @@ class _MushafViewState extends State<MushafView>
     }
     _saveTimer?.cancel();
     _pager?.dispose();
+    _lying.dispose();
     _live.dispose();
     super.dispose();
   }
@@ -183,6 +189,7 @@ class _MushafViewState extends State<MushafView>
       ),
       null => null,
     };
+    _showLine();
 
     final audio = ctrl.isAudioActive
         ? (
@@ -209,6 +216,53 @@ class _MushafViewState extends State<MushafView>
       if ((number - _page).abs() <= 2) _dress(page);
     });
     _placeBadges();
+  }
+
+  /// What [_showLine] brought into view last.
+  Object? _lineShown;
+
+  /// Keeps the word being recited in view while the page is taller than the
+  /// screen, and starts every other page from its top.
+  void _showLine() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _showLine());
+      return;
+    }
+    if (!_lying.hasClients || _lying.position.maxScrollExtent <= 0) return;
+    final cursor = _live.cursor.value;
+    if (_lineShown == (_page, cursor)) return;
+    final bool isNewPage =
+        _lineShown is! (int, Object?) || (_lineShown! as (int, Object?)).$1 != _page;
+    final page = _provider.getCachedPage(_page);
+    final layout = page?.currentLayout;
+    double? line;
+    if (page != null && layout != null && cursor != null) {
+      final words = page.words.where(
+        (w) => w.surah == cursor.surah && w.ayah == cursor.ayah,
+      );
+      final word =
+          words.where((w) => w.word - 1 == cursor.word).firstOrNull ??
+          words.firstOrNull;
+      if (word != null) {
+        line = page.wordRect(word.index).center.dy / layout.contentH;
+      }
+    }
+    if (line == null && !isNewPage) return;
+    _lineShown = (_page, cursor);
+    final position = _lying.position;
+    final double view = position.viewportDimension;
+    final double y = (line ?? 0) * (view + position.maxScrollExtent);
+    final double seen = y - position.pixels;
+    if (line != null && seen > view * 0.2 && seen < view * 0.7) return;
+    unawaited(
+      _lying.animateTo(
+        (y - view * 0.3).clamp(0.0, position.maxScrollExtent),
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      ),
+    );
   }
 
   void _onPageReady(QvpPage page) {
@@ -401,6 +455,17 @@ class _MushafViewState extends State<MushafView>
     _goToPage(_page + delta.sign.toInt());
   }
 
+  static Size _pageSize(Size view) {
+    if (view.width <= 650) return view;
+    // A whole page on a phone lying on its side would be too small to read.
+    if (PlatformCapabilities.isMobile && view.height < 420) {
+      const double width = 600;
+      return const Size(width, width / 0.72);
+    }
+    // A wide screen shows a page, not a poster.
+    return Size(math.min(view.width, view.height * 0.72), view.height);
+  }
+
   @override
   Widget build(BuildContext context) {
     final pager = _pager;
@@ -437,37 +502,41 @@ class _MushafViewState extends State<MushafView>
             child: Padding(
               padding: EdgeInsets.only(top: top, bottom: bottom),
               child: LayoutBuilder(
-                builder: (context, constraints) => Center(
-                  child: SizedBox(
-                    // A wide screen shows a page, not a poster.
-                    width: constraints.maxWidth > 650
-                        ? math.min(
-                            constraints.maxWidth,
-                            constraints.maxHeight * 0.72,
-                          )
-                        : constraints.maxWidth,
-                    height: constraints.maxHeight,
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onScroll,
-                      child: PageView.builder(
-                        controller: pager,
-                        itemCount: QuranMetadata.maxPage,
-                        padEnds: false,
-                        // Builds the next page while this one is at rest.
-                        allowImplicitScrolling: true,
-                        physics: const ClampingScrollPhysics(),
-                        itemBuilder: (context, index) => MushafPage(
-                          number: index + 1,
-                          live: _live,
-                          controller: widget.controller,
-                          onReady: _onPageReady,
-                          onWordTap: _onWordTap,
-                          onAyahTap: _onAyahTap,
+                builder: (context, constraints) {
+                  final Size page = _pageSize(constraints.biggest);
+                  final bool isTall = page.height > constraints.maxHeight;
+                  isTall ? _showLine() : _lineShown = null;
+                  return SingleChildScrollView(
+                    controller: _lying,
+                    physics: isTall
+                        ? const ClampingScrollPhysics()
+                        : const NeverScrollableScrollPhysics(),
+                    child: Center(
+                      child: SizedBox.fromSize(
+                        size: page,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _onScroll,
+                          child: PageView.builder(
+                            controller: pager,
+                            itemCount: QuranMetadata.maxPage,
+                            padEnds: false,
+                            // Builds the next page while this one is at rest.
+                            allowImplicitScrolling: true,
+                            physics: const ClampingScrollPhysics(),
+                            itemBuilder: (context, index) => MushafPage(
+                              number: index + 1,
+                              live: _live,
+                              controller: widget.controller,
+                              onReady: _onPageReady,
+                              onWordTap: _onWordTap,
+                              onAyahTap: _onAyahTap,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
             ),
           ),

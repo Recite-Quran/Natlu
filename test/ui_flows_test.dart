@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/core/app_state.dart';
 import 'package:the_great_quran/core/surah_names.dart';
 import 'package:the_great_quran/l10n/l10n.dart';
+import 'package:the_great_quran/maglis/network/maglis_config.dart';
+import 'package:the_great_quran/maglis/network/maglis_platform.dart';
 import 'package:the_great_quran/maglis/maglis_controller.dart';
 import 'package:the_great_quran/ui/design/app_theme.dart';
 import 'package:the_great_quran/ui/feature_hints.dart';
@@ -213,6 +215,9 @@ void main() {
       final maglis = MaglisController.instance;
       late FakeNetwork net;
 
+      // Kept once loaded, on the clock of the test that loaded it.
+      setUp(MaglisConfig.forgetForTesting);
+
       MaglisActiveSession meeting() => MaglisActiveSession(
             roomCode: '49882',
             localPeerId: 'me',
@@ -284,6 +289,46 @@ void main() {
         maglis.showSessionForTesting(session);
         await tester.pump();
         expect(find.text('Retry'), findsOneWidget);
+      });
+
+      testWidgets('the link opened last replaces the one being tried', (
+        tester,
+      ) async {
+        final tried = <bool>[];
+        void follow() {
+          final isTrying = maglis.isJoining;
+          if (isTrying != (tried.lastOrNull ?? false)) tried.add(isTrying);
+        }
+
+        maglis.sessionListenable.addListener(follow);
+        addTearDown(() => maglis.sessionListenable.removeListener(follow));
+        Future<void> openLink(String code) async {
+          await tester.pumpWidget(
+            page((context) => MeetingScreen.open(context, initialCode: code)),
+          );
+          await tester.tap(find.text('open'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+
+        Future<void> close() async {
+          Navigator.of(tester.element(find.byType(MeetingScreen))).pop();
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+        }
+
+        await openLink('00001');
+        expect(tried, [true]);
+        await close();
+        await openLink('00001');
+        expect(tried, [true], reason: 'the same one just goes on');
+        await close();
+        await openLink('00002');
+        expect(tried, [true, false, true]);
+
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(maglis.isStarting, isFalse);
       });
 
       testWidgets('closed and opened again, it still knows it is starting', (
@@ -373,6 +418,46 @@ void main() {
       await tester.tap(find.text('Leave'));
       await tester.pumpAndSettle();
       expect(taps, ['hide', 'leave']);
+    });
+
+    testWidgets('the speaker is on, and its button stays the same when off', (
+      tester,
+    ) async {
+      for (final name in ['Event', 'Method']) {
+        final channel = MethodChannel('FlutterWebRTC.$name');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      for (final lang in AppLanguage.values) {
+        setLanguage(lang);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            home: Scaffold(
+              body: MeetingSessionSheet(onHide: () {}, onLeave: () async {}),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: lang.name);
+        final button = find.text(appL10n.meetingSpeaker);
+        for (final isOn in [true, false, true]) {
+          expect(MaglisPlatform.isSpeakerOn, isOn);
+          expect(button, findsOneWidget);
+          expect(find.byIcon(Icons.volume_up_outlined), findsOneWidget);
+          if (isOn && tester.any(find.byKey(const ValueKey('toast')))) {
+            fail('the lit button says it already');
+          }
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(button);
+        await tester.pump(const Duration(seconds: 4));
+      }
     });
   });
 

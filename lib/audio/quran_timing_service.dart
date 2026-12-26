@@ -28,6 +28,10 @@ class AyahTiming {
     return words[i < 0 ? 0 : i].wordIndex;
   }
 
+  /// When the word after the one heard at [ms] begins, or null at the last one.
+  int? nextWordMs(int ms) =>
+      words.where((word) => word.startMs > ms).firstOrNull?.startMs;
+
   /// When to play [wordIndex] alone. A few words are not timed by themselves
   /// but together with the one before them.
   WordTiming timingOf(int wordIndex) => words.firstWhere(
@@ -40,7 +44,8 @@ class AyahTiming {
 }
 
 /// Word timings of Al-Husary's recitation, bundled with the app: one file per
-/// surah, as published by Quran.com.
+/// surah. Published by mp3quran.net (API v4) for whole surahs, and shifted to
+/// where each ayah's everyayah.com recording begins.
 class QuranTimingService {
   QuranTimingService._();
   static final QuranTimingService instance = QuranTimingService._();
@@ -85,32 +90,14 @@ class QuranTimingService {
     }
   }
 
-  static Map<int, AyahTiming> _parse(String json) {
-    final Map<int, AyahTiming> ayahs = {};
-    for (final item in jsonDecode(json)['audio_file']['timestamps'] as List) {
-      // The source times whole surahs; the app plays one file per ayah.
-      final int start = (item['timestamp_from'] as num).round();
-      final words = [
-        for (final segment in item['segments'] as List)
-          WordTiming(
-            (segment[0] as num).toInt() - 1,
-            ((segment[1] as num).round() - start).clamp(0, 9999999),
-            ((segment[2] as num).round() - start).clamp(0, 9999999),
-          ),
-      ]..sort((a, b) => a.startMs.compareTo(b.startMs));
-
-      // The first word is highlighted from the first moment, also in the few
-      // ayahs whose timings begin with the second one.
-      final first = words.first;
-      if (first.wordIndex > 0) {
-        final int end = first.startMs > 0 ? first.startMs : first.endMs;
-        words.insert(0, WordTiming(0, 0, end));
-      } else {
-        words[0] = WordTiming(0, 0, first.endMs);
-      }
-      final int ayah = int.parse((item['verse_key'] as String).split(':').last);
-      ayahs[ayah] = AyahTiming(words);
-    }
-    return ayahs;
-  }
+  /// `{"ayah": [[word, startMs, endMs], ...]}`: words count from 1, and times
+  /// from the start of the ayah's own recording.
+  static Map<int, AyahTiming> _parse(String json) => {
+    for (final MapEntry(:key, :value)
+        in (jsonDecode(json) as Map<String, dynamic>).entries)
+      int.parse(key): AyahTiming([
+        for (final [int word, int startMs, int endMs] in value as List)
+          WordTiming(word - 1, startMs, endMs),
+      ]),
+  };
 }

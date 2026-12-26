@@ -361,6 +361,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   'tajweed_check_letter_swap',
                   'tajweed_check_plain_letters',
                   AppState.strictMatchingKey,
+                  AppState.teacherKey,
                   'seen_banner_ids',
                   OnboardingScreen.doneKey,
                 ];

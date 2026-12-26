@@ -506,10 +506,10 @@ class HighlightingController extends ChangeNotifier {
     if (_store.clearFrom(surah, startAyah)) _commit(verdictsChanged: true);
   }
 
+  /// Removes every verdict. The surah and ayah stay chosen.
   void clearHighlights() {
     _store.clearAll();
     _leadWordIndex = null;
-    _targetSurah = 0;
     _activeSource = HighlightSource.none;
     _commit(verdictsChanged: true);
   }

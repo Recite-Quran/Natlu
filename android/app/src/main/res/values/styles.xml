@@ -8,9 +8,15 @@
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/splash_title</item>
         <item name="android:windowSplashScreenBrandingImage" tools:targetApi="31">@drawable/splash_ayah</item>
-        <!-- The picture fills the screen, like the app that follows it. -->
-        <item name="android:windowTranslucentStatus">true</item>
-        <item name="android:windowTranslucentNavigation">true</item>
+        <!-- The picture fills the screen, like the app that follows it. No theme can
+             hide the navigation buttons, only MainActivity can; until then they
+             stand on the picture itself, without a strip. Android 12 and later
+             show the status bar until then too. -->
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
     </style>
     <!-- Behind Flutter once the app runs. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">

@@ -35,6 +35,7 @@ class TrackingScreen extends StatefulWidget {
   final bool isVoiceSearching;
   final VoidCallback onToggleRecord;
   final VoidCallback onVoiceSearchToggle;
+  final VoidCallback onVoiceSearchCancel;
   final void Function(int surah, int ayah) onReciteAgain;
   final bool isLoadingEngine;
 
@@ -57,6 +58,7 @@ class TrackingScreen extends StatefulWidget {
     this.onVoiceSearchHoldChanged,
     required this.onToggleRecord,
     required this.onVoiceSearchToggle,
+    required this.onVoiceSearchCancel,
     required this.onReciteAgain,
     this.isLoadingEngine = false,
     this.isChangingEngine = false,
@@ -107,7 +109,6 @@ class _TrackingScreenState extends State<TrackingScreen>
       app.modeNotifier,
       _surahNotifier,
       MaglisController.instance.sessionListenable,
-      MistakeLog.instance,
     ]);
     _downloadPillListenable = Listenable.merge([
       QuranDownloadService.instance.isDownloading,
@@ -128,7 +129,6 @@ class _TrackingScreenState extends State<TrackingScreen>
         widget.controller.targetSurah,
       ),
     );
-    unawaited(AyahAudioFiles.ensure(widget.controller.targetSurah, 1));
   }
 
   @override
@@ -250,8 +250,12 @@ class _TrackingScreenState extends State<TrackingScreen>
           searchResultNotifier: widget.voiceSearchResultNotifier,
           onSelectCandidate: widget.onSelectVoiceCandidate,
           onHoldChanged: widget.onVoiceSearchHoldChanged,
-        ).whenComplete(() {
+        ).then((hasChosen) {
           _isVoiceSearchDialogOpen = false;
+          // Nobody sees the search any more, so the microphone must not go on.
+          if (hasChosen == null && mounted && widget.isVoiceSearching) {
+            widget.onVoiceSearchCancel();
+          }
         });
       });
     } else if (!widget.isVoiceSearching && oldWidget.isVoiceSearching) {
@@ -379,7 +383,6 @@ class _TrackingScreenState extends State<TrackingScreen>
         MushafProvider.instance.syncPositionAndPage(n, ayah ?? 1);
         if (ayah == null) _verseListKey.currentState?.showSurahStart();
         unawaited(QuranTimingService.instance.ensureSurahLoaded(n));
-        unawaited(AyahAudioFiles.ensure(n, 1));
 
         _lastAyah = ayah;
       },
@@ -391,9 +394,13 @@ class _TrackingScreenState extends State<TrackingScreen>
     unawaited(MeetingScreen.open(context));
   }
 
-  void _openTajweed() {
-    unawaited(FeatureHints.instance.used(FeatureHint.tajweed));
-    unawaited(DialogService.showTajweedSettings(context));
+  /// [about] is the hint it was opened from: the note itself, or its button.
+  void _openTajweed([FeatureHint? about]) {
+    final hints = FeatureHints.instance;
+    about ??= hints.value;
+    unawaited(hints.used(FeatureHint.tajweed));
+    if (about == FeatureHint.teacher) unawaited(hints.used(about!));
+    unawaited(DialogService.showTajweedSettings(context, about: about));
   }
 
   void _openMistakes() {
@@ -427,6 +434,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         : _toggleAutoScroll(),
     FeatureHint.hideVerses: AppState.instance.toggleBlurMode,
     FeatureHint.tajweed: _openTajweed,
+    FeatureHint.teacher: () => _openTajweed(FeatureHint.teacher),
     FeatureHint.mistakes: _openMistakes,
   };
 
@@ -524,9 +532,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 },
                                 isTajweed: app.currentMode == AppMode.tajweed,
                                 onToggleTajweed: _openTajweed,
-                                mistakeCount: MistakeLog.instance.isEmpty
-                                    ? null
-                                    : MistakeLog.instance.openCount,
+                                mistakeCount: MistakeLog.instance.count,
                                 onMistakesTap: _openMistakes,
                                 surahName: surahName,
                                 onSurahTap: _showSurahPicker,

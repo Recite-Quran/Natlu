@@ -6,7 +6,6 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import '../core/highlighting_controller.dart';
 import '../audio/quran_audio_service.dart';
-import '../audio/quran_download_service.dart';
 import '../audio/quran_timing_service.dart';
 import '../core/app_state.dart';
 import '../engine/recitation_engine.dart' show ensureQuranRepositoryLoaded;
@@ -496,7 +495,6 @@ class VerseListViewState extends State<VerseListView>
     widget.controller.setCoordinate(newSurah, null);
     MushafProvider.instance.syncPositionAndPage(newSurah, 1);
     unawaited(QuranTimingService.instance.ensureSurahLoaded(newSurah));
-    unawaited(AyahAudioFiles.ensure(newSurah, 1));
 
     if (mounted) {
       setState(() {

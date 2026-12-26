@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../l10n/l10n.dart';
+
 class MaglisPlatform {
   static const MethodChannel _serviceChannel =
       MethodChannel('com.recitequran.app/maglis_service');
@@ -77,12 +79,39 @@ class MaglisPlatform {
     }
   }
 
+  /// Android only: says that the meeting is still open while the app is
+  /// minimized. [onLeave] is its "Leave" button.
+  static Future<void> showReminder({required VoidCallback onLeave}) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _serviceChannel.setMethodCallHandler((call) async {
+      if (call.method == 'leave') onLeave();
+    });
+    try {
+      await _serviceChannel.invokeMethod('showReminder', {
+        'channel': appL10n.meetingTitle,
+        'title': appL10n.meetingOngoing,
+        'text': appL10n.dockBackToMeeting,
+        'leave': appL10n.leave,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> hideReminder() async {
+    try {
+      await _serviceChannel.invokeMethod('hideReminder');
+    } catch (_) {}
+  }
+
   static Future<bool> requestPermissions() async {
     if (kIsWeb) return true;
     try {
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
         final mic = await Permission.microphone.request();
+        // For [showReminder]; the meeting goes on without it.
+        if (mic.isGranted && defaultTargetPlatform == TargetPlatform.android) {
+          await Permission.notification.request();
+        }
         return mic.isGranted;
       }
       return true;

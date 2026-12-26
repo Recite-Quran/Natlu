@@ -73,6 +73,9 @@ class MaglisController extends ChangeNotifier {
   /// While a start is running: whether it is a room of our own.
   bool? _startsOwn;
   bool _startCancelled = false;
+
+  /// The relays of the meeting that is being looked for or started.
+  MaglisRelayFleet? _starting;
   Future<void>? _leaving;
 
   /// From the first press until we are in the room, or know why not.
@@ -120,6 +123,7 @@ class MaglisController extends ChangeNotifier {
   bool get isMicMuted => _session?.net.isMicMuted ?? true;
 
   Future<void> setMicMuted(bool muted) async {
+    _session?.mutesAfterReciting = false;
     _session?.net.setMicMuted(muted);
     _notifySessionChanged();
     notifyListeners();
@@ -141,6 +145,21 @@ class MaglisController extends ChangeNotifier {
       return MaglisJoinResult.notFound;
     }
     return _enter(code, page: page, surah: surah, ayah: ayah, isOurs: false);
+  }
+
+  /// Gives up the meeting that is being started or joined, unless it is [code],
+  /// and answers once another can begin.
+  Future<void> cancelStart({required String code}) async {
+    if (!isStarting || _starting?.roomCode == code) return;
+    final ended = Completer<void>();
+    void check() {
+      if (!isStarting && !ended.isCompleted) ended.complete();
+    }
+
+    _sessionNotifier.addListener(check);
+    unawaited(leaveSession());
+    await ended.future;
+    _sessionNotifier.removeListener(check);
   }
 
   /// Opens a new meeting under a random code.
@@ -169,7 +188,8 @@ class MaglisController extends ChangeNotifier {
     try {
       await _leaving;
       await MaglisConfig.load();
-      relays = MaglisRelayFleet(
+      if (_startCancelled) return result;
+      relays = _starting = MaglisRelayFleet(
         roomCode: code,
         localPeerId: MaglisCrypto.randomHex32().substring(0, 10),
       );
@@ -184,6 +204,7 @@ class MaglisController extends ChangeNotifier {
     } finally {
       if (result != MaglisJoinResult.success) relays?.dispose();
       _startsOwn = null;
+      _starting = null;
       _notifySessionChanged();
     }
   }
@@ -497,6 +518,7 @@ class MaglisController extends ChangeNotifier {
     s.cursorRev = 0;
     s.activeReciterId = peerId;
     s.net.updateActiveFloor(peerId);
+    _muteAgain(s);
     onRemoteFloorClaimed?.call(cursor.surah, cursor.ayah);
   }
 
@@ -540,6 +562,7 @@ class MaglisController extends ChangeNotifier {
     if (reciterChanged) {
       s.activeReciterId = reciter;
       s.net.updateActiveFloor(reciter);
+      _muteAgain(s);
     }
     if (reciterChanged || forcePage) _notifySessionChanged();
     notifyListeners();
@@ -605,9 +628,17 @@ class MaglisController extends ChangeNotifier {
     s.cursor = (surah: surah, ayah: ayah, word: activeWord);
     s.net.updateActiveFloor(s.localPeerId);
     _sendClaim(s, _stamp(s), s.cursor);
+    if (s.net.isMicMuted) s.mutesAfterReciting = true;
     s.net.setMicMuted(false);
     _notifySessionChanged();
     notifyListeners();
+  }
+
+  /// Reciting opened the microphone of somebody who had muted it.
+  void _muteAgain(MaglisActiveSession s) {
+    if (!s.mutesAfterReciting) return;
+    s.mutesAfterReciting = false;
+    s.net.setMicMuted(true);
   }
 
   /// Called when the local user stops recording
@@ -617,6 +648,7 @@ class MaglisController extends ChangeNotifier {
     s.activeReciterId = null;
     s.localFloorClaimTs = 0;
     s.net.updateActiveFloor(null);
+    _muteAgain(s);
     final ts = s.releasedTs[s.localPeerId] = _stamp(s);
     s.net.sendFloor(
       MaglisPacket(
@@ -655,6 +687,9 @@ class MaglisController extends ChangeNotifier {
     );
   }
 
+  /// For a browser tab that is being closed: there is no time to leave.
+  void sayGoodbye() => _session?.net.sayGoodbye();
+
   /// Leaves the meeting, and one that is being joined unless [cancelPending] is
   /// off. Asked again meanwhile, it answers when the first one is done.
   Future<void> leaveSession({
@@ -664,6 +699,7 @@ class MaglisController extends ChangeNotifier {
     if (cancelPending && isStarting) {
       _startCancelled = true;
       // Ends its wait for the relays; [_start] cleans up the rest.
+      if (_pendingSession == null) _starting?.dispose();
       unawaited(_pendingSession?.net.dispose());
     }
     final session = _session;
@@ -716,6 +752,9 @@ class MaglisActiveSession {
   /// Used to distinguish true <500ms simultaneous button-press glare from deliberate takeovers
   /// without relying on remote peer wall-clock synchronization.
   int localFloorClaimTs = 0;
+
+  /// Whether the microphone was muted before the local user began to recite.
+  bool mutesAfterReciting = false;
 
   /// Local epoch timestamp (ms) when the most recent floor claim (local or remote) was accepted.
   /// Used to fence out stale in-flight recitationUpdate packets from a preempted reciter.

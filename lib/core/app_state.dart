@@ -141,6 +141,9 @@ class AppState extends ChangeNotifier {
 
   bool get isUsingFallback => isUsingFallbackNotifier.value;
 
+  /// Asks the engine whether the open model can judge Qalqalah.
+  bool Function() canCheckQalqalah = () => true;
+
   /// TEMPORARY testing aid: use the offline engine even when the primary one
   /// works. Not saved, so a restart always goes back to normal.
   final ValueNotifier<bool> forceFallbackNotifier = ValueNotifier<bool>(false);
@@ -222,6 +225,19 @@ class AppState extends ChangeNotifier {
         icon: Icons.error_outline_rounded,
         isWarning: true,
         customDuration: const Duration(milliseconds: 3600),
+      ),
+    );
+  }
+
+  /// The take goes on with the offline engine.
+  void showModelDownloadFailedBanner() {
+    showBanner(
+      AppBannerInfo(
+        id: 'model_download_failed',
+        message: (l) => l.errorModelOffline,
+        icon: Icons.cloud_off_rounded,
+        isWarning: true,
+        customDuration: const Duration(milliseconds: 6000),
       ),
     );
   }
@@ -359,6 +375,25 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('blurMode', isBlurMode);
   }
 
+  // ── Teacher ────────────────────────────────────────────────────────────────
+
+  static const String teacherKey = 'teacher_on';
+
+  /// Whether a teacher recites a wrong word right and has it repeated. Without
+  /// him it is only marked, and the recitation goes on. He comes with tajweed if
+  /// nothing was chosen, and helps in every mode, in a meeting too.
+  final ValueNotifier<bool> teacherNotifier = ValueNotifier<bool>(false);
+  bool get isTeacherOn => teacherNotifier.value;
+
+  Future<void> setTeacher(bool on) async {
+    if (teacherNotifier.value == on) return;
+    teacherNotifier.value = on;
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setBool(teacherKey, on);
+    } catch (_) {}
+  }
+
   // ── Mushaf Layout ──────────────────────────────────────────────────────────
   bool isMushafMode = true;
   final ValueNotifier<bool> mushafModeNotifier = ValueNotifier<bool>(true);
@@ -402,14 +437,15 @@ class AppState extends ChangeNotifier {
     4.5,
     6.0,
   ];
+  /// The same numbers in words.
   static const List<String> speedLabels = [
     '0.25x',
     '0.5x',
     '1.0x',
     '1.5x',
-    '2.0x',
-    '2.5x',
     '3.0x',
+    '4.5x',
+    '6.0x',
   ];
 
   int autoScrollSpeed = 2; // 2 = 1.0x (index in new array)
@@ -439,6 +475,32 @@ class AppState extends ChangeNotifier {
     recitesOffline = true;
     final prefs = await _getPrefs();
     await prefs.setBool('recites_offline', true);
+  }
+
+  /// After "Later" the next two takes start without the question.
+  static const int _takesWithoutQuestion = 2;
+  int _takesUntilModelQuestion = 0;
+
+  /// Whether to ask for the model download now. Only a take counts, not a
+  /// search by voice.
+  bool asksForModel({required bool isTake}) {
+    if (_takesUntilModelQuestion == 0) return true;
+    if (isTake) {
+      unawaited(_setTakesUntilModelQuestion(_takesUntilModelQuestion - 1));
+    }
+    return false;
+  }
+
+  /// The user answered "Later".
+  void postponeModelQuestion() {
+    unawaited(setRecitesOffline());
+    unawaited(_setTakesUntilModelQuestion(_takesWithoutQuestion));
+  }
+
+  Future<void> _setTakesUntilModelQuestion(int takes) async {
+    _takesUntilModelQuestion = takes;
+    final prefs = await _getPrefs();
+    await prefs.setInt('takes_until_model_question', takes);
   }
 
   // ── Font Size ──
@@ -472,6 +534,7 @@ class AppState extends ChangeNotifier {
   }
 
   int? _lastSavedMushafPage;
+  bool get hasSavedMushafPage => _lastSavedMushafPage != null;
 
   Future<void> saveMushafPage(int page) async {
     if (!QuranMetadata.isValidPage(page)) return;
@@ -568,15 +631,21 @@ class AppState extends ChangeNotifier {
   // ── Primary Engine Tracker Configuration ───────────────────────────────────
   // Primary (`quran_tarteel`) matches words as the user chose; local lookback targets
   // skipped & tajweed warnings only (default), and global auto-reanchor stays
-  // forward-only so green words are never rewound. The offline fallback engine
-  // (`LegacyRecitationEngine`) owns its own isolated `recite_quran` config.
+  // forward-only so green words are never rewound. It is there for a forgotten
+  // ayah; only a jump into a similar ayah is undone, back to the reader's place.
+  // The offline fallback engine (`LegacyRecitationEngine`) owns its own isolated
+  // `recite_quran` config.
   TrackerConfig get trackerConfig => TrackerConfig(
     recitationSpeed: currentMode == AppMode.tajweed
         ? RecitationSpeed.normal
         : RecitationSpeed.fast,
     matchingStrictness: matchingStrictness,
     enableAutoReanchor: true,
-    reanchor: const ReanchorPolicy(allowBackward: false),
+    reanchor: const ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
+    // The teacher says at once that something was left out: he knows after 22
+    // letters instead of 34, with as many false jumps (7 in 20000 simulated
+    // words, and none when an ayah is begun again).
+    reanchorStallThreshold: isTeacherOn ? 20 : 30,
     tajweed: _tajweedConfig,
     enableDebugLogs: kDebugMode,
   );
@@ -881,6 +950,8 @@ class AppState extends ChangeNotifier {
       autoScrollSpeedNotifier.value = autoScrollSpeed;
       hasChosenAutoScrollSpeed = prefs.getBool('has_chosen_speed') ?? false;
       recitesOffline = prefs.getBool('recites_offline') ?? false;
+      _takesUntilModelQuestion =
+          prefs.getInt('takes_until_model_question') ?? 0;
       fontSizeNotifier.value = prefs.getDouble('fontSize') ?? 28.0;
 
       final savedMode = prefs.getString('app_mode');
@@ -902,6 +973,8 @@ class AppState extends ChangeNotifier {
               (savedMode == null && _tajweedConfig.isAnyCheckEnabled)
           ? AppMode.tajweed
           : AppMode.wordChecker;
+      teacherNotifier.value =
+          prefs.getBool(teacherKey) ?? (currentMode == AppMode.tajweed);
       tajweedConfigNotifier.value = _tajweedConfig;
       matchingStrictnessNotifier.value =
           prefs.getBool(strictMatchingKey) ?? false

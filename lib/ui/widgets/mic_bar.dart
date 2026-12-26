@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/app_state.dart';
@@ -19,8 +20,8 @@ class BottomActionBar extends StatelessWidget {
   final bool isTajweed;
   final VoidCallback onToggleTajweed;
 
-  /// How many words are still to be corrected; null without a mistake log.
-  final int? mistakeCount;
+  /// How many words went wrong. Only the number follows it, not the bar.
+  final ValueListenable<int> mistakeCount;
   final VoidCallback? onMistakesTap;
   final String surahName;
   final VoidCallback onSurahTap;
@@ -43,7 +44,7 @@ class BottomActionBar extends StatelessWidget {
     required this.onToggleBlur,
     required this.isTajweed,
     required this.onToggleTajweed,
-    this.mistakeCount,
+    this.mistakeCount = const AlwaysStoppedAnimation(0),
     this.onMistakesTap,
     required this.surahName,
     required this.onSurahTap,
@@ -117,14 +118,6 @@ class BottomActionBar extends StatelessWidget {
                 (isNarrow ? 38.0 : 42.0) + labelRoom * labelT;
             final double gap = isNarrow ? 5.0 : 6.0;
 
-            // Only while reciting alone.
-            final bool showsMistakes =
-                mistakeCount != null && mode == MicBarMode.recording;
-            final double mistakesBtnWidth = isNarrow ? 52.0 : 62.0;
-            final double mistakesWidth = showsMistakes
-                ? mistakesBtnWidth + gap
-                : 0.0;
-
             final double normalWidth = math.max(
               0.0,
               math.min(maxW - 20.0, 480.0),
@@ -139,9 +132,18 @@ class BottomActionBar extends StatelessWidget {
                 stdBtnWidth +
                 1.0;
             final double maglisWidth = recordingWidth + gap + stdBtnWidth;
+            // What the other buttons leave of the row.
+            final double mistakesBtnWidth = math.max(
+              0.0,
+              math.min(
+                isNarrow ? 100.0 : 112.0,
+                maxW - 18.0 - recordingWidth - gap,
+              ),
+            );
 
             final double targetWidth = switch (mode) {
-              MicBarMode.recording => recordingWidth + mistakesWidth,
+              MicBarMode.recording =>
+                recordingWidth + gap + mistakesBtnWidth,
               MicBarMode.maglis => maglisWidth,
               MicBarMode.normal => normalWidth,
             };
@@ -165,15 +167,6 @@ class BottomActionBar extends StatelessWidget {
 
             final double minNormalActionWidth =
                 (stdBtnWidth * 2.0) + (gap * 2.0) + 68.0;
-            final Widget? mistakesButton = showsMistakes
-                ? _buildMistakesButton(
-                    isDark: isDark,
-                    l10n: l10n,
-                    width: mistakesBtnWidth,
-                    height: btnHeight,
-                    dockHeight: dockHeight,
-                  )
-                : null;
 
             final Color pillBg = isDark ? c.surfaceHigh : c.surface;
             final Color pillBorder = UiFill.line(c, isDark);
@@ -267,10 +260,14 @@ class BottomActionBar extends StatelessWidget {
                                                     labelT: labelT,
                                                     gap: gap,
                                                   ),
-                                                  if (mistakesButton != null) ...[
-                                                    SizedBox(width: gap),
-                                                    mistakesButton,
-                                                  ],
+                                                  SizedBox(width: gap),
+                                                  _buildMistakesButton(
+                                                    isDark: isDark,
+                                                    l10n: l10n,
+                                                    width: mistakesBtnWidth,
+                                                    height: btnHeight,
+                                                    dockHeight: dockHeight,
+                                                  ),
                                                 ],
                                               ),
                                             ),
@@ -547,7 +544,8 @@ class BottomActionBar extends StatelessWidget {
       ),
       tooltip: l10n.dockTajweedTooltip,
       label: l10n.dockTajweed,
-      hints: const {FeatureHint.tajweed},
+      // The teacher is in there too.
+      hints: const {FeatureHint.tajweed, FeatureHint.teacher},
       isActive: isTajweed,
       isDark: isDark,
       width: width,
@@ -566,55 +564,60 @@ class BottomActionBar extends StatelessWidget {
     required double width,
     required double height,
     required double dockHeight,
-  }) => Stack(
-    clipBehavior: Clip.none,
-    children: [
-      _TapScale(
-        onTap: onMistakesTap ?? () {},
-        child: SizedBox(
-          width: width,
-          height: dockHeight,
-          child: Center(
-            child: HintGlow(
-              hints: const {FeatureHint.mistakes},
-              radius: UiRadius.dockButton,
-              child: Container(
-                width: width,
-                height: height,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: BoxDecoration(
-                  color: UiFill.quiet(c, isDark),
-                  borderRadius: BorderRadius.circular(UiRadius.dockButton),
-                ),
-                alignment: Alignment.center,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    l10n.dockMistakes,
-                    maxLines: 1,
-                    textScaler: TextScaler.noScaling,
-                    style: UiType.display(_btnFg(isDark), size: 13),
-                  ),
-                ),
+  }) => _buildActionButton(
+    tooltip: l10n.dockMistakes,
+    label: l10n.dockMistakes,
+    labelT: 0,
+    hints: const {FeatureHint.mistakes},
+    isActive: false,
+    fill: UiFill.quiet(c, isDark),
+    isDark: isDark,
+    width: width,
+    height: height,
+    dockHeight: dockHeight,
+    onTap: onMistakesTap ?? () {},
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        // The bar itself runs from the right in every language.
+        child: Directionality(
+          textDirection: AppState.instance.lang.isRtl
+              ? TextDirection.rtl
+              : TextDirection.ltr,
+          child: Row(
+            children: [
+              Text(
+                l10n.dockMistakes,
+                textScaler: TextScaler.noScaling,
+                style: UiType.button(_btnFg(isDark), size: 13.5),
               ),
-            ),
+              ValueListenableBuilder(
+                valueListenable: mistakeCount,
+                builder: (context, count, _) => count == 0
+                    ? const SizedBox.shrink()
+                    : Container(
+                        margin: const EdgeInsetsDirectional.only(start: 7),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.red.withValues(alpha: isDark ? 0.20 : 0.12),
+                          borderRadius: BorderRadius.circular(UiRadius.pill),
+                        ),
+                        child: Text(
+                          l10n.digits(count),
+                          textScaler: TextScaler.noScaling,
+                          style: UiType.button(c.red, size: 12.5),
+                        ),
+                      ),
+              ),
+            ],
           ),
         ),
       ),
-      if (mistakeCount! > 0)
-        Positioned(
-          top: 0,
-          right: -2,
-          child: IgnorePointer(
-            child: _AnimatedMemberCountBadge(
-              count: mistakeCount!,
-              isActivePulse: false,
-              color: c.red,
-              c: c,
-            ),
-          ),
-        ),
-    ],
+    ),
   );
 
   Widget _buildActionButton({
@@ -623,6 +626,7 @@ class BottomActionBar extends StatelessWidget {
     required String label,
     Set<FeatureHint> hints = const {},
     required bool isActive,
+    Color? fill,
     required bool isDark,
     double? width,
     required double height,
@@ -646,7 +650,7 @@ class BottomActionBar extends StatelessWidget {
                 width: width ?? double.infinity,
                 height: height,
                 decoration: BoxDecoration(
-                  color: _btnBg(isDark, isActive: isActive),
+                  color: fill ?? _btnBg(isDark, isActive: isActive),
                   borderRadius: BorderRadius.circular(UiRadius.dockButton),
                 ),
                 alignment: Alignment.center,
@@ -1114,20 +1118,15 @@ class _TapScaleState extends State<_TapScale> {
   }
 }
 
-/// How many are in the meeting, or how many mistakes there are. It pops
-/// whenever that changes.
+/// How many are in the meeting. It pops whenever somebody joins or leaves.
 class _AnimatedMemberCountBadge extends StatefulWidget {
   final int count;
   final bool isActivePulse;
-
-  /// For mistakes, which also must not make the phone buzz while reciting.
-  final Color? color;
   final ThemeColors c;
 
   const _AnimatedMemberCountBadge({
     required this.count,
     required this.isActivePulse,
-    this.color,
     required this.c,
   });
 
@@ -1174,7 +1173,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
     if (widget.count != _lastCount) {
       _lastCount = widget.count;
 
-      if (widget.color == null) HapticFeedback.lightImpact();
+      HapticFeedback.lightImpact();
 
       final reduceMotion =
           MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -1193,8 +1192,6 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
   @override
   Widget build(BuildContext context) {
     final c = widget.c;
-    final Color fill =
-        widget.color ?? (widget.isActivePulse ? c.green : c.primary);
     final String label = context.l10n.digits(widget.count);
 
     return ScaleTransition(
@@ -1203,8 +1200,8 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
         constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
         padding: const EdgeInsets.symmetric(horizontal: 3),
         decoration: BoxDecoration(
-          color: fill,
-          borderRadius: BorderRadius.circular(UiRadius.pill),
+          color: widget.isActivePulse ? c.green : c.primary,
+          shape: BoxShape.circle,
           border: Border.all(color: c.surface, width: 1.5),
         ),
         alignment: Alignment.center,
@@ -1226,9 +1223,7 @@ class _AnimatedMemberCountBadgeState extends State<_AnimatedMemberCountBadge>
               fontSize: 9.5,
               fontWeight: FontWeight.w800,
               height: 1.0,
-              color: widget.color == null
-                  ? c.onPrimary
-                  : UiStyleInk.on(fill),
+              color: c.onPrimary,
             ),
           ),
         ),
