@@ -39,7 +39,10 @@ void main() {
   late rq.QuranRepository fallback;
 
   setUpAll(() async {
-    DynamicLibrary.open('${_root('qvp_flutter')}/windows/qvp_ffi.dll');
+    // Elsewhere QVP_LIB names it, as in .github/workflows/deploy.yml.
+    if (Platform.isWindows) {
+      DynamicLibrary.open('${_root('qvp_flutter')}/windows/qvp_ffi.dll');
+    }
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(

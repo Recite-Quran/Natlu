@@ -21,7 +21,9 @@ final AppState app = AppState.instance;
 final MushafProvider provider = MushafProvider.instance;
 
 /// The engine opens its library by name; Windows finds it once it is loaded.
+/// Elsewhere QVP_LIB has to say where it is, as in .github/workflows/deploy.yml.
 void loadEngine() {
+  if (!Platform.isWindows) return;
   final config = jsonDecode(
     File('.dart_tool/package_config.json').readAsStringSync(),
   ) as Map<String, dynamic>;

@@ -32,7 +32,12 @@ jobs:
       - run: mkdir -p assets/model && touch assets/model/zipformer_p_arabic_v3.int8.onnx
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib test
-      - run: flutter test
+      # Tests of the Mushaf need its engine, which only a built app finds by itself.
+      - run: |
+          package=$(jq -r '.packages[] | select(.name == "qvp_flutter").rootUri' .dart_tool/package_config.json)
+          export QVP_LIB="${package#file://}/linux/x64/libqvp_ffi.so"
+          test -f "$QVP_LIB"
+          flutter test
 
   deploy:
     runs-on: ubuntu-latest
