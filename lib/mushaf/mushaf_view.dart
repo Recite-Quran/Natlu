@@ -315,6 +315,16 @@ class _MushafViewState extends State<MushafView>
             ) ??
             (hides ? Colors.transparent : null),
     ];
+    // In a browser qvp_flutter (0.14 too) forgets to take a new word out of the
+    // plain text once about 30 words have an ink, and draws it a second time over
+    // the first, which looks thicker. So there every word gets an ink, or none.
+    // The plain one is a shade off, or it would not count as an ink.
+    if (kIsWeb && inks.any((ink) => ink != null)) {
+      final plain = Color(colors.text.toARGB32() ^ 1);
+      for (int i = 0; i < inks.length; i++) {
+        inks[i] ??= plain;
+      }
+    }
     if (listEquals(_inks[page], inks)) return;
     _inks[page] = inks;
     final wordsOf = <Color, List<int>>{};
