@@ -33,6 +33,21 @@ class MushafView extends StatefulWidget {
     this.isRecordingListenable,
   });
 
+  /// How large a page is shown in [view]. It takes the whole width of a phone or
+  /// a tablet, and the pager scrolls when that makes it taller than the screen.
+  static Size pageSize(Size view) {
+    // No page has lines that touch each other once it is 1.57 times as high as it
+    // is wide, and at 1.5 few do. An upright phone shows the whole page.
+    if (view.height >= view.width * 1.5) return view;
+    if (PlatformCapabilities.isHandheld) {
+      return Size(view.width, view.width * 1.6);
+    }
+    // A window on a desk shows a whole page, not a poster.
+    return view.width <= 650
+        ? view
+        : Size(math.min(view.width, view.height * 0.72), view.height);
+  }
+
   @override
   State<MushafView> createState() => _MushafViewState();
 }
@@ -49,9 +64,13 @@ class _MushafViewState extends State<MushafView>
   /// Set while the pager turns to a page by itself.
   Object? _autoTurn;
 
-  /// On a phone lying on its side a page is taller than the screen, and this
-  /// moves it. Elsewhere the page fits and never moves.
+  /// On a tablet or a phone lying on its side a page is taller than the screen,
+  /// and this moves it. Elsewhere the page fits and never moves.
   final ScrollController _lying = ScrollController();
+  bool get _isTall => _lying.hasClients && _lying.position.maxScrollExtent > 1;
+
+  /// The height at the bottom of the screen that the bottom bar covers.
+  double _barHeight = 0;
   Timer? _saveTimer;
   int _lastWheelMs = 0;
 
@@ -230,7 +249,7 @@ class _MushafViewState extends State<MushafView>
       SchedulerBinding.instance.addPostFrameCallback((_) => _showLine());
       return;
     }
-    if (!_lying.hasClients || _lying.position.maxScrollExtent <= 0) return;
+    if (!_isTall) return;
     final cursor = _live.cursor.value;
     if (_lineShown == (_page, cursor)) return;
     final bool isNewPage =
@@ -252,10 +271,11 @@ class _MushafViewState extends State<MushafView>
     if (line == null && !isNewPage) return;
     _lineShown = (_page, cursor);
     final position = _lying.position;
-    final double view = position.viewportDimension;
+    // The page also lies under the bottom bar, where no line can be read.
+    final double view = position.viewportDimension - _barHeight;
     final double y = (line ?? 0) * (view + position.maxScrollExtent);
     final double seen = y - position.pixels;
-    if (line != null && seen > view * 0.2 && seen < view * 0.7) return;
+    if (line != null && seen > view * 0.2 && seen < view * 0.8) return;
     unawaited(
       _lying.animateTo(
         (y - view * 0.3).clamp(0.0, position.maxScrollExtent),
@@ -446,6 +466,8 @@ class _MushafViewState extends State<MushafView>
 
   void _onPointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
+    // The wheel moves a page that is taller than the screen.
+    if (_isTall && event.scrollDelta.dy != 0) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastWheelMs < 240) return;
     final Offset by = event.scrollDelta;
@@ -453,17 +475,6 @@ class _MushafViewState extends State<MushafView>
     if (delta.abs() <= 12) return;
     _lastWheelMs = now;
     _goToPage(_page + delta.sign.toInt());
-  }
-
-  static Size _pageSize(Size view) {
-    if (view.width <= 650) return view;
-    // A whole page on a phone lying on its side would be too small to read.
-    if (PlatformCapabilities.isMobile && view.height < 420) {
-      const double width = 600;
-      return const Size(width, width / 0.72);
-    }
-    // A wide screen shows a page, not a poster.
-    return Size(math.min(view.width, view.height * 0.72), view.height);
   }
 
   @override
@@ -477,7 +488,7 @@ class _MushafViewState extends State<MushafView>
     final double safeTop = math.max(padding.top, viewPadding.top);
     final double safeBottom = math.max(padding.bottom, viewPadding.bottom);
     final double top = safeTop > 0 ? safeTop + 4 : 8;
-    final double bottom = safeBottom + 74;
+    final double bottom = _barHeight = safeBottom + 74;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -500,14 +511,22 @@ class _MushafViewState extends State<MushafView>
           child: Listener(
             onPointerSignal: _onPointerSignal,
             child: Padding(
-              padding: EdgeInsets.only(top: top, bottom: bottom),
+              padding: EdgeInsets.only(
+                left: math.max(padding.left, viewPadding.left),
+                top: top,
+                right: math.max(padding.right, viewPadding.right),
+              ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final Size page = _pageSize(constraints.biggest);
-                  final bool isTall = page.height > constraints.maxHeight;
+                  final Size view = constraints
+                      .deflate(EdgeInsets.only(bottom: bottom))
+                      .biggest;
+                  final Size page = MushafView.pageSize(view);
+                  final bool isTall = page.height > view.height;
                   isTall ? _showLine() : _lineShown = null;
                   return SingleChildScrollView(
                     controller: _lying,
+                    padding: EdgeInsets.only(bottom: bottom),
                     physics: isTall
                         ? const ClampingScrollPhysics()
                         : const NeverScrollableScrollPhysics(),

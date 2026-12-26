@@ -152,8 +152,14 @@ class _RenderMushafPicture extends RenderProxyBox {
     _image = null;
   }
 
+  /// The most pixels a page may have to be drawn ahead: 24 MB. Three pages that
+  /// are far larger than the screen of a phone would take too much memory.
+  static const int _mostAhead = 6 * 1000 * 1000;
+
   void _drawAhead() {
-    if (_isKept && attached && _isLaidOut && !size.isEmpty) _update();
+    if (!_isKept || !attached || !_isLaidOut || size.isEmpty) return;
+    final double pixels = size.width * size.height * _pixelRatio * _pixelRatio;
+    pixels > _mostAhead ? _drop() : _update();
   }
 
   @override

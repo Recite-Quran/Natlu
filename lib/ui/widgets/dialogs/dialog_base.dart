@@ -25,6 +25,9 @@ abstract final class DialogTokens {
   static const double defaultDialogMaxWidth = 404.0;
   static const double defaultSheetMaxHeightFactor = 0.88;
 
+  /// Flutter's own limit; a wider screen shows the sheet in its middle.
+  static const double sheetMaxWidth = 640.0;
+
   /// A rotated phone: little height, so dialogs drop what is decorative.
   static bool isShort(BuildContext context) =>
       MediaQuery.sizeOf(context).height < 440;
@@ -707,6 +710,9 @@ class _AppBottomSheetState extends State<AppBottomSheet> {
           final c = app.colors;
           final isDark = app.isDarkMode;
           final screenHeight = MediaQuery.sizeOf(context).height;
+          // A sheet as wide as the screen keeps clear of a notch at its side.
+          final bool isFullWidth =
+              MediaQuery.sizeOf(context).width <= DialogTokens.sheetMaxWidth;
           // A rotated phone is short, so the sheet takes nearly all of it.
           final double heightFactor = screenHeight < 520
               ? 0.94
@@ -744,7 +750,9 @@ class _AppBottomSheetState extends State<AppBottomSheet> {
                 child: Material(
                   color: Colors.transparent,
                   child: SafeArea(
+                    left: isFullWidth,
                     top: false,
+                    right: isFullWidth,
                     child: widget.isFixed
                         ? Column(
                             children: [

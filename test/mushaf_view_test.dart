@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -190,9 +191,10 @@ void main() {
     await settle(tester);
     expect(tester.takeException(), isNull);
     final pager = find.byType(PageView);
-    expect(tester.getSize(pager).width, 600);
+    expect(tester.getSize(pager), const Size(860, 860 * 1.6));
     double top() => tester.getTopLeft(pager).dy;
     final double start = top();
+    expect(start, 8); // the title of the page is in view
 
     // The last word of the page comes into view when it is recited.
     final last = provider.getCachedPage(50)!.words.last;
@@ -201,13 +203,13 @@ void main() {
     expect(top(), lessThan(start - 100));
 
     // A finger moves it back, and a swipe turns to the top of the next page.
-    await tester.dragFrom(const Offset(430, 150), const Offset(0, 900));
+    await tester.dragFrom(const Offset(430, 150), const Offset(0, 2000));
     await settle(tester);
     expect(top(), start);
     await tester.dragFrom(const Offset(430, 150), const Offset(0, -200));
     await settle(tester);
     expect(top(), lessThan(start));
-    await tester.dragFrom(const Offset(250, 150), const Offset(400, 0));
+    await tester.dragFrom(const Offset(250, 150), const Offset(500, 0));
     await settle(tester);
     expect(app.currentMushafPage.value, 51);
     expect(top(), start);
@@ -217,6 +219,81 @@ void main() {
     expect(tester.getSize(pager).width, 390);
     expect(top(), start);
     await close(tester);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('a page takes the whole width of tablets and lying phones', (
+    tester,
+  ) async {
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      debugDefaultTargetPlatformOverride = platform;
+      await open(tester);
+      final pager = find.byType(PageView);
+      for (final size in const [
+        Size(640, 320), // small phone on its side
+        Size(800, 1280), // tablet
+        Size(1280, 800),
+        Size(1024, 1366), // iPad
+        Size(1366, 1024),
+      ]) {
+        tester.view.physicalSize = size;
+        app.currentMushafPage.value = 50;
+        await settle(tester);
+        final page = tester.getSize(pager);
+        expect(page.width, size.width, reason: '$size');
+        // Lower than this and the lines of some pages touch each other.
+        expect(page.height, greaterThan(page.width * 1.57), reason: '$size');
+        expect(tester.takeException(), isNull);
+
+        // The whole page can be scrolled into view, above the bottom bar.
+        await tester.dragFrom(const Offset(300, 200), const Offset(0, -3000));
+        await settle(tester);
+        expect(tester.getBottomLeft(pager).dy, closeTo(size.height - 74, 1));
+
+        // The wheel of a mouse moves the page and does not turn it.
+        final wheel = TestPointer(1, PointerDeviceKind.mouse)
+          ..hover(const Offset(300, 200));
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, -3000)));
+        await settle(tester);
+        expect(app.currentMushafPage.value, 50);
+        expect(tester.getTopLeft(pager).dy, 8);
+      }
+      // Upright, a page fits a phone and nothing scrolls.
+      tester.view.physicalSize = const Size(390, 800);
+      await settle(tester);
+      expect(tester.getSize(pager), const Size(390, 800 - 8 - 74));
+      await close(tester);
+    }
+    // A window on a desk still shows a whole page.
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    expect(
+      MushafView.pageSize(const Size(1600, 900)),
+      const Size(900 * 0.72, 900),
+    );
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('a page far larger than a phone keeps one picture', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    int kept = 0;
+    ui.Image.onCreate = (_) => kept++;
+    ui.Image.onDispose = (_) => kept--;
+    addTearDown(() => ui.Image.onCreate = ui.Image.onDispose = null);
+    await open(tester);
+    tester.view
+      ..devicePixelRatio = 2.5
+      ..physicalSize = const Size(2150, 975);
+    await settle(tester);
+    expect(kept, 1);
+    await tester.dragFrom(const Offset(250, 150), const Offset(500, 0));
+    await settle(tester);
+    await settle(tester); // a wide page takes longer to come to rest
+    expect(app.currentMushafPage.value, 51);
+    expect(kept, 1);
+    await close(tester);
+    expect(kept, 0);
     debugDefaultTargetPlatformOverride = null;
   });
 

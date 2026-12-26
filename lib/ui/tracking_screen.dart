@@ -771,16 +771,21 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     return RepaintBoundary(
       key: const ValueKey('verse_list_boundary'),
-      child: VerseListView(
-        key: _verseListKey,
-        controller: widget.controller,
-        repository: widget.repository,
-        isRecording: widget.isRecording,
-        onToggleRecord: widget.onToggleRecord,
-        onFinalizeEngine: widget.onClearBuffer,
-        onAutoScrollChanged: (scrolling) {
-          _isAutoScrolling.value = scrolling;
-        },
+      // A phone lying on its side has its camera at one end of the lines.
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: VerseListView(
+          key: _verseListKey,
+          controller: widget.controller,
+          repository: widget.repository,
+          isRecording: widget.isRecording,
+          onToggleRecord: widget.onToggleRecord,
+          onFinalizeEngine: widget.onClearBuffer,
+          onAutoScrollChanged: (scrolling) {
+            _isAutoScrolling.value = scrolling;
+          },
+        ),
       ),
     );
   }
@@ -930,8 +935,17 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
     final double bottomPadding = safeBottom + 74.0;
     final bool reduceMotion =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final Size screen = MediaQuery.sizeOf(context);
+    final double usableHeight = math.max(
+      0.0,
+      screen.height - topPadding - bottomPadding,
+    );
+    final Size pageSize = MushafView.pageSize(Size(screen.width, usableHeight));
+    final double pageLabelLeft = screen.width > pageSize.width
+        ? ((screen.width - pageSize.width) / 2 + 16.0)
+        : (safeLeft + 16.0);
 
-    final Widget label = ValueListenableBuilder<int>(
+    final Widget number = ValueListenableBuilder<int>(
       valueListenable: app.currentMushafPage,
       builder: (context, currentPage, _) {
         final int page = currentPage > 0 ? currentPage : 1;
@@ -950,6 +964,17 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
         );
       },
     );
+
+    // The lines of a page that scrolls pass behind the number.
+    final Widget label = pageSize.height > usableHeight
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(UiRadius.pill),
+              boxShadow: [BoxShadow(color: c.bg, spreadRadius: 5)],
+            ),
+            child: number,
+          )
+        : number;
 
     final Widget badge = ListenableBuilder(
       listenable: _badgeListenable,
@@ -976,30 +1001,14 @@ class _MushafPageBadgeState extends State<_MushafPageBadge> {
     );
 
     return IgnorePointer(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final double usableHeight = math.max(
-            0.0,
-            constraints.maxHeight - topPadding - bottomPadding,
-          );
-          final bool isWideScreen = constraints.maxWidth > 650;
-          final double pageContainerWidth = isWideScreen
-              ? math.min(constraints.maxWidth, usableHeight * 0.72)
-              : constraints.maxWidth;
-          final double pageLabelLeft =
-              isWideScreen && constraints.maxWidth > pageContainerWidth
-              ? ((constraints.maxWidth - pageContainerWidth) / 2 + 16.0)
-              : (safeLeft + 16.0);
-          return Stack(
-            children: [
-              Positioned(
-                left: pageLabelLeft,
-                bottom: safeBottom + _bottom,
-                child: badge,
-              ),
-            ],
-          );
-        },
+      child: Stack(
+        children: [
+          Positioned(
+            left: pageLabelLeft,
+            bottom: safeBottom + _bottom,
+            child: badge,
+          ),
+        ],
       ),
     );
   }

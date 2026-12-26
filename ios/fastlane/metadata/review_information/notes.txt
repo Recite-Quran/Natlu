@@ -6,24 +6,32 @@ Target audience: students of Quranic memorisation (hifz) and anyone revising rec
 
 HOW TO TEST IT
 
-No account, login, or credentials needed. No paid content, subscriptions, in-app purchases, ads, or user-generated content.
+No account, login, or credentials needed. No paid content, subscriptions, in-app purchases or ads.
 
 1. Launch app and allow microphone access.
 2. Select any surah from the list.
 3. Tap the microphone button and recite verses aloud.
-4. Words highlight in real time: green (correct), red (skipped/misread), yellow (Tajweed timing). Tap yellow/red words for details.
+4. Words highlight in real time: green (correct), red (skipped/misread), yellow (Tajweed timing). Tap yellow words for details.
+5. Tajweed button: choose the rules to check, and what happens at a mistake. "Repeat" plays the right word, then waits for the user to repeat it. "Go on" only marks the word.
+6. Meeting button (needs two devices): on the first tap New meeting, then Invite. On the second enter the 5-digit code. When one person taps Recite, the others hear the recitation and their page follows it.
+
+MEETINGS
+
+A meeting is a private voice call for up to 4 people who were given its 5-digit code. There is no camera or video, no text chat, no profiles, no public list of meetings and no way to find or contact strangers. Meetings are not recorded or stored. Anyone can mute or leave at any time.
 
 NOTE FOR REVIEWER: The app only responds to recited Quranic Arabic (the on-device model is trained exclusively on it). If you do not recite Arabic, you can test it completely by playing a recording of the chosen verses aloud from a second device held near the iPhone.
 
 EXTERNAL SERVICES USED
 
 - Recitation Audio: Public domain verse recordings (Mahmoud Khalil Al-Husary) streamed/cached on-demand from everyayah.com for playback.
-- Speech recognition (100% on-device): Zipformer CTC acoustic model bundled locally via ONNX Runtime (CoreML). No audio ever leaves the device.
-- Privacy: No user tracking, no authentication, no user accounts, no analytics or ads SDKs. Microphone audio is processed strictly in memory, never written to disk or transmitted over the network.
+- Speech recognition (on-device): a bundled Zipformer CTC acoustic model, and a more accurate Quran Lab model of about 50 MB that the user can choose to download once. Recitation is checked on the device; audio is not sent anywhere to be checked.
+- Meetings: encrypted WebRTC voice, directly between the participants or through a TURN relay when a direct connection is not possible. Public signaling relays only introduce the devices to each other.
+- Quran Lab: its software sends usage counts and technical information without audio. It may ask whether the user wants to share recordings to improve its models; nothing is shared unless the user agrees.
+- Privacy: No tracking, no user accounts, no ads. Microphone audio leaves the device only in a meeting the user joined, or if the user agreed to share recordings with Quran Lab.
 
 REGIONAL DIFFERENCES
 
-None. Identical globally. UI follows device language (Arabic or English).
+None. Identical globally. The interface is available in 14 languages.
 
 THIRD-PARTY MATERIAL AND LICENSING
 
@@ -36,4 +44,4 @@ Open source repository: github.com/Recite-Quran/Natlu
 
 PERMISSIONS
 
-Microphone only: requested upon starting recitation practice to recognize recited words. No other data collected.
+Microphone only: requested upon starting recitation, voice search or a meeting. The camera is never opened: its usage description is present only because the WebRTC library refers to the camera API.

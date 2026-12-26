@@ -240,7 +240,7 @@ class _Slide extends StatelessWidget {
       // Under the picture, so the heading stays in place from page to page.
       alignment: isWide
           ? AlignmentDirectional.centerStart
-          : AlignmentDirectional.topStart,
+          : Alignment.topCenter,
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(28, 16, 28, 12),
         child: ConstrainedBox(

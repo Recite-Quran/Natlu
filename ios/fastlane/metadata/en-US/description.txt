@@ -1,32 +1,37 @@
-Improve your Quran recitation and memorisation.
+Recite, and the Mushaf follows you. The app listens as you read, marks each word on the page, and shows you what to correct.
 
-Whether you are memorising a new surah or revising your daily portion, the app listens as you recite and highlights each word on screen in real time.
+A WORD-BY-WORD LISTENER
+• Green: the word is correct.
+• Yellow: a tajweed note. Tap the word to see it.
+• Red: a word you skipped or misread.
 
-It is built on modern on-device AI and runs entirely on your iPhone. No internet connection is needed, so your privacy is complete and you can revise anywhere.
+TAJWEED NOTES YOU CAN UNDERSTAND
+Tap a yellow word to see the rule, how long you held it, how long it should be, and how to correct it. Then listen to the word from Sheikh Mahmoud Khalil Al-Husary. You choose which rules to check: madd, ghunnah, shaddah and letters, and with the downloadable model also vowel marks and qalqalah.
 
-KEY FEATURES
+TEACHER MODE
+At a mistake you hear the right word at once. Repeat it and carry on. Prefer not to stop? Choose "Go on" and review your mistakes at the end.
 
-• Real-time word tracking
-Each word turns green when you pronounce it correctly, and red when it is skipped or misread, so you can correct yourself immediately.
+TEST YOUR HIFZ
+Hide the verses and recite from memory. Each word appears only when you recite it.
 
-• Tajweed and Madd checking
-The app measures the length of your Madd, Ghunnah and Shaddah and marks a word yellow when the timing is off. Tap any word to see the expected duration against the one you recited, in milliseconds.
+RECITE TOGETHER
+Open a voice meeting for up to 4 people and share its 5-digit code. One recites, and everyone's Mushaf follows. There is no camera.
 
-• Voice ayah search
-Recite any verse aloud and the app jumps straight to it. Nothing to type.
+SEARCH WITH YOUR VOICE
+Recite any verse and go straight to it.
 
-• Hifz revision and hide mode
-Words reveal themselves only as you recite them correctly, so you can test how firmly you have memorised a passage.
+REVIEW YOUR MISTAKES
+Every word you missed is listed in its ayah, ready to be recited again.
 
-• Fully offline, completely private
-Your voice never leaves your device. Everything is processed locally: no account, no tracking, no data usage.
+MADE FOR DAILY READING
+• Mushaf pages or a verse list
+• Listen to an ayah or a single word, and download surahs for listening offline
+• Auto-scroll, light, sepia and dark themes, and adjustable text size
+• 14 languages
 
-• Smart auto-scroll
-The page follows the pace of your recitation, so you can recite without touching the screen.
+WORKS OFFLINE, RESPECTS YOUR PRIVACY
+Your recitation is checked on your own device, without internet. A more accurate model of about 50 MB can be downloaded once. Your voice leaves the device only if you join a meeting, or if you agree to share recordings to improve the model. No account and no ads.
 
-• Adjustable display
-Control font size and weight, and pick the theme that reads most comfortably.
+The app is an aid for practice and revision. It does not replace reciting to a qualified teacher.
 
-The app is entirely free: no adverts, no subscriptions, no in-app purchases.
-
-For the sake of Allah alone.
+For the sake of Allah alone. No subscriptions and no purchases.

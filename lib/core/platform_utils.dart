@@ -32,6 +32,11 @@ abstract final class PlatformCapabilities {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  /// Whether running on a phone or a tablet, in an app or in its browser.
+  static bool get isHandheld =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
   /// Whether the device supports dynamic high refresh rate switching (e.g. 120Hz on Android).
   static bool get supportsHighRefreshRate => isAndroid;
 
@@ -124,4 +129,3 @@ class AppModalRouteObserver extends NavigatorObserver {
     _update();
   }
 }
-

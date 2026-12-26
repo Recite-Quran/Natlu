@@ -115,7 +115,9 @@ class QuranApp extends StatelessWidget {
             Widget appWidget = child ?? const SizedBox.shrink();
             if (kIsWeb) {
               final media = MediaQuery.of(context);
-              final isWide = media.size.width > 480;
+              // A phone or a tablet shows the app on its whole screen.
+              final isHandheld = PlatformCapabilities.isHandheld;
+              final isWide = media.size.width > 480 && !isHandheld;
               final constrainedWidth = isWide ? 480.0 : media.size.width;
 
               appWidget = Scaffold(
@@ -124,7 +126,9 @@ class QuranApp extends StatelessWidget {
                     : Color.lerp(c.bg, Colors.black, 0.08)!,
                 body: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 480),
+                    constraints: BoxConstraints(
+                      maxWidth: isHandheld ? double.infinity : 480,
+                    ),
                     child: Container(
                       clipBehavior: Clip.antiAlias,
                       decoration: BoxDecoration(

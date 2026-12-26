@@ -1,6 +1,5 @@
-What's new in this version:
-• A new opening screen, and a faster start.
-• Short hints for every feature, which stay until you try or close them.
-• The app opens where you stopped, in the Mushaf and in the verse list.
-• Tajweed checking is off until you choose its rules.
-• Recording and audio fixes for calls, headphones and leaving the app.
+• Teacher mode: at a mistake you hear the right word from Al-Husary, repeat it and carry on.
+• Mistakes list: every word you missed, in its ayah, ready to recite again.
+• Clearer tajweed notes: your timing, the correct timing and how to fix it.
+• Choose what happens at a mistake: go on, or repeat the word.
+• Smoother Mushaf pages, continuous listening from surah to surah, and more reliable meetings.
