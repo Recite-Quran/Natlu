@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- Needs Android 8. On Android 7 MainActivity keeps the app from calling it. -->
+    <uses-sdk tools:overrideLibrary="ai.quranlab.tajweedformer, ai.quranlab.tajweedformer.flutter" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

@@ -2,13 +2,13 @@ package com.recitequran.app
 
 import android.annotation.SuppressLint
 import android.app.AlarmManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
@@ -55,8 +55,8 @@ class MaglisReminder : BroadcastReceiver() {
                 .getLaunchIntentForPackage(context.packageName)?.setPackage(null) ?: return
             val manager = NotificationManagerCompat.from(context)
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, channel, NotificationManager.IMPORTANCE_LOW)
-                    .apply { setShowBadge(false) }
+                NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+                    .setName(channel).setShowBadge(false).build()
             )
             // Not "ongoing": the user may swipe it away.
             manager.notify(

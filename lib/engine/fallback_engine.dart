@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
+import '../core/platform_utils.dart';
 import 'recitation_engine.dart';
 
 /// Runs recitation on Primary ([TarteelRecitationEngine]) whenever it works and
@@ -161,7 +162,8 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   // ── State ──
 
-  bool get isPrimaryConfigured => apiKey.trim().isNotEmpty;
+  bool get isPrimaryConfigured =>
+      PlatformCapabilities.hasMainEngine && apiKey.trim().isNotEmpty;
   bool get isUsingFallback => identical(_active, _fallback);
 
   @override

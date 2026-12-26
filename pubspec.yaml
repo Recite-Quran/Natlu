@@ -1,7 +1,7 @@
 name: the_great_quran
 description: "The Great Quran — Real-time recitation tracker"
 publish_to: 'none'
-version: 2.0.0+26
+version: 2.0.2+28
 
 environment:
   sdk: '^3.11.0'

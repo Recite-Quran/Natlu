@@ -48,6 +48,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** The main engine needs Android 8. Later versions get nothing here, so they always use it. */
+    override fun getDartEntrypointArgs(): List<String>? =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) listOf("no-main-engine") else null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MaglisReminder.hide(this) // Left over if Android ended the app during a meeting.

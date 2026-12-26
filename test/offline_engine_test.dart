@@ -261,6 +261,17 @@ void main() {
     }
   });
 
+  test('Voice Search understands what the offline model writes', () async {
+    final text = OfflineSearchText();
+    await text.loadAsset();
+    expect(text.surahCount, 114);
+    final search = VoiceSearchController(repository: text);
+    await search.preloadIndex();
+    final found = await search.stopSearch('وَهَلءَتَااكَحَدِۦۦثُمُۥۥسَاا');
+    expect((found?.topMatch?.surah, found?.topMatch?.ayah), (20, 9));
+    search.dispose();
+  });
+
   test('finalize (Voice Search) does not lock future setTarget tracking', () async {
     final sherpa = _FakeSherpaEngine();
     final emitted = <WordJudged>[];

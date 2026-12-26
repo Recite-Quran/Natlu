@@ -4,7 +4,7 @@ import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:recite_quran/recite_quran.dart' as rq_legacy;
 
@@ -34,11 +34,66 @@ class _QuranText extends rq_legacy.QuranMetadataService {
       jsonDecode(text) as Map<String, dynamic>;
 }
 
+/// The verses as the offline model spells them, for [VoiceSearchController].
+/// The search of `recite_quran` itself finds nothing in a browser.
+@visibleForTesting
+class OfflineSearchText extends QuranRepository {
+  static const String _assets = 'packages/recite_quran/assets/model';
+
+  List<List<QuranVerse>>? _surahs;
+
+  @override
+  bool get isLoaded => _surahs != null;
+
+  @override
+  int get surahCount => _surahs!.length;
+
+  @override
+  List<QuranVerse> getSurah(int surah) => _surahs![surah - 1];
+
+  @override
+  Future<void> loadAsset({
+    AssetBundle? bundle,
+    String assetKey = '$_assets/ref_norm_ph.txt',
+  }) async {
+    final source = bundle ?? rootBundle;
+    _surahs = await compute(_parse, (
+      (await source.loadString(assetKey)).trim(),
+      await source.load('$_assets/ph_index.npy'),
+    ));
+  }
+
+  /// The index has a row of 7 numbers for each letter: its surah, ayah and word
+  /// come first.
+  static List<List<QuranVerse>> _parse((String, ByteData) data) {
+    final (letters, index) = data;
+    const int rowBytes = 7 * 2;
+    final int header = index.lengthInBytes - letters.length * rowBytes;
+    final surahs = <List<QuranVerse>>[];
+    for (int i = 0; i < letters.length; i++) {
+      int cell(int column) => index.getUint16(
+            header + i * rowBytes + column * 2,
+            Endian.little,
+          );
+      final (surah, ayah, word) = (cell(0), cell(1), cell(2));
+      if (surah > surahs.length) surahs.add([]);
+      if (ayah > surahs.last.length) {
+        surahs.last.add(QuranVerse(surah: surah, ayah: ayah, phonemeWords: []));
+      }
+      final words = surahs.last.last.phonemeWords;
+      while (words.length <= word) {
+        words.add('');
+      }
+      words[word] += letters[i];
+    }
+    return surahs;
+  }
+}
+
 /// Isolated legacy fallback engine — with [WordAligner] the only code in Natlu
 /// that imports `recite_quran`. Connects directly to `recite_quran`'s [SherpaEngine],
-/// [QuranRepository], [AsrTokenProcessor], [WordAligner], and
-/// [VoiceSearchController] without duplicating [HighlightingController] or
-/// polling UI highlight state.
+/// [QuranRepository], [AsrTokenProcessor] and [WordAligner] without duplicating
+/// [HighlightingController] or polling UI highlight state.
 class LegacyRecitationEngine extends RecitationEngine {
   /// Exact tracker configuration copied from the reference `Natlu`
   /// (`recite_quran`) project (`AppState._trackerConfig`).
@@ -73,7 +128,13 @@ class LegacyRecitationEngine extends RecitationEngine {
   late final rq_legacy.AsrTokenProcessor _tokenProcessor;
 
   rq_legacy.QuranRepository? _repo;
-  rq_legacy.VoiceSearchController? _search;
+  final _searchText = OfflineSearchText();
+  late final VoiceSearchController _search = VoiceSearchController(
+    repository: _searchText,
+    ignorePrefixes: const [_istiadha, 'بسملاهرحمانرحۦم'],
+    useAdaptiveErrorRatio: true,
+    allowSuffixFallback: true,
+  );
   Future<void>? _prepareFuture;
   Future<void>? _sherpaInitFuture;
   bool _sherpaInitInFlight = false;
@@ -101,8 +162,9 @@ class LegacyRecitationEngine extends RecitationEngine {
     isSound: (code) => _sounds[code] ??= rq_legacy.PhoneticSearch
         .normalizeQuery(String.fromCharCode(code))
         .isNotEmpty,
-    istiadha: 'ءعۥذبلاهمنشيطانرجۦم',
+    istiadha: _istiadha,
   );
+  static const String _istiadha = 'ءعۥذبلاهمنشيطانرجۦم';
   final Map<int, bool> _sounds = {};
 
   /// What the running stream began with before the recitation that was found.
@@ -120,16 +182,10 @@ class LegacyRecitationEngine extends RecitationEngine {
   final _pageAnchorCtrl = StreamController<PageAnchorEvent>.broadcast(
     sync: true,
   );
-  final _searchLoadingCtrl = StreamController<bool>.broadcast();
-  final _searchResultCtrl = StreamController<VoiceSearchResult?>.broadcast();
   final _errorCtrl = StreamController<Object>.broadcast();
 
   StreamSubscription<rq_legacy.TranscriptionResult>? _sherpaSub;
   StreamSubscription<rq_legacy.WordMatchedEvent>? _wordSub;
-  StreamSubscription<rq_legacy.VoiceSearchResult>? _searchSub;
-  VoidCallback? _searchLoadListener;
-
-  VoiceSearchResult? _currentSearchResult;
 
   LegacyRecitationEngine({
     required this.uiRepository,
@@ -175,13 +231,13 @@ class LegacyRecitationEngine extends RecitationEngine {
   @override
   Stream<PageAnchorEvent> get onPageAnchored => _pageAnchorCtrl.stream;
   @override
-  Stream<bool> get onSearchLoadingChanged => _searchLoadingCtrl.stream;
+  Stream<bool> get onSearchLoadingChanged => _search.onIndexLoadingChanged;
   @override
-  Stream<VoiceSearchResult?> get onSearchResult => _searchResultCtrl.stream;
+  Stream<VoiceSearchResult?> get onSearchResult => _search.onSearchResult;
   @override
   Stream<Object> get onEngineError => _errorCtrl.stream;
   @override
-  VoiceSearchResult? get currentSearchResult => _currentSearchResult;
+  VoiceSearchResult? get currentSearchResult => _search.currentResult;
 
   @override
   bool get isPageAnchorArmed => _pageAnchor.isArmed;
@@ -594,55 +650,34 @@ class LegacyRecitationEngine extends RecitationEngine {
     _applyConfigToPipeline();
   }
 
-  rq_legacy.VoiceSearchController _ensureSearch() {
-    final existing = _search;
-    if (existing != null) return existing;
-    final s = rq_legacy.VoiceSearchController(
-      engine: _sherpa,
-      repository: _repo,
-    );
-    _search = s;
-    _searchLoadListener = () {
-      if (!_searchLoadingCtrl.isClosed) {
-        _searchLoadingCtrl.add(s.isIndexLoading.value);
-      }
-    };
-    s.isIndexLoading.addListener(_searchLoadListener!);
-    _searchSub = s.onSearchResult.listen((res) {
-      final mapped = _mapSearchResult(res);
-      _currentSearchResult = mapped;
-      if (!_searchResultCtrl.isClosed) _searchResultCtrl.add(mapped);
-    });
-    return s;
-  }
-
   @override
   Future<void> startSearch() async {
     cancelPageAnchor();
-    if (_repo == null) {
-      await _ensurePipelineReady();
-      if (_disposed) return;
-    }
-    await _ensureSearch().startSearch();
+    await ensureQuranRepositoryLoaded(_searchText);
+    if (_disposed) return;
+    await _search.startSearch();
+    _sherpa.resetBuffer();
   }
 
   @override
   Future<({int surah, int ayah})?> processRealtimeSearch(String text) async {
-    final anchor = await _ensureSearch().processRealtime(text);
-    return anchor != null ? (surah: anchor.surah, ayah: anchor.ayah) : null;
+    if (!_search.isLoaded) return null;
+    return _placeOf(await _search.processRealtime(text));
   }
 
   @override
   Future<({int surah, int ayah})?> stopSearch(String finalText) async {
-    final anchor = await _ensureSearch().stopSearch(finalText);
-    return anchor != null ? (surah: anchor.surah, ayah: anchor.ayah) : null;
+    if (!_search.isLoaded) return null;
+    return _placeOf(await _search.stopSearch(finalText));
+  }
+
+  static ({int surah, int ayah})? _placeOf(VoiceSearchResult? result) {
+    final top = result?.topMatch;
+    return top != null ? (surah: top.surah, ayah: top.ayah) : null;
   }
 
   @override
-  void clearSearch() {
-    _currentSearchResult = null;
-    _search?.clear();
-  }
+  void clearSearch() => _search.clear();
 
   void _onSherpaTranscription(rq_legacy.TranscriptionResult res) {
     if (_disposed) return;
@@ -881,12 +916,32 @@ class LegacyRecitationEngine extends RecitationEngine {
         rq_legacy.LeenMaddRule() => (7, 0),
         rq_legacy.ShaddahRule() => (9, 0),
         rq_legacy.MushaddadGhunnahRule() => (10, 2),
+        // `recite_quran` sends the class name of a rule from its worker, and a
+        // web release shortens class names: only the rule's own name is left.
+        rq_legacy.MaddRule(:final name) when _ruleIds.containsKey(name.en) =>
+          (_ruleIds[name.en]!, 0),
+        rq_legacy.MaddRule(:final name) when name.en.startsWith('Mushaddad') =>
+          (10, 2),
         rq_legacy.MaddRule(:final goldenLen) => (
             goldenLen >= 6 ? 6 : (goldenLen >= 4 ? 3 : 1),
             0,
           ),
         _ => (1, 0),
       };
+
+  static final Map<String, int> _ruleIds = {
+    for (final rule in const <rq_legacy.TajweedRule>[
+      rq_legacy.NormalMaddRule(),
+      rq_legacy.MonfaselMaddRule(),
+      rq_legacy.MottaselMaddRule(),
+      rq_legacy.MottaselMaddPauseRule(),
+      rq_legacy.AaredMaddRule(),
+      rq_legacy.LazemMaddRule(),
+      rq_legacy.LeenMaddRule(),
+      rq_legacy.ShaddahRule(),
+    ])
+      rule.name.en: mapLegacyRuleId(rule).$1,
+  };
 
   ReciterError _mapError(rq_legacy.ReciterError e) {
     final cat = switch (e.errorType) {
@@ -929,26 +984,6 @@ class LegacyRecitationEngine extends RecitationEngine {
     );
   }
 
-  VoiceSearchResult _mapSearchResult(rq_legacy.VoiceSearchResult res) {
-    AyahSearchMatch mapMatch(rq_legacy.AyahSearchMatch m) => AyahSearchMatch(
-          surah: m.surah,
-          ayah: m.ayah,
-          score: m.score,
-          distance: m.distance,
-          wordIdx: m.uthmaniWordIdx,
-          startWordIdx: m.startWordIdx,
-          endWordIdx: m.endWordIdx,
-          startAyah: m.startAyah,
-          endAyah: m.endAyah,
-        );
-    return VoiceSearchResult(
-      queryText: res.queryText,
-      candidates: res.candidates.map(mapMatch).toList(),
-      isUnique: res.isUnique,
-      topMatch: res.topMatch != null ? mapMatch(res.topMatch!) : null,
-    );
-  }
-
   @override
   Future<void> destroyAsync({bool closeClient = true}) async {
     if (_disposed) return;
@@ -957,18 +992,7 @@ class LegacyRecitationEngine extends RecitationEngine {
     _sherpaSub = null;
     await _wordSub?.cancel();
     _wordSub = null;
-    await _searchSub?.cancel();
-    _searchSub = null;
-    final search = _search;
-    _search = null;
-    if (search != null) {
-      if (_searchLoadListener != null) {
-        search.isIndexLoading.removeListener(_searchLoadListener!);
-      }
-      search.clear();
-      search.dispose();
-    }
-    _searchLoadListener = null;
+    _search.dispose();
     if (_isolateStarted) {
       _isolateStarted = false;
       _isolate.stop();
@@ -981,8 +1005,6 @@ class LegacyRecitationEngine extends RecitationEngine {
     await Future.wait([
       if (!_transcriptCtrl.isClosed) _transcriptCtrl.close(),
       if (!_eventCtrl.isClosed) _eventCtrl.close(),
-      if (!_searchLoadingCtrl.isClosed) _searchLoadingCtrl.close(),
-      if (!_searchResultCtrl.isClosed) _searchResultCtrl.close(),
       if (!_errorCtrl.isClosed) _errorCtrl.close(),
     ]);
   }

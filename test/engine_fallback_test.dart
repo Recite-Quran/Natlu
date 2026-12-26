@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:recite_quran/recite_quran.dart' as rq_legacy;
+import 'package:the_great_quran/core/platform_utils.dart';
 import 'package:the_great_quran/engine/recitation_engine.dart';
 
 import 'fakes.dart';
@@ -504,6 +505,32 @@ void main() {
       expect(app.engine.isUsingFallback, isTrue);
       expect(app.primaries, isEmpty);
       expect(app.prompts, 0);
+    });
+
+    test('on Android 7 Fallback serves alone', () async {
+      addTearDown(() => PlatformCapabilities.readStartArguments([]));
+      PlatformCapabilities.readStartArguments(['no-main-engine']);
+      final app = _App(primary: (_) => FakeEngine());
+      await app.engine.warmUp();
+      expect(await app.press(), isTrue);
+      app.capturing = false;
+      app.engine.refreshPrimary();
+      await pumpEventQueue();
+      expect(app.engine.isUsingFallback, isTrue);
+      expect(app.primaries, isEmpty);
+      expect(app.prompts, 0);
+      expect(app.errors, isEmpty);
+    });
+
+    test('only that exact word turns Primary off, and only for one start', () async {
+      addTearDown(() => PlatformCapabilities.readStartArguments([]));
+      for (final args in [<String>[], [''], ['24'], ['no-main-engine2']]) {
+        PlatformCapabilities.readStartArguments(['no-main-engine']);
+        PlatformCapabilities.readStartArguments(args);
+        final app = _App(primary: (_) => FakeEngine());
+        expect(await app.press(), isTrue);
+        expect(app.engine.isUsingFallback, isFalse, reason: '$args');
+      }
     });
   });
 
@@ -1411,6 +1438,27 @@ void main() {
         ),
         (10, 2),
       );
+      // A web release loses the class of a rule: its name must say the same.
+      for (final rule in <rq_legacy.TajweedRule>[
+        const rq_legacy.NormalMaddRule(),
+        const rq_legacy.MonfaselMaddRule(),
+        const rq_legacy.MottaselMaddRule(),
+        const rq_legacy.MottaselMaddPauseRule(),
+        const rq_legacy.AaredMaddRule(),
+        const rq_legacy.LazemMaddRule(),
+        const rq_legacy.LeenMaddRule(),
+        const rq_legacy.ShaddahRule(),
+        for (final name in ['Mushaddad Noon', 'Mushaddad Meem'])
+          rq_legacy.MushaddadGhunnahRule.withNames(nameAr: '', nameEn: name),
+      ]) {
+        expect(
+          LegacyRecitationEngine.mapLegacyRuleId(
+            rq_legacy.MaddRule(name: rule.name, goldenLen: rule.goldenLen),
+          ),
+          LegacyRecitationEngine.mapLegacyRuleId(rule),
+          reason: rule.name.en,
+        );
+      }
       // Even a generic MaddRule with an empty/unrelated display name maps by goldenLen.
       expect(
         LegacyRecitationEngine.mapLegacyRuleId(

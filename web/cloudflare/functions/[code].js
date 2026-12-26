@@ -9,8 +9,8 @@ export async function onRequest(context) {
   }
 
   const code = rawCode;
-  const title = `اجتماع تلاوة القرآن العظيم • رمز ${code}`;
-  const desc = 'اجتماع تلاوة القرآن العظيم في تطبيق اتلو القران - Recite Quran.';
+  const title = `دعوة لتلاوة القرآن معاً • ${code}`;
+  const desc = 'اضغط للانضمام: واحد يتلو والجميع يتابع في المصحف. Tap to join and recite the Quran together.';
   const appSchemeUrl = `natlu://maglis/${code}`;
   const playStoreUrl = 'https://play.google.com/store/apps/details?id=com.recitequran.app';
   const appStoreUrl = 'https://apps.apple.com/app/id6806614841';
@@ -33,17 +33,18 @@ export async function onRequest(context) {
   <meta property="og:site_name" content="اتلو القران — Recite Quran">
   <meta property="og:title" content="${title}">
   <meta property="og:description" content="${desc}">
-  <meta property="og:image" content="https://natlu.pages.dev/maglis-preview.png">
-  <meta property="og:image:secure_url" content="https://natlu.pages.dev/maglis-preview.png">
+  <meta property="og:image" content="https://natlu.pages.dev/meeting-preview.png">
+  <meta property="og:image:secure_url" content="https://natlu.pages.dev/meeting-preview.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="نتلو القرآن معاً — Join us to recite the Quran together">
   <meta property="og:url" content="https://natlu.pages.dev/${code}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${title}">
   <meta name="twitter:description" content="${desc}">
-  <meta name="twitter:image" content="https://natlu.pages.dev/maglis-preview.png">
-  <link rel="image_src" href="https://natlu.pages.dev/maglis-preview.png">
+  <meta name="twitter:image" content="https://natlu.pages.dev/meeting-preview.png">
+  <link rel="image_src" href="https://natlu.pages.dev/meeting-preview.png">
 
   <!-- Favicons -->
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/Icon-192.png">

@@ -42,6 +42,14 @@ abstract final class PlatformCapabilities {
 
   /// Whether the platform utilizes MediaKit / LibVLC for native audio streaming.
   static bool get usesMediaKitAudio => isWindows;
+
+  /// `false` only on Android 7, which the main engine does not support and
+  /// which MainActivity reports when it starts the app. Never saved.
+  static bool get hasMainEngine => _hasMainEngine;
+  static bool _hasMainEngine = true;
+
+  static void readStartArguments(List<String> args) =>
+      _hasMainEngine = !args.contains('no-main-engine');
 }
 
 /// AppModalRouteObserver

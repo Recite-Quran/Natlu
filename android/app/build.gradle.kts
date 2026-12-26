@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -31,7 +32,7 @@ android {
 
     defaultConfig {
         applicationId = "com.recitequran.app"
-        minSdk = maxOf(flutter.minSdkVersion, 26)
+        minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -83,6 +84,15 @@ android {
 
     androidResources {
         noCompress += listOf("onnx", "txt", "json", "npy")
+    }
+}
+
+// Without the key a release would use the offline engine on every phone.
+gradle.taskGraph.whenReady {
+    val defines = (findProperty("dart-defines") as String? ?: "").split(",")
+        .map { String(Base64.getDecoder().decode(it)) }
+    check(!hasTask(":app:compileFlutterBuildRelease") || defines.any { it.startsWith("QURANLAB_KEY=qlk_") }) {
+        "No QURANLAB_KEY: build with --dart-define-from-file=quranlab.json"
     }
 }
 

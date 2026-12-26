@@ -23,7 +23,8 @@ import 'l10n/l10n.dart';
 import 'mushaf/mushaf_provider.dart';
 import 'ui/design/app_theme.dart';
 
-void main() {
+void main([List<String> args = const []]) {
+  PlatformCapabilities.readStartArguments(args);
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
