@@ -9,10 +9,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- For MaglisReminder, an ordinary notification: needs no Play Console declaration. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- TODO(playstore-fgs): Temporarily disabled until foreground service declarations & videos are submitted.
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- TODO(playstore-fgs): Temporarily disabled until microphone FGS declaration & video are submitted.
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     -->
 
     <!-- Mark hardware features as optional so Google Play does not drop devices without Bluetooth or Camera -->
@@ -79,10 +79,11 @@
 
         <receiver android:name=".MaglisReminder" android:exported="false" />
 
-        <!-- TODO(playstore-fgs): Temporarily disabled until foreground service declarations & videos are submitted.
+        <!-- TODO(playstore-fgs): Temporarily disabled until microphone FGS declaration & video are submitted.
         <service android:name=".MaglisCallService"
             android:foregroundServiceType="microphone"
             android:exported="false" />
+        -->
 
         <service android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
@@ -98,7 +99,6 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
-        -->
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

@@ -34,9 +34,7 @@ class QuranAudioHandler extends BaseAudioHandler
   /// Safe to call multiple times concurrently; executes only once.
   static Future<void> ensureInitialized() {
     if (_isServiceInitialized) return Future<void>.value();
-    // TODO(playstore-fgs): Temporarily skipped on Android while FOREGROUND_SERVICE_MEDIA_PLAYBACK
-    // is removed for Play Store update; restore (!Platform.isAndroid && !Platform.isIOS) next update.
-    if (kIsWeb || !Platform.isIOS) {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) {
       return Future<void>.value();
     }
     return _initFuture ??= _doInitialize().whenComplete(() {
