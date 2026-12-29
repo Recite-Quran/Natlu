@@ -752,7 +752,7 @@ void main() {
         final gate = Completer<void>();
         final app = _App(primary: (_) => FakeEngine(initGate: gate));
         unawaited(app.engine.warmUp());
-        time.elapse(const Duration(seconds: 2));
+        time.elapse(const Duration(seconds: 5));
         expect(app.fallbacks, isEmpty);
         time.elapse(const Duration(seconds: 2));
         expect(app.fallbacks.single.isInitialized, isTrue);

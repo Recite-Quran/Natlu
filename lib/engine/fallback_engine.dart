@@ -54,7 +54,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   final DateTime Function() _clock;
 
   /// Fallback is loaded beside a Primary that takes longer than this to open.
-  static const Duration _fallbackHeadStart = Duration(seconds: 3);
+  /// Kept above typical slow-phone warm reopens (~4 s on mid-range Android) so
+  /// a healthy Primary does not trigger a wasted Fallback CPU/RAM spike.
+  static const Duration _fallbackHeadStart = Duration(seconds: 6);
 
   /// After Quran Lab refused this app a download cannot succeed, so the user
   /// is not asked for one during this time (or until the app restarts).

@@ -100,6 +100,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        voiceHandler.removeCallbacksAndMessages(null)
         if (awake.isHeld) awake.release()
         try {
             unregisterReceiver(screenReceiver)
@@ -108,13 +109,37 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        // audio_service looks for the app's engine under this name. Without it, it
-        // starts a second one, which runs the whole app again, unseen.
-        FlutterEngineCache.getInstance().put(AudioServicePlugin.getFlutterEngineId(), flutterEngine)
-        super.configureFlutterEngine(flutterEngine)
+    private var playstoreChannel: MethodChannel? = null
+    private var lifecycleChannel: MethodChannel? = null
+    private var maglisChannel: MethodChannel? = null
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+    /**
+     * Reuse the single process-wide FlutterEngine across double-BACK relaunches.
+     * Destroying and recreating the engine per Activity leaked ~100 MB (Primary's
+     * native model plus Flutter's font/shader assets) on every reopen while Android
+     * kept the process alive, and caused a 1.7 s reopen and detached-JNI warnings.
+     */
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        FlutterEngineCache.getInstance().get(AudioServicePlugin.getFlutterEngineId())
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        val engines = FlutterEngineCache.getInstance()
+        val id = AudioServicePlugin.getFlutterEngineId()
+        val isNewEngine = engines.get(id) !== flutterEngine
+        if (isNewEngine) {
+            // audio_service looks for the app's engine under this name. Without it, it
+            // starts a second one, which runs the whole app again, unseen.
+            engines.put(id, flutterEngine)
+            super.configureFlutterEngine(flutterEngine)
+        }
+
+        channelOwners[flutterEngine] = this
+
+        val playstore = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        playstoreChannel = playstore
+        playstore.setMethodCallHandler { call, result ->
             if (call.method == "isPlayStoreInstalled") {
                 Thread {
                     val isInstalled = isPackageInstalled("com.android.vending")
@@ -127,7 +152,9 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LIFECYCLE_CHANNEL).setMethodCallHandler { call, result ->
+        val lifecycle = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LIFECYCLE_CHANNEL)
+        lifecycleChannel = lifecycle
+        lifecycle.setMethodCallHandler { call, result ->
             if (call.method == "isScreenOffOrLocked") {
                 val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -144,9 +171,10 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        val maglisChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MAGLIS_SERVICE_CHANNEL)
-        MaglisReminder.onLeave = { maglisChannel.invokeMethod("leave", null) }
-        maglisChannel.setMethodCallHandler { call, result ->
+        val maglis = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MAGLIS_SERVICE_CHANNEL)
+        maglisChannel = maglis
+        MaglisReminder.onLeave = { maglis.invokeMethod("leave", null) }
+        maglis.setMethodCallHandler { call, result ->
             when (call.method) {
                 "showReminder" -> {
                     MaglisReminder.show(
@@ -225,14 +253,22 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        // Unless a new activity has already put its own engine there.
-        val engines = FlutterEngineCache.getInstance()
-        val name = AudioServicePlugin.getFlutterEngineId()
-        if (engines.get(name) === flutterEngine) {
-            engines.remove(name)
-            MaglisReminder.onLeave = null
+        // Only clear handlers if a newer MainActivity has not already taken over
+        // the cached engine; never evict the cached engine while the process lives.
+        if (channelOwners[flutterEngine] === this) {
+            playstoreChannel?.setMethodCallHandler(null)
+            lifecycleChannel?.setMethodCallHandler(null)
+            maglisChannel?.setMethodCallHandler(null)
+            channelOwners.remove(flutterEngine)
         }
+        playstoreChannel = null
+        lifecycleChannel = null
+        maglisChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    companion object {
+        private val channelOwners = java.util.WeakHashMap<FlutterEngine, MainActivity>()
     }
 
     private val voiceHandler = Handler(Looper.getMainLooper())
