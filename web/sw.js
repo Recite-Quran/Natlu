@@ -96,7 +96,6 @@ async function install() {
       await cache.put(file, res);
     }));
   }
-  await Promise.allSettled(QURANLAB_LOADER_URLS.map((url) => keepLoader(cache, url)));
   await self.skipWaiting();
 }
 
@@ -104,6 +103,10 @@ async function activate() {
   const names = await caches.keys();
   await Promise.all(names.filter((name) => name !== CACHE_NAME && name !== AUDIO_CACHE_NAME).map((name) => caches.delete(name)));
   await self.clients.claim();
+  // Warm Quran Lab's cross-origin loaders after claiming clients so a slow or
+  // dead host never delays activating a new release.
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.allSettled(QURANLAB_LOADER_URLS.map((url) => keepLoader(cache, url)));
 }
 
 self.addEventListener('install', (event) => event.waitUntil(install()));

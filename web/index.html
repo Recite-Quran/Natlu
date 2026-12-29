@@ -404,18 +404,65 @@
         return null;
       };
 
-      // Flutter starts at once; its first frame takes over from the splash.
-      // Only then is the site kept for the next start, or its next release
-      // fetched: neither may slow this one down.
+      // Returning users with an active SW check for a new release immediately
+      // (a single tiny sw.js request) and switch over via controllerchange.
+      // First-time visitors register after the first frame so precaching never
+      // competes with initial startup.
+      const hadController = !!navigator.serviceWorker?.controller;
+      const pageStart = Date.now();
+      let swRegistered = false;
+
+      function registerServiceWorker() {
+        if (swRegistered || !navigator.serviceWorker) return;
+        swRegistered = true;
+
+        let reloading = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!hadController || reloading) return;
+          const now = Date.now();
+          const lastReload = Number(sessionStorage.getItem('sw_auto_reloaded_at') || 0);
+          // Auto-reload when the update lands during initial load so opening or
+          // refreshing the site immediately shows the latest release.
+          if (now - pageStart < 15000 && now - lastReload > 30000) {
+            reloading = true;
+            sessionStorage.setItem('sw_auto_reloaded_at', String(now));
+            window.location.reload();
+            return;
+          }
+          // Otherwise show a non-intrusive prompt instead of interrupting an
+          // active recitation or meeting.
+          const banner = document.getElementById('pwa-update-banner');
+          if (banner) {
+            banner.style.display = 'block';
+            const btn = document.getElementById('pwa-update-btn');
+            const close = document.getElementById('pwa-update-close-btn');
+            if (btn) btn.onclick = () => { reloading = true; window.location.reload(); };
+            if (close) close.onclick = () => { banner.style.display = 'none'; };
+          }
+        });
+
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+          .then((reg) => {
+            const checkUpdate = () => {
+              if (navigator.onLine) reg.update().catch(() => {});
+            };
+            checkUpdate();
+            document.addEventListener('visibilitychange', () => {
+              if (document.visibilityState === 'visible') checkUpdate();
+            });
+          })
+          .catch((err) => console.warn('[PWA] ServiceWorker error:', err));
+      }
+
+      if (hadController) registerServiceWorker();
+
       let started = false;
       window.bootFlutterApp();
       window.addEventListener('flutter-first-frame', () => {
         started = true;
         sessionStorage.removeItem('start_repaired');
         document.getElementById('splash')?.remove();
-        navigator.serviceWorker?.register('sw.js')
-          .then((reg) => { if (navigator.onLine) reg.update().catch(() => {}); })
-          .catch((err) => console.warn('[PWA] ServiceWorker error:', err));
+        registerServiceWorker();
       }, { once: true });
 
       window.clearAppCacheAndReload = async function () {
@@ -448,6 +495,22 @@
     <p>القرآن<br><span>العظيم</span></p>
     <i></i>
     <small>وما أسألكم عليه من أجر<br>إن أجري إلا على رب العالمين</small>
+  </div>
+
+  <!-- Service Worker Update Banner (shown if an update arrives mid-session) -->
+  <div id="pwa-update-banner" class="pwa-banner" style="display: none;">
+    <div class="pwa-banner-content">
+      <img src="icons/Icon-192.png" alt="App Icon" class="pwa-icon" />
+      <div class="pwa-text">
+        <div class="pwa-title-ar">يتوفر تحديث جديد للتطبيق</div>
+        <div class="pwa-subtitle">اضغط لتحديث التطبيق إلى أحدث إصدار</div>
+        <div class="pwa-subtitle-en">A new version is available</div>
+      </div>
+      <div class="pwa-actions">
+        <button id="pwa-update-btn" class="pwa-btn">تحديث • Update</button>
+        <button id="pwa-update-close-btn" class="pwa-close-btn" aria-label="Close">✕</button>
+      </div>
+    </div>
   </div>
 
   <!-- Chromium / Android PWA Install Banner -->
