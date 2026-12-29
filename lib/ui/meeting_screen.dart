@@ -65,14 +65,12 @@ class _MeetingScreenState extends State<MeetingScreen> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           final maglis = MaglisController.instance;
-          if (!maglis.inSession) {
-            if (!PlatformCapabilities.isWeb) {
-              // On Web, browsers block WebRTC mic capture & remote audio autoplay
-              // until a real user gesture; pre-fill the code and let the user tap Join.
-              unawaited(_joinFromLink(extracted));
-            }
-          } else if (maglis.roomCode != extracted) {
-            _showToast(context.l10n.meetingAlreadyInOther);
+          // On Web, browsers block WebRTC mic capture & remote audio autoplay
+          // until a real user gesture; pre-fill the code and let the user tap Join.
+          if (PlatformCapabilities.isWeb) return;
+          // Another meeting is left only once this one is found.
+          if (!maglis.inSession || maglis.roomCode != extracted) {
+            unawaited(_joinFromLink(extracted));
           }
         });
       }
@@ -116,17 +114,22 @@ class _MeetingScreenState extends State<MeetingScreen> {
   /// The link opened last is the one meant, also while another is being tried.
   Future<void> _joinFromLink(String code) async {
     await MaglisController.instance.cancelStart(code: code);
-    if (mounted) await _join();
+    if (!mounted) return;
+    // Straight to the Mushaf of the meeting, with nothing left to close.
+    if (await _join() && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+      _close();
+    }
   }
 
-  Future<void> _join() async {
+  /// Whether the meeting was entered.
+  Future<bool> _join() async {
     final maglis = MaglisController.instance;
-    if (maglis.isStarting) return;
+    if (maglis.isStarting) return false;
     final code = extractMeetingCode(_codeCtrl.text) ?? _codeCtrl.text.trim();
     if (code.length != 5) {
       _codeFocus.requestFocus();
       _showToast(context.l10n.meetingEnterCode);
-      return;
+      return false;
     }
     if (_codeCtrl.text != code) {
       _codeCtrl.text = code;
@@ -140,7 +143,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
       surah: app.lastSurah,
       ayah: app.lastAyah,
     );
-    if (!mounted) return;
+    if (!mounted) return false;
     if (result == MaglisJoinResult.success) {
       unawaited(HapticFeedback.mediumImpact());
     } else {
@@ -151,6 +154,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
       };
       _showToast(msg);
     }
+    return result == MaglisJoinResult.success;
   }
 
   Future<void> _pasteCode() async {

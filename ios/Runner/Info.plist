@@ -66,6 +66,9 @@
 			</array>
 		</dict>
 	</array>
+	<!-- app_links reads the meeting links; Flutter would take them first. -->
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
