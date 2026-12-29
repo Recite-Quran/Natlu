@@ -39,8 +39,6 @@ class TrackingScreen extends StatefulWidget {
   final void Function(int surah, int ayah) onReciteAgain;
   final bool isLoadingEngine;
 
-  /// The take goes on, but on an engine that may still have to load.
-  final bool isChangingEngine;
   final ValueListenable<bool>? isVoiceSearchLoading;
   final ValueListenable<VoiceSearchResult?>? voiceSearchResultNotifier;
   final void Function(int surah, int ayah)? onSelectVoiceCandidate;
@@ -61,7 +59,6 @@ class TrackingScreen extends StatefulWidget {
     required this.onVoiceSearchCancel,
     required this.onReciteAgain,
     this.isLoadingEngine = false,
-    this.isChangingEngine = false,
     this.isVoiceSearchLoading,
     required this.onClearBuffer,
   });
@@ -472,8 +469,7 @@ class _TrackingScreenState extends State<TrackingScreen>
               valueListenable: _isAutoScrolling,
               child: Positioned.fill(child: _buildVerseContent(c, app)),
               builder: (context, isAutoScrolling, verseContentChild) {
-                final bool isEngineBusy =
-                    widget.isLoadingEngine || widget.isChangingEngine;
+                final bool isEngineBusy = widget.isLoadingEngine;
                 return Stack(
                   fit: StackFit.expand,
                   children: [

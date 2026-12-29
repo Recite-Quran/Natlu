@@ -141,7 +141,7 @@ void main() {
     }
   });
 
-  inApp('after Later, two takes start before the question returns', (
+  inApp('after Later, the question comes at every second take', (
     tester,
   ) async {
     bool take() => app.asksForModel(isTake: true);
@@ -149,9 +149,29 @@ void main() {
       expect(take(), isTrue);
       app.postponeModelQuestion();
       expect(app.asksForModel(isTake: false), isFalse, reason: 'a search');
-      expect([take(), take()], [false, false]);
+      expect(take(), isFalse);
     }
     expect(take(), isTrue);
+  });
+
+  inApp('the note about weaker listening comes every second time, briefly', (
+    tester,
+  ) async {
+    for (final isShown in [true, false, true]) {
+      app.showWeakerListeningBanner();
+      expect(app.isBannerVisible, isShown);
+      await wait(tester, 6500);
+      expect(app.isBannerVisible, isFalse);
+    }
+    // Never over a more important one, and that does not cost it its turn.
+    app.showWeakerListeningBanner();
+    app.showEngineSetupErrorBanner();
+    final important = app.currentBanner;
+    app.showWeakerListeningBanner();
+    expect(app.currentBanner, important);
+    app.dismissBanner();
+    app.showWeakerListeningBanner();
+    expect(app.isBannerVisible, isTrue);
   });
 
   inApp('the scroll speeds are what they say', (tester) async {
@@ -399,15 +419,46 @@ void main() {
     });
   }
 
+  inApp('an engine that fails stops the recording, and a press starts again', (
+    tester,
+  ) async {
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    expect(screen(tester).isRecording, isTrue);
+    engine.fail(StateError('broken'));
+    await wait(tester);
+    expect(screen(tester).isRecording, isFalse);
+    expect(mic.isOpen, isFalse);
+    expect(app.currentBanner?.id, 'recitation_stopped');
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    expect(screen(tester).isRecording, isTrue);
+    expect(mic.isOpen, isTrue);
+    screen(tester).onToggleRecord();
+    await wait(tester);
+  });
+
+  inApp('an engine that fails while the microphone opens stops too', (
+    tester,
+  ) async {
+    final gate = mic.gate = Completer<void>();
+    screen(tester).onToggleRecord();
+    await wait(tester);
+    engine.fail(StateError('broken'));
+    await wait(tester);
+    gate.complete();
+    await wait(tester);
+    expect(screen(tester).isRecording, isFalse);
+    expect(mic.isOpen, isFalse);
+  });
+
   inApp('an engine that fails closes a starting voice search', (tester) async {
     final gate = engine.searchGate = Completer();
     screen(tester).onVoiceSearchToggle();
     await wait(tester);
     expect(screen(tester).isVoiceSearching, isTrue);
-    for (int i = 0; i < 2; i++) {
-      engine.fail(StateError('broken')); // The first one is replaced unnoticed.
-      await wait(tester);
-    }
+    engine.fail(StateError('broken'));
+    await wait(tester);
     expect(screen(tester).isVoiceSearching, isFalse);
     gate.complete();
     await wait(tester);

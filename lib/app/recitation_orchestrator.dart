@@ -183,14 +183,14 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     );
     AppState.instance.setUsingFallback(_engine.isUsingFallback);
     AppState.instance.canCheckQalqalah = () => _engine.canCheckQalqalah;
-    _engine.handovers.addListener(_onHandover);
     _engineErrorSub = _engine.onEngineError.listen((err) {
       if (!mounted) return;
       _resetActiveCaptureOnEngineError();
-      if (err is TajweedError) {
+      if (err is TajweedError &&
+          PrimaryFailure.of(err) == PrimaryFailure.microphone) {
         AppState.instance.showSdkErrorBanner(err);
       } else {
-        AppState.instance.showEngineSetupErrorBanner();
+        AppState.instance.showRecitationStoppedBanner();
       }
     });
     _voiceSearchLoadingSub = _engine.onSearchLoadingChanged.listen((loading) {
@@ -369,11 +369,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   void _onTajweedConfigChanged() {
     _engine.updateTajweedConfig(AppState.instance.tajweedConfig);
     _engine.updateConfig(AppState.instance.trackerConfig);
-  }
-
-  /// Another engine takes over a running take, which may have to load first.
-  void _onHandover() {
-    if (mounted) setState(() {});
   }
 
   void _onForceFallback() =>
@@ -632,7 +627,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
     _voiceSearchLoadingNotifier.dispose();
     _voiceSearchResultNotifier.dispose();
     _transcriptionSub?.cancel();
-    _engine.handovers.removeListener(_onHandover);
     unawaited(_audio.dispose());
     _ctrl?.dispose();
     _engine.destroy();
@@ -798,7 +792,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   /// Readies the best engine available right now (see
   /// [FallbackRecitationEngine.prepareForCapture]) and syncs its tracker.
   Future<bool> _ensureEngineReady() async {
-    if (!_engine.isInitialized && mounted) {
+    if ((!_engine.isInitialized || _engine.mayWaitForPrimary) && mounted) {
       setState(() => _isEngineLoading = true);
     }
     _wantsModel = false;
@@ -851,7 +845,7 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
   }
 
   void _resetActiveCaptureOnEngineError() {
-    if (!_isRecording && !_isVoiceSearching) return;
+    if (!_isRecording && !_isVoiceSearching && !_isStartingRecording) return;
     if (_isVoiceSearching) {
       _isVoiceSearching = _isVoiceSearchPaused = false;
       _voiceSearchCancelRequested = true; // It may still be starting.
@@ -1069,6 +1063,9 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
           MistakeLog.instance.clear();
           _setRecording(true);
           _tellIfModelIsMissing();
+          if (_engine.isWeakerThanUsual && !_wantsModel) {
+            AppState.instance.showWeakerListeningBanner();
+          }
           _handsFree!.sync();
           await _startAudioRecordingStream();
           if (_isRecording) _teacherLink!.begin();
@@ -1307,7 +1304,6 @@ class _RecitationOrchestratorState extends State<RecitationOrchestrator>
       repository: _repo,
       isRecording: _isRecording,
       isLoadingEngine: _isEngineLoading,
-      isChangingEngine: _isRecording && _engine.handovers.value > 0,
       isVoiceSearching: _isVoiceSearching,
       voiceSearchResultNotifier: _voiceSearchResultNotifier,
       onToggleRecord: _toggleRecord,

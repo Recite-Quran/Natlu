@@ -229,6 +229,18 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// The engine failed during a take: the next press chooses one again.
+  void showRecitationStoppedBanner() {
+    showBanner(
+      AppBannerInfo(
+        id: 'recitation_stopped',
+        message: (l) => l.errorRecitationStopped,
+        icon: Icons.mic_off_rounded,
+        customDuration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
   /// The take goes on with the offline engine.
   void showModelDownloadFailedBanner() {
     showBanner(
@@ -238,6 +250,27 @@ class AppState extends ChangeNotifier {
         icon: Icons.cloud_off_rounded,
         isWarning: true,
         customDuration: const Duration(milliseconds: 6000),
+      ),
+    );
+  }
+
+  static const String _weakerListeningId = 'weaker_listening';
+
+  /// The recitation is followed by the weaker engine. Says nothing of engines:
+  /// the reader only needs to know what to expect and whom to ask. Comes every
+  /// second time, so as not to disturb, and never over another message.
+  void showWeakerListeningBanner() {
+    if (currentBanner != null) return;
+    final isShown = !_seenBannerIds.remove(_weakerListeningId);
+    if (isShown) _seenBannerIds.add(_weakerListeningId);
+    unawaited(_saveSeenBanners());
+    if (!isShown) return;
+    showBanner(
+      AppBannerInfo(
+        id: _weakerListeningId,
+        message: (l) => l.weakerListening,
+        icon: Icons.hearing_rounded,
+        customDuration: const Duration(seconds: 6),
       ),
     );
   }
@@ -477,8 +510,9 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('recites_offline', true);
   }
 
-  /// After "Later" the next two takes start without the question.
-  static const int _takesWithoutQuestion = 2;
+  /// After "Later" the next take starts without the question: it comes at every
+  /// second press.
+  static const int _takesWithoutQuestion = 1;
   int _takesUntilModelQuestion = 0;
 
   /// Whether to ask for the model download now. Only a take counts, not a

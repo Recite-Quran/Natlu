@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show sleep;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,7 +70,13 @@ void main() {
               }
             },
             sessionFactory: () {
-              sessions.add(_FakeSdkSession(heads: heads));
+              sessions.add(_FakeSdkSession(
+                heads: heads,
+                // The first one is verify's, which waits for an answer.
+                onPush: sessions.isEmpty
+                    ? () async => sessions.first.emitChunk(0)
+                    : null,
+              ));
               return sessions.last;
             },
           ),
@@ -176,6 +183,103 @@ void main() {
       expect(client.isClosed, isFalse);
       await runner.initialize();
       expect(runner.isInitialized, isTrue);
+    });
+
+    test('one that goes on after the cancel counts once it is whole', () async {
+      // Only Android can stop the transfer itself.
+      for (final (platform, goesOn) in [
+        (TargetPlatform.windows, true),
+        (TargetPlatform.android, false),
+      ]) {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+        final transfer = Completer<void>();
+        final client = _FakeSdkClient(
+          stored: false,
+          onPrefetch: (_) => transfer.future,
+          readyModel: _FakeSdkModel(sessionFactory: () => _FakeSdkSession()),
+        );
+        final runner = AppSdkRunner(
+          apiKey: 'qlk_v1_test',
+          clientFactory: (_, _) async => client,
+        );
+        final cancelled =
+            expectLater(runner.initialize(), throwsA(isA<TajweedError>()));
+        await _until(() => client.prefetches == 1);
+        await runner.cancelPendingDownload();
+        await cancelled;
+        expect(await runner.isModelCached(), isFalse);
+        expect(client.prefetches, goesOn ? 2 : 1);
+        transfer.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(await runner.isModelCached(), goesOn, reason: '$platform');
+        await runner.destroyAsync();
+      }
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('opening a stored model starts no download, also when cancelled', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      for (final cancel in [false, true]) {
+        final opening = Completer<TajweedModel>();
+        var asked = false;
+        final client = _FakeSdkClient(
+          onModel: (_) {
+            asked = true;
+            return opening.future;
+          },
+        );
+        final runner = AppSdkRunner(
+          apiKey: 'qlk_v1_test',
+          clientFactory: (_, _) async => client,
+        );
+        final opened = runner.initialize().then((_) => true, onError: (_) => false);
+        await _until(() => asked);
+        if (cancel) await runner.cancelPendingDownload();
+        opening.complete(_FakeSdkModel(sessionFactory: () => _FakeSdkSession()));
+        expect(await opened, !cancel);
+        expect(client.prefetches, 0);
+        await runner.destroyAsync();
+      }
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('a model with a missing file is downloaded, not opened again', () async {
+      var isMissing = true;
+      final client = _FakeSdkClient(
+        onPrefetch: (_) async => isMissing = false,
+        onModel: (_) async => isMissing
+            ? throw const TajweedError(TajweedErrorCode.modelMissing, 'gone')
+            : _FakeSdkModel(sessionFactory: () => _FakeSdkSession()),
+      );
+      final runner = AppSdkRunner(
+        apiKey: 'qlk_v1_test',
+        clientFactory: (_, _) async => client,
+      );
+      addTearDown(runner.destroyAsync);
+      expect(await runner.isModelCached(), isTrue);
+      await expectLater(runner.initialize(), throwsA(isA<TajweedError>()));
+      expect(await runner.isModelCached(), isFalse);
+      await runner.initialize();
+      expect(client.prefetches, 1);
+    });
+
+    test('damaged files that cannot be removed are not hidden', () async {
+      const busy = TajweedError(TajweedErrorCode.storageFailed, 'busy');
+      for (final failures in [1, 2]) {
+        final client = _FakeSdkClient(removeFailures: List.filled(failures, busy));
+        final runner = AppSdkRunner(
+          apiKey: 'qlk_v1_test',
+          clientFactory: (_, _) async => client,
+        );
+        addTearDown(runner.destroyAsync);
+        final removed = await runner
+            .removeCachedModels()
+            .then((_) => true, onError: (_) => false);
+        expect(removed, failures == 1, reason: 'asked twice, as the SDK says');
+      }
     });
 
     test('one that moves forward is not cut off, with or without a listener', () async {
@@ -317,15 +421,22 @@ void main() {
 
     test('verify passes a working model and throws for a stuck one', () async {
       late _FakeSdkSession session;
-      final (good, _) = await open(() => session = _FakeSdkSession());
+      final (good, _) = await open(
+        () => session = _FakeSdkSession(
+          onPush: () async => session.emitChunk(0),
+        ),
+      );
       await good.verify();
       expect(session.pushedCount, 1);
       expect(session.wasCancelled, isTrue);
-      final (stuck, _) = await open(
-        () => _FakeSdkSession(onPush: () => Completer<void>().future),
-        pushTimeout: const Duration(milliseconds: 80),
-      );
-      await expectLater(stuck.verify(), throwsA(isA<TimeoutException>()));
+      // One takes no audio, the other takes it and never answers.
+      for (final onPush in [() => Completer<void>().future, null]) {
+        final (stuck, _) = await open(
+          () => _FakeSdkSession(onPush: onPush),
+          pushTimeout: const Duration(milliseconds: 80),
+        );
+        await expectLater(stuck.verify(), throwsA(isA<TimeoutException>()));
+      }
     });
   });
 
@@ -352,6 +463,30 @@ void main() {
       await _until(() => sessions.length == 2 && sessions.last.pushedCount == 16);
       expect(sessions.first.wasCancelled, isTrue);
       expect(errors, hasLength(1));
+    });
+
+    test('if that new session is closed at once, nothing of the voice is lost', () async {
+      final sessions = <_FakeSdkSession>[];
+      final (runner, errors) = await open(() {
+        sessions.add(_FakeSdkSession(
+          pushError: sessions.length == 1
+              ? const TajweedError(TajweedErrorCode.sessionClosed, 'closed')
+              : null,
+        ));
+        return sessions.last;
+      });
+      runner.transcribe(Int16List(5120));
+      await _until(() => sessions.isNotEmpty && sessions.last.pushedCount == 1);
+      for (var i = 0; i < 6; i++) {
+        sessions.last.emitChunk(i, speech: i >= 2);
+        await Future<void>.delayed(Duration.zero);
+        if (i == 5) break;
+        runner.transcribe(Int16List(5120));
+        await _until(() => sessions.last.pushedCount == i + 2);
+      }
+      runner.transcribe(Int16List(5120));
+      await _until(() => sessions.length == 3 && sessions.last.pushedCount == 7);
+      expect(errors, isEmpty);
     });
 
     test('a voice the model writes nothing of is given to a new session', () async {
@@ -392,7 +527,12 @@ void main() {
       // The voice, the end of the pause before it, and the newest audio.
       await _until(() => sessions.last.pushedCount == 4 + 2 + 1);
 
-      // It is not tried over and over on a noise.
+      // It is not tried over and over on a noise, though the new session hears
+      // the pause before it again.
+      sessions.last.emitChunk(0);
+      for (var i = 1; i < 7; i++) {
+        sessions.last.emitChunk(i, speech: true);
+      }
       await hear(12);
       expect(sessions, hasLength(2));
 
@@ -425,6 +565,24 @@ void main() {
       expect(sessions.last.pushedCount, 1);
     });
 
+    test('a client that fails to close is closed again', () async {
+      var closes = 0;
+      final runner = AppSdkRunner(
+        apiKey: 'qlk_v1_test',
+        clientFactory: (_, _) async => _FakeSdkClient(
+          onClose: () async {
+            if (++closes == 1) {
+              throw const TajweedError(TajweedErrorCode.engineFailed, 'close');
+            }
+          },
+          readyModel: _FakeSdkModel(sessionFactory: () => _FakeSdkSession()),
+        ),
+      );
+      await runner.initialize();
+      await runner.destroyAsync();
+      expect(closes, 2);
+    });
+
     test('a new client waits until the old one is closed', () async {
       final closing = Completer<void>();
       final first = AppSdkRunner(
@@ -444,6 +602,50 @@ void main() {
       closing.complete();
       await second;
       expect(opened, isTrue);
+    });
+
+    test('a hung client.close fails fast on retries until it completes', () async {
+      final closing = Completer<void>();
+      final first = AppSdkRunner(
+        apiKey: 'qlk_v1_test',
+        closeTimeout: const Duration(milliseconds: 20),
+        clientCreateTimeout: const Duration(milliseconds: 80),
+        clientFactory: (_, _) async => _FakeSdkClient(
+          onClose: () => closing.future,
+          readyModel: _FakeSdkModel(sessionFactory: () => _FakeSdkSession()),
+        ),
+      );
+      await first.initialize();
+      await first.destroyAsync();
+
+      AppSdkRunner makeRetry() => AppSdkRunner(
+            apiKey: 'qlk_v1_test',
+            closeTimeout: const Duration(milliseconds: 20),
+            clientCreateTimeout: const Duration(milliseconds: 80),
+            clientFactory: (_, _) async => _FakeSdkClient(
+              readyModel: _FakeSdkModel(sessionFactory: () => _FakeSdkSession()),
+            ),
+          );
+
+      final retry1 = makeRetry();
+      addTearDown(retry1.destroyAsync);
+      await expectLater(retry1.initialize(), throwsA(isA<TimeoutException>()));
+
+      // Subsequent retry must fail immediately instead of waiting another timeout.
+      final retry2 = makeRetry();
+      addTearDown(retry2.destroyAsync);
+      final fastWatch = Stopwatch()..start();
+      await expectLater(retry2.initialize(), throwsA(isA<TimeoutException>()));
+      fastWatch.stop();
+      expect(fastWatch.elapsedMilliseconds, lessThan(40));
+
+      // Once the hung close finally completes, recovery works automatically.
+      closing.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final retry3 = makeRetry();
+      addTearDown(retry3.destroyAsync);
+      await retry3.initialize();
+      expect(retry3.isInitialized, isTrue);
     });
 
     test('TajweedEnded with cancelled on active epoch allows reopening session cleanly', () async {
@@ -960,13 +1162,23 @@ class _FakeSdkClient implements TajweedClient {
   int prefetches = 0;
   int cancels = 0;
 
+  /// What the next calls to remove the model fail with.
+  final List<Object> _removeFailures;
+
   _FakeSdkClient({
+    List<Object> removeFailures = const [],
     this.onClose,
     this.onModel,
     this.readyModel,
     this.onPrefetch,
     this.stored = true,
-  });
+  }) : _removeFailures = [...removeFailures];
+
+  @override
+  Future<void> removeModels() async {
+    if (_removeFailures.isNotEmpty) throw _removeFailures.removeLast();
+    stored = false;
+  }
 
   @override
   Future<TajweedStorage> storage() async => _FakeSdkStorage(stored);

@@ -82,6 +82,7 @@ class FakeEngine extends RecitationEngine {
   Object? verifyError;
   Object? prepareError;
   Object? searchError;
+  Object? cacheError;
   Future<void> Function()? onFinish;
   Completer<void>? initGate;
   Completer<void>? cacheGate;
@@ -90,7 +91,9 @@ class FakeEngine extends RecitationEngine {
 
   bool initialized = false;
   bool destroyed = false;
+  bool closedClient = false;
   int searches = 0;
+  int finalized = 0;
   int initCalls = 0;
   int cacheChecks = 0;
   int purges = 0;
@@ -187,6 +190,7 @@ class FakeEngine extends RecitationEngine {
   Future<bool> isModelCached() async {
     cacheChecks++;
     await cacheGate?.future;
+    if (cacheError case final e?) throw e;
     return cached;
   }
 
@@ -242,7 +246,7 @@ class FakeEngine extends RecitationEngine {
   void setTarget({required int surah, int? ayah, int wordInAyah = 0}) =>
       target = (surah: surah, ayah: ayah ?? 1, word: wordInAyah);
   @override
-  void finalize() {}
+  void finalize() => finalized++;
   @override
   void updateConfig(TrackerConfig config) => this.config = config;
   @override
@@ -268,6 +272,7 @@ class FakeEngine extends RecitationEngine {
   @override
   Future<void> destroyAsync({bool closeClient = true}) async {
     destroyed = true;
+    closedClient = closeClient;
     await destroyGate?.future;
   }
 

@@ -85,7 +85,8 @@ abstract final class DialogService {
     return await showDialog<bool>(
           context: context,
           barrierColor: barrierColor,
-          barrierDismissible: true,
+          // A tap beside it is no answer.
+          barrierDismissible: false,
           builder: (ctx) => const ModelDownloadDialog(),
         ) ??
         false;

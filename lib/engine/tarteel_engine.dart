@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/platform_utils.dart';
 import 'recitation_engine.dart';
 
 /// Primary recitation engine backed by `quran_tarteel` (`quranlab_tajweedformer`).
@@ -629,17 +630,17 @@ class TarteelRecitationEngine extends RecitationEngine {
 class AppSdkRunner {
   static const Duration _clientCreateTimeout = Duration(seconds: 35);
   static const Duration _storageTimeout = Duration(seconds: 12);
-  // Generous deadlock guard above the native SDK's 30s multi-endpoint connect/
-  // failover window so the SDK finishes retries and returns its typed TajweedError.
-  static const Duration _modelConnectTimeout = Duration(seconds: 45);
-  static const Duration _modelStallTimeout = Duration(seconds: 60);
-  // Opening a model that is on the device reports no progress.
-  static const Duration _modelOpenTimeout = Duration(seconds: 60);
+  // Only for calls that are stuck. The SDK gives each request 30 s, asks for more
+  // than one before a download or an open, and resumes a broken download itself:
+  // cut short, the next attempt would start over.
+  static const Duration _modelConnectTimeout = Duration(seconds: 120);
+  static const Duration _modelStallTimeout = Duration(seconds: 120);
+  static const Duration _modelOpenTimeout = Duration(seconds: 120);
   // A push needs milliseconds. One that takes this long, with no chunk coming
   // out meanwhile either, means the engine is stuck and not just busy.
   static const Duration _pushTimeout = Duration(seconds: 12);
-  // Audio waiting for an engine that answers but cannot keep pace: more than a
-  // whole replay plus a pause just short of [_pushTimeout].
+  // Audio waiting for an engine that answers but cannot keep pace: far more than
+  // a pause just short of [_pushTimeout].
   static const int _maxBacklogSamples = 32 * _sampleRate;
   // The SDK reports a chunk every few hundred ms, in silence too.
   static const int _maxSamplesWithoutChunk = 10 * _sampleRate;
@@ -660,6 +661,7 @@ class AppSdkRunner {
   /// the singleton native `Host.client` / `Host.model`.
   static Future<void> _nativeLifecycleLock = Future<void>.value();
   static Future<void>? _pendingClientClose;
+  static bool _clientCloseStuck = false;
 
   static Future<void> _closeClientSafely(
     TajweedClient client, {
@@ -674,11 +676,14 @@ class AppSdkRunner {
         if (prev != null) {
           await prev.catchError((_) {});
         }
-        await client.close();
+        // The SDK forgets a client only when its close ends without an error, and
+        // until then hands it out again, closed. A second close ends that.
+        await client.close().catchError((Object _) => client.close());
       } catch (_) {
       } finally {
         if (identical(_pendingClientClose, completer.future)) {
           _pendingClientClose = null;
+          _clientCloseStuck = false;
         }
         if (!completer.isCompleted) {
           completer.complete();
@@ -730,6 +735,10 @@ class AppSdkRunner {
   /// Where the last pause ended; null once something was written after it.
   int? _pauseEndMs;
   bool _isDeaf = false;
+
+  /// How much of this session is audio an earlier one wrote nothing of. The
+  /// pause in it does not count again: a noise would start over without end.
+  int _repeatedMs = 0;
   int _writtenTokens = 0;
   int _sessionSamples = 0;
   final ListQueue<({int endMs, Int16List audio})> _heard = ListQueue();
@@ -755,7 +764,7 @@ class AppSdkRunner {
   bool _sawFinalChunk = false;
   bool _endedWithError = false;
   bool _downloadCancelled = false;
-  bool _prefetchStarted = false;
+  bool _isDownloading = false;
   bool _disposed = false;
 
   final StreamController<TranscriptionResult> _transcriptController =
@@ -765,6 +774,7 @@ class AppSdkRunner {
     String apiKey,
     TajweedClientOptions options,
   )? _clientFactory;
+  final Duration _effectiveClientCreateTimeout;
   final Duration _effectiveCloseTimeout;
   final Duration _effectiveModelConnectTimeout;
   final Duration _effectiveModelStallTimeout;
@@ -779,12 +789,15 @@ class AppSdkRunner {
       String apiKey,
       TajweedClientOptions options,
     )? clientFactory,
+    @visibleForTesting Duration? clientCreateTimeout,
     @visibleForTesting Duration? closeTimeout,
     @visibleForTesting Duration? modelConnectTimeout,
     @visibleForTesting Duration? modelStallTimeout,
     @visibleForTesting Duration? modelOpenTimeout,
     @visibleForTesting Duration? pushTimeout,
   })  : _clientFactory = clientFactory,
+        _effectiveClientCreateTimeout =
+            clientCreateTimeout ?? _clientCreateTimeout,
         _effectiveCloseTimeout = closeTimeout ?? _closeTimeout,
         _effectiveModelConnectTimeout =
             modelConnectTimeout ?? _modelConnectTimeout,
@@ -824,11 +837,24 @@ class AppSdkRunner {
   Future<TajweedClient> _ensureClientLocked() async {
     final pendingClose = _pendingClientClose;
     if (pendingClose != null) {
-      await pendingClose.timeout(
-        _clientCreateTimeout,
-        onTimeout: () => throw TimeoutException(
+      // Once a close has already exceeded _effectiveClientCreateTimeout, fail
+      // fast on subsequent retries instead of stalling every attempt for 35 s.
+      // The flag clears automatically if client.close() eventually returns.
+      if (_clientCloseStuck) {
+        throw TimeoutException(
           'Previous TajweedClient close did not finish in time.',
-        ),
+        );
+      }
+      await pendingClose.timeout(
+        _effectiveClientCreateTimeout,
+        onTimeout: () {
+          if (_pendingClientClose != null) {
+            _clientCloseStuck = true;
+          }
+          throw TimeoutException(
+            'Previous TajweedClient close did not finish in time.',
+          );
+        },
       );
     }
     if (_disposed) {
@@ -844,7 +870,7 @@ class AppSdkRunner {
     final client = await (_clientFactory != null
             ? _clientFactory(apiKey, options)
             : TajweedClient.create(apiKey, options: options))
-        .timeout(_clientCreateTimeout);
+        .timeout(_effectiveClientCreateTimeout);
     if (_disposed) {
       await _closeClientSafely(client, closeTimeout: _effectiveCloseTimeout);
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
@@ -864,6 +890,7 @@ class AppSdkRunner {
   static Future<bool> _isWholeModelStored(TajweedClient client) async {
     final storage = await client.storage().timeout(_storageTimeout);
     if (storage.models.isEmpty) return false;
+    if (PlatformCapabilities.isIOS) return true; // It lists only whole builds.
     final prefs = await SharedPreferences.getInstance();
     return !(prefs.getBool(_kDownloadIncomplete) ?? false);
   }
@@ -875,21 +902,25 @@ class AppSdkRunner {
         : prefs.remove(_kDownloadIncomplete));
   }
 
-  /// Removes locally cached SDK model files (e.g. after checksum/integrity
-  /// corruption) so the next recovery attempt starts cleanly.
+  /// Removes damaged model files, so that the next download starts cleanly.
+  /// Throws when they could not be removed: opening them again would only fail.
   Future<void> removeCachedModels() async {
     if (_disposed) return;
-    try {
-      await _withNativeLock(() async {
-        if (_disposed) return;
-        final client = await _ensureClientLocked();
-        _model = null;
-        _decoder = null;
-        _calibratedQalqalahTau = null;
-        _activeTakeRecitedRange = null;
+    await _withNativeLock(() async {
+      if (_disposed) return;
+      final client = await _ensureClientLocked();
+      try {
         await client.removeModels().timeout(_storageTimeout);
-      });
-    } catch (_) {}
+      } on TajweedError catch (e) {
+        if (e.code != TajweedErrorCode.storageFailed) rethrow;
+        // The SDK was still busy with them and asks to be called again.
+        await client.removeModels().timeout(_storageTimeout);
+      }
+      _model = null;
+      _decoder = null;
+      _calibratedQalqalahTau = null;
+      _activeTakeRecitedRange = null;
+    });
   }
 
   /// Ends a running download at once. The SDK keeps what was downloaded and
@@ -897,12 +928,25 @@ class AppSdkRunner {
   Future<void> cancelPendingDownload() async {
     if (_disposed || _model != null) return;
     _downloadCancelled = true;
+    final bool wasDownloading = _isDownloading;
     final pending = _activeModelCompleter;
     if (pending != null && !pending.isCompleted) {
       pending.completeError(_downloadCancelledError);
     }
+    final client = _client;
+    if (client == null) return;
     try {
-      await _client?.cancelDownload().timeout(_effectiveCloseTimeout);
+      await client.cancelDownload().timeout(_effectiveCloseTimeout);
+      // Only Android can stop the transfer. Elsewhere it goes on to its end, and
+      // this joins it to learn when the model is whole.
+      if (wasDownloading && !PlatformCapabilities.isAndroid) {
+        unawaited(
+          client
+              .prefetch()
+              .then((_) => _setDownloadIncomplete(false))
+              .catchError((Object _) {}),
+        );
+      }
     } catch (_) {}
   }
 
@@ -911,7 +955,8 @@ class AppSdkRunner {
     'TajweedFormer model download cancelled by user.',
   );
 
-  /// Pushes a second of silence through a throwaway session.
+  /// Gives a throwaway session two seconds of silence and waits for its first
+  /// answer, which the SDK has for every half second at most.
   Future<void> verify() async {
     final model = _model;
     if (model == null || _disposed) {
@@ -919,10 +964,11 @@ class AppSdkRunner {
     }
     final session = await _openSession(model);
     try {
+      final answer = session.chunks.first..ignore();
       await StallGuard.run(
-        session.pushInt16(Int16List(_sampleRate)),
+        session.pushInt16(Int16List(2 * _sampleRate)).then((_) => answer),
         _effectivePushTimeout,
-        'TajweedFormer took no audio.',
+        'TajweedFormer took no audio or answered nothing.',
       );
     } finally {
       try {
@@ -992,21 +1038,35 @@ class AppSdkRunner {
       final client = await _ensureClientLocked();
       if (!await _isWholeModelStored(client)) {
         await _setDownloadIncomplete(true);
-        await _guardNativeModelCall<void>(
-          client,
-          (onProgress) => client.prefetch(onProgress: onProgress),
-          timeout: _effectiveModelConnectTimeout,
-          onDownloadProgress: onDownloadProgress,
-        );
+        _isDownloading = true;
+        try {
+          await _guardNativeModelCall<void>(
+            client,
+            (onProgress) => client.prefetch(onProgress: onProgress),
+            timeout: _effectiveModelConnectTimeout,
+            onDownloadProgress: onDownloadProgress,
+          );
+        } finally {
+          _isDownloading = false;
+        }
         await _setDownloadIncomplete(false);
       }
-      final model = await _guardNativeModelCall<TajweedModel>(
-        client,
-        (onProgress) => client.model(onProgress: onProgress),
-        timeout: _effectiveModelOpenTimeout,
-        onDownloadProgress: onDownloadProgress,
-        onLateResult: (late) => late.close(),
-      );
+      final TajweedModel model;
+      try {
+        model = await _guardNativeModelCall<TajweedModel>(
+          client,
+          (onProgress) => client.model(onProgress: onProgress),
+          timeout: _effectiveModelOpenTimeout,
+          onDownloadProgress: onDownloadProgress,
+          onLateResult: (late) => late.close(),
+        );
+      } on TajweedError catch (e) {
+        // A file is gone: the next download only fetches what is missing.
+        if (e.code == TajweedErrorCode.modelMissing) {
+          await _setDownloadIncomplete(true);
+        }
+        rethrow;
+      }
       if (_disposed || _downloadCancelled) {
         try {
           await model.close().timeout(_closeTimeout);
@@ -1023,13 +1083,6 @@ class AppSdkRunner {
       );
       _calibratedQalqalahTau = TajweedTakeDecoder.resolveCalibrationProfile(model)
           ?.resolvedQalqalahTau(model.calibration?.defaultPreset);
-      if (_clientFactory == null && !_prefetchStarted) {
-        _prefetchStarted = true;
-        // 4.2.2 client.model() opens cached builds immediately without prefetch;
-        // trigger a non-blocking prefetch so newer server releases stage for
-        // the next start even during short sessions.
-        unawaited(client.prefetch().catchError((_) {}));
-      }
       return model;
     });
   }
@@ -1153,8 +1206,9 @@ class AppSdkRunner {
 
   Future<void> _openPushSessionLocked(
     int cancelEpoch, {
-    bool continues = false,
+    int repeatedMs = 0,
   }) async {
+    final bool continues = repeatedMs > 0;
     final model = _model;
     if (model == null || _disposed || _isDropped(cancelEpoch)) return;
 
@@ -1177,6 +1231,7 @@ class AppSdkRunner {
       ..start();
     _pauseEndMs = null;
     _isDeaf = false;
+    _repeatedMs = repeatedMs;
     _writtenTokens = 0;
     _sessionSamples = 0;
     _heard.clear();
@@ -1321,7 +1376,7 @@ class AppSdkRunner {
   void _followWriting(TajweedChunk chunk) {
     final int tokens = chunk.decoded.tokens.length;
     if (!chunk.speech) {
-      _pauseEndMs = chunk.endMs;
+      if (chunk.endMs > _repeatedMs) _pauseEndMs = chunk.endMs;
     } else if (tokens > _writtenTokens) {
       _pauseEndMs = null;
     }
@@ -1398,6 +1453,7 @@ class AppSdkRunner {
               throw TimeoutException('TajweedFormer cannot keep pace.');
             }
             var again = const <Int16List>[];
+            var repeatedMs = 0;
             final written = _written;
             if (_isDeaf &&
                 _session != null &&
@@ -1405,6 +1461,7 @@ class AppSdkRunner {
                 pushEpoch == _cancelEpoch) {
               again = [for (final heard in _heard) heard.audio];
               final samples = again.fold(0, (sum, audio) => sum + audio.length);
+              repeatedMs = samples * 1000 ~/ _sampleRate;
               _earlier = (
                 result: written,
                 startMs: (_earlier?.startMs ?? 0) +
@@ -1417,7 +1474,7 @@ class AppSdkRunner {
                 try {
                   await _openPushSessionLocked(
                     pushEpoch,
-                    continues: again.isNotEmpty,
+                    repeatedMs: repeatedMs,
                   );
                   break;
                 } on TajweedError catch (e) {
@@ -1459,13 +1516,18 @@ class AppSdkRunner {
                   !_endedWithError &&
                   !_disposed) {
                 _session = null;
-                await _openPushSessionLocked(pushEpoch);
+                await _openPushSessionLocked(
+                  pushEpoch,
+                  repeatedMs: repeatedMs,
+                );
                 final reopened = _session;
                 if (reopened != null &&
                     !_isDropped(pushEpoch) &&
                     !_endedWithError &&
                     !_disposed) {
-                  await _push(reopened, audioChunk);
+                  for (final audio in [...again, audioChunk]) {
+                    await _push(reopened, audio);
+                  }
                 }
               } else {
                 rethrow;

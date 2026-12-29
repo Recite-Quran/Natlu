@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -11,18 +10,14 @@ import 'recitation_engine.dart';
 /// Runs recitation on Primary ([TarteelRecitationEngine]) whenever it works and
 /// on the offline Fallback ([LegacyRecitationEngine]) whenever it does not.
 ///
-/// The rules, in both directions:
-/// - A take never waits for Primary once Fallback can serve it. While neither
-///   is loaded Primary gets [primaryHeadStart], then the first one ready starts.
-/// - A Primary that only tripped is started again once, unnoticed. Any other
-///   failure, or a second one, moves to Fallback. A Fallback that breaks is
-///   replaced once as well. Each time the audio that got no answer is replayed,
-///   so the reciter just goes on.
-/// - Audio never goes to an engine that is not ready, and an engine that stops
-///   answering counts as failed: a take either works or ends with an error.
-/// - Nothing remembers a failure as a reason to avoid Primary. While on
-///   Fallback it is tried again in the background at app start, on resume, at
-///   every record press and after every take, and takes over once it works.
+/// The Record button decides, and nothing changes during a take:
+/// - Every press tries Primary first and waits for it, up to
+///   [primaryOpenLimit]. Only when it fails or is not open by then does the take
+///   start on Fallback.
+/// - An engine that fails during a take ends it with an error, and the next
+///   press starts over.
+/// - After a take and when the app is opened again Primary is tried too, so that
+///   the next press need not wait.
 /// - A missing model is only downloaded after the user agreed. They are asked
 ///   again at each record press until the model is there.
 class FallbackRecitationEngine extends RecitationEngine {
@@ -36,8 +31,9 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// it is a download that needs the user's consent too).
   final bool hasBundledFallback;
 
-  /// How long a record press waits for a Primary that is still opening.
-  final Duration primaryHeadStart;
+  /// How long a record press waits for a Primary that is still opening. Fallback
+  /// itself needs up to 9 s to load on a slow phone.
+  final Duration primaryOpenLimit;
 
   /// How long a press waits, when no engine is on the device, to learn whether
   /// Primary is. On the web an unreachable Quran Lab takes over 20 s to say so.
@@ -57,30 +53,16 @@ class FallbackRecitationEngine extends RecitationEngine {
       _fallbackFactory;
   final DateTime Function() _clock;
 
-  static const int _sampleRate = 16000;
-
-  /// Audio kept for a replay: more than the 12 s a stuck Primary needs to be
-  /// noticed, plus the word it was working on.
-  static const int _maxReplaySamples = 16 * _sampleRate;
-
-  /// A placed word is reported a moment after it was spoken.
-  static const int _wordOverlapSamples = 3 * _sampleRate ~/ 2;
+  /// Fallback is loaded beside a Primary that takes longer than this to open.
+  static const Duration _fallbackHeadStart = Duration(seconds: 3);
 
   /// After Quran Lab refused this app a download cannot succeed, so the user
   /// is not asked for one during this time (or until the app restarts).
   static const Duration _refusalQuietTime = Duration(hours: 1);
 
-  /// An engine that fails again this soon after a new start is really broken.
-  static const Duration _restartInterval = Duration(minutes: 1);
-
-  /// New audio a restarted Primary may leave unanswered. It reports a chunk
-  /// every few hundred ms, in silence too.
-  static const int _maxUnansweredSamples = 5 * _sampleRate;
-
   TrackerConfig _config;
   bool _isTajweed;
-  ({int surah, int ayah, int word}) _position = (surah: 1, ayah: 1, word: 0);
-  PageAnchorScope? _anchorScope;
+  ({int surah, int ayah}) _position = (surah: 1, ayah: 1);
 
   late RecitationEngine _active;
   RecitationEngine? _primary;
@@ -95,6 +77,8 @@ class FallbackRecitationEngine extends RecitationEngine {
   /// The last take ending: its final words may still come from the engine.
   Future<void> _finishing = Future<void>.value();
   RecitationEngine? _downloading;
+  Completer<void>? _openingWaitCancel;
+  bool _waitingForOpeningAfterConsent = false;
   bool _downloadCancelled = false;
 
   /// Whether the model is on the device; null until Primary was asked.
@@ -103,23 +87,11 @@ class FallbackRecitationEngine extends RecitationEngine {
   bool _verifyPrimary = false;
   DateTime? _refusedAt;
 
-  /// While above zero, audio is only kept for the engine that is taking over.
-  final ValueNotifier<int> handovers = ValueNotifier(0);
-
-  /// When the active engine was started again after a failure.
-  DateTime? _restartedAt;
-  bool _restarting = false;
-
-  /// Audio a restarted Primary has not answered yet; null once it did.
-  int? _unansweredSamples;
-
-  bool _takeHasWords = false;
+  /// The running take ended with an error; what still comes of it is ignored.
+  bool _takeBroke = false;
   bool _inVoiceSearch = false;
   bool _forceFallback = false;
   bool _disposed = false;
-
-  final ListQueue<Int16List> _replay = ListQueue<Int16List>();
-  int _replaySamples = 0;
 
   final _transcriptCtrl = StreamController<Transcript>.broadcast();
   final _eventCtrl = StreamController<EngineEvent>.broadcast();
@@ -140,7 +112,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     this.ignoreSearchPrefixes = const [],
     Future<bool> Function()? isOnlineCheck,
     bool? hasBundledFallback,
-    this.primaryHeadStart = const Duration(milliseconds: 1500),
+    this.primaryOpenLimit = const Duration(seconds: 10),
     this.primaryAnswerLimit = const Duration(seconds: 8),
     this.loadTimeout = const Duration(seconds: 30),
     RecitationEngine Function(TrackerConfig config, bool isTajweed)?
@@ -166,11 +138,22 @@ class FallbackRecitationEngine extends RecitationEngine {
       PlatformCapabilities.hasMainEngine && apiKey.trim().isNotEmpty;
   bool get isUsingFallback => identical(_active, _fallback);
 
+  /// Whether takes are followed less well than this device could. Not while the
+  /// download is still to be offered: that is the answer then. Nor when Fallback
+  /// was asked for.
+  bool get isWeakerThanUsual =>
+      isUsingFallback &&
+      isPrimaryConfigured &&
+      !_forceFallback &&
+      !_shouldOfferDownload;
+
   @override
   bool get canCheckQalqalah => _primary?.canCheckQalqalah ?? true;
 
-  /// Whether a model download the user agreed to is running.
-  bool get isDownloading => _downloading != null;
+  /// Whether a model download the user agreed to is running, or waiting for
+  /// Primary's slow startup check to answer right after consent.
+  bool get isDownloading =>
+      _downloading != null || _waitingForOpeningAfterConsent;
 
   /// Whether Primary passed a whole attempt and can take audio.
   bool get _primaryReady =>
@@ -178,19 +161,11 @@ class FallbackRecitationEngine extends RecitationEngine {
       _primaryAttempt == null &&
       (_primary?.isInitialized ?? false);
 
-  bool get _handingOver => handovers.value > 0;
+  /// Whether the next press may have to wait for Primary to open.
+  bool get mayWaitForPrimary =>
+      isUsingFallback && isPrimaryConfigured && !_forceFallback;
 
-  bool get _isBusy =>
-      _preparing != null ||
-      _handingOver ||
-      _capturing;
-
-  bool get _capturing => _inVoiceSearch || isCaptureActive();
-
-  bool get _mayRestart {
-    final at = _restartedAt;
-    return at == null || _clock().difference(at) >= _restartInterval;
-  }
+  bool get _isBusy => _preparing != null || _inVoiceSearch || isCaptureActive();
 
   bool get _refusedRecently {
     final at = _refusedAt;
@@ -226,6 +201,11 @@ class FallbackRecitationEngine extends RecitationEngine {
   static void _log(String message) {
     if (kDebugMode) debugPrint('[RecitationEngine] $message');
   }
+
+  /// Printed in release builds too, where main() silences everything else:
+  /// without it a Fallback on a user's phone cannot be explained.
+  static void _report(String message) =>
+      Zone.root.print('[RecitationEngine] $message');
 
   // ── Engines ──
 
@@ -265,36 +245,17 @@ class FallbackRecitationEngine extends RecitationEngine {
     }
     _subs.clear();
     _active = engine;
-    _unansweredSamples = null;
     _subs.addAll([
-      engine.onTranscript.listen((t) {
-        _unansweredSamples = null;
-        _transcriptCtrl.add(t);
-      }),
-      engine.onRecitationEvent.listen((e) {
-        _trackPosition(e);
-        _eventCtrl.add(e);
-      }),
-      engine.onPageAnchored.listen((e) {
-        _anchorScope = null;
-        _position = (surah: e.surah, ayah: e.ayah, word: e.wordInAyah);
-        _pageAnchorCtrl.add(e);
-      }),
+      engine.onTranscript.listen(_transcriptCtrl.add),
+      engine.onRecitationEvent.listen(_eventCtrl.add),
+      engine.onPageAnchored.listen(_pageAnchorCtrl.add),
       engine.onSearchLoadingChanged.listen(_searchLoadingCtrl.add),
       engine.onSearchResult.listen(_searchResultCtrl.add),
       engine.onEngineError.listen((e) => _onActiveError(engine, e)),
     ]);
     if (!isFirst && wasFallback != isUsingFallback) {
-      _restartedAt = null;
       onEngineModeChanged?.call(isUsingFallback, reason);
     }
-  }
-
-  void _trackPosition(EngineEvent e) {
-    if (e is! WordPlaced) return;
-    _position = (surah: e.surah, ayah: e.ayah, word: e.wordInAyah);
-    _takeHasWords = true;
-    if (!_handingOver) _trimReplay(_wordOverlapSamples);
   }
 
   Future<T> _enqueueSwitch<T>(Future<T> Function() action) {
@@ -316,28 +277,6 @@ class FallbackRecitationEngine extends RecitationEngine {
       config: _config,
       isTajweed: _isTajweed,
     );
-  }
-
-  /// Puts the prepared [engine] to work where the take stands now, with the
-  /// audio the previous engine did not answer for.
-  Future<void> _continueTakeOn(RecitationEngine engine) async {
-    final scope = _anchorScope;
-    if (_inVoiceSearch) {
-      await engine.startSearch();
-      engine.resetBuffer();
-    } else if (scope != null) {
-      engine.armPageAnchor(scope);
-      engine.resetBuffer();
-    } else {
-      engine.setTarget(
-        surah: _position.surah,
-        ayah: _position.ayah,
-        wordInAyah: _position.word,
-      );
-    }
-    for (final chunk in _replay) {
-      engine.transcribe(chunk);
-    }
   }
 
   // ── Primary: try, promote, fail ──
@@ -364,10 +303,30 @@ class FallbackRecitationEngine extends RecitationEngine {
       );
     }
     if (_primaryReady) return Future<bool>.value(true);
+    final watch = Stopwatch()..start();
+    final headStart = Timer(_fallbackHeadStart, () {
+      final bool isLoaded = _fallback?.isInitialized ?? false;
+      if (!_disposed &&
+          !download &&
+          hasBundledFallback &&
+          !isLoaded &&
+          // Else a download may be what the user wants.
+          _modelOnDevice == true) {
+        _loadFallback().ignore();
+      }
+    });
     return _primaryAttempt = _openPrimary(
       download: download,
       onDownloadProgress: onDownloadProgress,
-    ).whenComplete(() => _primaryAttempt = null);
+    ).then((ok) {
+      if (ok) {
+        _report('Primary opened in ${watch.elapsedMilliseconds} ms');
+      }
+      return ok;
+    }).whenComplete(() {
+      headStart.cancel();
+      _primaryAttempt = null;
+    });
   }
 
   Future<bool> _openPrimary({
@@ -414,14 +373,29 @@ class FallbackRecitationEngine extends RecitationEngine {
       if (!identical(_primary, primary)) {
         // Another caller dropped this engine while it was opening. That says
         // nothing about Primary, so open the one that replaces it.
-        return !isRetry && await _openPrimary(download: false, isRetry: true);
+        if (isRetry) return false;
+      } else {
+        if (download && _modelOnDevice != true) _modelOnDevice = false;
+        _onPrimaryFailed(e, closeClient: _needsNewClient(e));
+        if (isRetry || PrimaryFailure.of(e) != PrimaryFailure.glitch) {
+          return false;
+        }
       }
-      if (download && _modelOnDevice != true) _modelOnDevice = false;
-      _onPrimaryFailed(e, closeClient: true);
-      if (isRetry || PrimaryFailure.of(e) != PrimaryFailure.glitch) return false;
-      return _openPrimary(download: false, isRetry: true);
+      return _openPrimary(
+        // The user's yes still counts for a model that is not here yet.
+        download: download && !_downloadCancelled && _modelOnDevice != true,
+        onDownloadProgress: onDownloadProgress,
+        isRetry: true,
+      );
     }
   }
+
+  /// Whether the SDK's client may be broken itself: a call that is stuck ends
+  /// only with it. Quran Lab asks to keep one client and reuse it: one that says
+  /// what is wrong still works, and goes on with what it asked for.
+  static bool _needsNewClient(Object error) =>
+      error is TimeoutException ||
+      (error is TajweedError && error.code == TajweedErrorCode.engineFailed);
 
   /// Learns what the next attempt must do differently and drops the failed
   /// engine, leaving Fallback in charge.
@@ -433,10 +407,8 @@ class FallbackRecitationEngine extends RecitationEngine {
     if (error is TajweedError && error.code == TajweedErrorCode.cancelled) {
       return;
     }
-    // The browser's console is all a website shows, and debugPrint is off in
-    // release builds.
-    debugPrintSynchronously(
-      '[RecitationEngine] Primary failed (${kind.name}): $error'
+    _report(
+      'Primary failed (${kind.name}): $error'
       '${error is TajweedError && error.cause != null ? ' ${error.cause}' : ''}',
     );
     switch (kind) {
@@ -452,41 +424,49 @@ class FallbackRecitationEngine extends RecitationEngine {
         break;
     }
     if (error is TajweedError &&
-        error.cause?.needs == TajweedErrorCause.needsModel) {
+        (error.code == TajweedErrorCode.modelMissing ||
+            error.cause?.needs == TajweedErrorCause.needsModel)) {
       _modelOnDevice = false;
     }
     final failed = _primary;
     if (failed == null) return;
-    if (identical(_active, failed)) _attach(_ensureFallback(), reason: error);
+    if (hasBundledFallback && identical(_active, failed)) {
+      _attach(_ensureFallback(), reason: error);
+    }
     _primary = null;
     _primaryTeardown = _destroy(failed, closeClient: closeClient);
   }
 
   /// Makes the open Primary the active engine. `false` when it failed to.
-  Future<bool> _promotePrimary({bool midTake = false}) {
+  Future<bool> _promotePrimary() {
     return _enqueueSwitch(() async {
       if (_disposed) return false;
       final primary = _primary;
       if (primary == null || !_primaryReady) return false;
-      if (identical(_active, primary)) return true;
+      if (identical(_active, primary)) {
+        // Loaded beside a slow Primary, and not needed after all.
+        final spare = _fallback;
+        _fallback = null;
+        if (spare != null) unawaited(_destroy(spare));
+        return true;
+      }
       try {
         await _ready(primary);
         if (_disposed || !identical(_primary, primary)) return false;
         final fallback = _fallback;
         _attach(primary);
         _fallback = null;
-        if (midTake) await _continueTakeOn(primary);
         if (fallback != null) unawaited(_destroy(fallback));
         return true;
       } catch (e) {
-        if (!_disposed) _onPrimaryFailed(e, closeClient: true);
+        if (!_disposed) _onPrimaryFailed(e, closeClient: _needsNewClient(e));
         return false;
       }
     });
   }
 
-  /// Tries Primary without anyone waiting for it. It takes over at once when
-  /// the app is idle, else at the first moment that does not disturb a take.
+  /// Tries Primary without anyone waiting for it. It takes over when the app is
+  /// idle.
   void refreshPrimary() {
     if (_disposed || !isUsingFallback) return;
     unawaited(
@@ -499,105 +479,28 @@ class FallbackRecitationEngine extends RecitationEngine {
     );
   }
 
-  /// Primary opened after this take began on Fallback. Before the first word
-  /// is placed nothing on screen depends on Fallback, so move over right away.
-  Future<void> _upgradeTake() async {
-    handovers.value++;
-    try {
-      final promoted = await _promotePrimary(midTake: true);
-      if (!promoted && !_disposed && isUsingFallback) {
-        await _continueTakeOn(_active);
-      }
-    } catch (e) {
-      if (!_disposed) _errorCtrl.add(e);
-    } finally {
-      handovers.value--;
-    }
-  }
+  // ── An engine that fails ──
 
-  // ── A take whose engine fails ──
-
+  /// Ends a running take with [error], and gets ready for the next press.
   void _onActiveError(RecitationEngine source, Object error) {
-    if (_disposed || _restarting || !identical(_active, source)) return;
+    if (_disposed || _takeBroke || !identical(_active, source)) return;
     final kind = PrimaryFailure.of(error);
     if (kind == PrimaryFailure.lifecycle) return;
     if (isUsingFallback) {
-      _onFallbackFailed(error);
-    } else if (kind == PrimaryFailure.microphone) {
-      _errorCtrl.add(error);
-    } else if (kind == PrimaryFailure.glitch && _mayRestart) {
-      unawaited(_restartPrimary(source, error));
-    } else {
-      _leavePrimary(error);
+      _log('Fallback failed: $error');
+      _replaceFallback();
+    } else if (kind != PrimaryFailure.microphone) {
+      _verifyPrimary = true;
+      // An engine that failed can be tried again on the same client.
+      _onPrimaryFailed(error, closeClient: error is TimeoutException);
     }
-  }
-
-  /// Starts Primary again where the take stands, on the model that is open.
-  Future<void> _restartPrimary(RecitationEngine primary, Object error) async {
-    _log('Primary tripped and is started again: $error');
-    _restartedAt = _clock();
-    _restarting = true;
-    handovers.value++;
-    Object? failure;
-    try {
-      // One fault often reports itself more than once: let those reports pass.
-      await Future<void>.delayed(Duration.zero);
-      await _enqueueSwitch(() async {
-        if (_disposed || !identical(_active, primary)) return;
-        _unansweredSamples = 0;
-        await _continueTakeOn(primary);
-      });
-    } catch (e) {
-      failure = e;
-    } finally {
-      _restarting = false;
-      handovers.value--;
-    }
-    if (failure != null && !_disposed && identical(_active, primary)) {
-      _leavePrimary(failure);
-    }
-  }
-
-  /// Gives up on the active Primary; the take goes on on Fallback.
-  void _leavePrimary(Object error) {
-    _verifyPrimary = true;
-    _onPrimaryFailed(error, closeClient: false);
-    unawaited(_rescueTake(error));
-  }
-
-  void _onFallbackFailed(Object error) {
-    _log('Fallback failed: $error');
-    final bool mayRestart = _mayRestart;
-    _restartedAt = _clock();
-    _replaceFallback();
-    if (!_capturing) {
-      unawaited(warmUp());
-    } else if (mayRestart || _primaryReady) {
-      unawaited(_rescueTake(error));
-    } else {
+    // A press that is being prepared goes on with what is left.
+    if (_preparing != null) return;
+    if (_isBusy) {
+      _takeBroke = true;
       _errorCtrl.add(error);
     }
-  }
-
-  /// Goes on with the running take on Primary if it is open, else on Fallback.
-  /// Only when neither can is the app told about [error].
-  Future<void> _rescueTake(Object error) async {
-    handovers.value++;
-    try {
-      if (_primaryReady && await _promotePrimary(midTake: true)) return;
-      if (!await _isFallbackOnDevice()) throw error;
-      if (_disposed) return;
-      final fallback = await _loadFallback();
-      await _enqueueSwitch(() async {
-        if (_disposed || !identical(_active, fallback)) return;
-        await _continueTakeOn(fallback);
-      });
-    } catch (e) {
-      // A new press may have put Primary back to work meanwhile.
-      if (!_disposed && isUsingFallback && _capturing) _errorCtrl.add(e);
-    } finally {
-      handovers.value--;
-    }
+    unawaited(warmUp(recitesOffline: true));
   }
 
   // ── Fallback ──
@@ -707,39 +610,34 @@ class FallbackRecitationEngine extends RecitationEngine {
     return _preparing ??= _prepareForCapture(
       confirmModelDownload,
       onDownloadProgress,
-    ).whenComplete(() => _preparing = null);
+    ).then((ready) {
+      if (ready) _report('A take starts on ${isUsingFallback ? 'Fallback' : 'Primary'}');
+      return ready;
+    }).whenComplete(() => _preparing = null);
   }
 
   Future<bool> _prepareForCapture(
     Future<bool> Function() confirmModelDownload,
     void Function(int done, int total)? onDownloadProgress,
   ) async {
-    _takeHasWords = false;
+    _takeBroke = false;
     _downloadCancelled = false;
-    _clearReplay();
     final opening = _tryPrimary();
     await ensureQuranRepositoryLoaded(repository);
     if (_primaryReady && await _promotePrimary()) {
       return true;
     }
 
-    // Every press tries Primary, whatever is known about it. The press waits
-    // for the answer only while Fallback has yet to load, or when the answer
-    // decides whether to offer a download (then it takes milliseconds).
     if (isPrimaryConfigured) {
-      final bool fallbackReady = _fallback?.isInitialized ?? false;
-      if (!fallbackReady ||
-          (_modelOnDevice != true && !_refusedRecently && await _isOnline())) {
-        final bool canStartWithout = await _isFallbackOnDevice();
-        final bool opened = canStartWithout
-            ? await opening.timeout(primaryHeadStart, onTimeout: () => false)
-            : await opening.timeout(
-                primaryAnswerLimit,
-                // Its model is here and only takes long to open: worth it.
-                onTimeout: () => _modelOnDevice == true ? opening : false,
-              );
-        if (opened && await _promotePrimary()) return true;
-      }
+      final bool canStartWithout = await _isFallbackOnDevice();
+      final bool opened = canStartWithout
+          ? await opening.timeout(primaryOpenLimit, onTimeout: () => false)
+          : await opening.timeout(
+              primaryAnswerLimit,
+              // Its model is here and only takes long to open: worth it.
+              onTimeout: () => _modelOnDevice == true ? opening : false,
+            );
+      if (opened && await _promotePrimary()) return true;
     }
     if (_disposed) return false;
 
@@ -751,17 +649,37 @@ class FallbackRecitationEngine extends RecitationEngine {
         unawaited(_activateFallback().catchError((Object _) {}));
       }
       consent = await confirmModelDownload();
-      if (consent && !_disposed) {
+      if (consent && !_disposed && !_downloadCancelled) {
         // The answer that took too long before the question may still come, and
-        // decides which model to download: Fallback only without Primary.
-        await opening;
-        if (_shouldOfferDownload && !_downloadCancelled) {
+        // decides which model to download: Fallback only when Primary was
+        // refused or fails now. No answer at all does not say so: the SDK's
+        // storage() waits for a running download on the web.
+        final cancelWait = Completer<void>();
+        _openingWaitCancel = cancelWait;
+        _waitingForOpeningAfterConsent = true;
+        try {
+          await Future.any<void>([
+            opening.then<void>((_) {}, onError: (Object _) {}),
+            cancelWait.future,
+          ]);
+        } finally {
+          if (identical(_openingWaitCancel, cancelWait)) {
+            _openingWaitCancel = null;
+          }
+          _waitingForOpeningAfterConsent = false;
+        }
+        if (!_disposed &&
+            !_downloadCancelled &&
+            _modelOnDevice != true &&
+            !_refusedRecently) {
           await _tryPrimary(
             download: true,
             onDownloadProgress: onDownloadProgress,
           );
         }
-        if (await _promotePrimary()) return true;
+        if (!_disposed && !_downloadCancelled && await _promotePrimary()) {
+          return true;
+        }
       }
     }
     if (_disposed || (mustDownload && (!consent || _downloadCancelled))) {
@@ -793,6 +711,10 @@ class FallbackRecitationEngine extends RecitationEngine {
   @override
   Future<void> cancelPendingDownload() async {
     _downloadCancelled = true;
+    final cancelWait = _openingWaitCancel;
+    if (cancelWait != null && !cancelWait.isCompleted) {
+      cancelWait.complete();
+    }
     await _downloading?.cancelPendingDownload();
   }
 
@@ -842,11 +764,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     _config = config;
     _isTajweed = isTajweed;
     if (surah != null && surah > 0) {
-      _position = (
-        surah: surah,
-        ayah: ayah != null && ayah > 0 ? ayah : 1,
-        word: 0,
-      );
+      _position = (surah: surah, ayah: ayah != null && ayah > 0 ? ayah : 1);
     }
     final active = _active;
     try {
@@ -862,7 +780,7 @@ class FallbackRecitationEngine extends RecitationEngine {
           !identical(active, _primary)) {
         rethrow;
       }
-      _onPrimaryFailed(e, closeClient: true);
+      _onPrimaryFailed(e, closeClient: _needsNewClient(e));
       if (!await _isFallbackOnDevice()) rethrow;
       await _activateFallback(reason: e);
     }
@@ -870,71 +788,31 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   @override
   void transcribe(Int16List audioChunk) {
-    if (_disposed) return;
-    _replay.add(audioChunk);
-    _replaySamples += audioChunk.length;
-    _trimReplay(_maxReplaySamples);
-    if (_handingOver) return;
+    if (_disposed || _takeBroke) return;
     if (!_active.isInitialized) {
-      unawaited(_rescueTake(StateError('No recitation engine is ready.')));
-      return;
-    }
-    final unanswered = _unansweredSamples;
-    if (unanswered != null) {
-      _unansweredSamples = unanswered + audioChunk.length;
-      if (_unansweredSamples! > _maxUnansweredSamples) {
-        _leavePrimary(TimeoutException('Primary stays silent after a restart.'));
-        return;
-      }
-    }
-    if (isUsingFallback &&
-        _primaryReady &&
-        !_takeHasWords &&
-        !_inVoiceSearch &&
-        _preparing == null) {
-      unawaited(_upgradeTake());
+      _onActiveError(_active, StateError('No recitation engine is ready.'));
       return;
     }
     _active.transcribe(audioChunk);
   }
 
-  void _trimReplay(int maxSamples) {
-    while (_replay.isNotEmpty &&
-        _replaySamples - _replay.first.length >= maxSamples) {
-      _replaySamples -= _replay.removeFirst().length;
-    }
-  }
-
-  void _clearReplay() {
-    _replay.clear();
-    _replaySamples = 0;
-    _unansweredSamples = null;
-  }
-
   @override
   void resetBuffer() {
-    if (_disposed) return;
-    _clearReplay();
-    _active.resetBuffer();
+    if (!_disposed) _active.resetBuffer();
   }
 
   @override
   Future<void> finishTake() {
     if (_disposed) return Future<void>.value();
-    _anchorScope = null;
-    _takeHasWords = false;
-    _clearReplay();
     return _finishing = _active.finishTake().catchError((Object _) {});
   }
 
   @override
-  bool get isPageAnchorArmed => _anchorScope != null;
+  bool get isPageAnchorArmed => _active.isPageAnchorArmed;
 
   @override
   void armPageAnchor(PageAnchorScope scope) {
     if (_disposed) return;
-    _anchorScope = scope;
-    _takeHasWords = false;
     _active.armPageAnchor(scope);
     // What was said before belongs to another place.
     resetBuffer();
@@ -942,32 +820,19 @@ class FallbackRecitationEngine extends RecitationEngine {
 
   @override
   void cancelPageAnchor() {
-    if (_disposed) return;
-    _anchorScope = null;
-    _active.cancelPageAnchor();
+    if (!_disposed) _active.cancelPageAnchor();
   }
 
   @override
   void setTarget({required int surah, int? ayah, int wordInAyah = 0}) {
     if (_disposed || surah < 1 || surah > 114) return;
-    _anchorScope = null;
-    _position = (
-      surah: surah,
-      ayah: ayah != null && ayah > 0 ? ayah : 1,
-      word: wordInAyah,
-    );
-    _takeHasWords = false;
-    _clearReplay();
+    _position = (surah: surah, ayah: ayah != null && ayah > 0 ? ayah : 1);
     _active.setTarget(surah: surah, ayah: ayah, wordInAyah: wordInAyah);
   }
 
   @override
   void finalize() {
-    if (_disposed) return;
-    _anchorScope = null;
-    _takeHasWords = false;
-    _clearReplay();
-    _active.finalize();
+    if (!_disposed) _active.finalize();
   }
 
   @override
@@ -1001,7 +866,7 @@ class FallbackRecitationEngine extends RecitationEngine {
     } catch (e) {
       try {
         if (_disposed || !identical(active, _primary)) rethrow;
-        _onPrimaryFailed(e, closeClient: true);
+        _onPrimaryFailed(e, closeClient: _needsNewClient(e));
         if (!await _isFallbackOnDevice()) rethrow;
         await _activateFallback(reason: e);
         await _active.startSearch();
@@ -1106,8 +971,7 @@ enum PrimaryFailure {
       TajweedErrorCode.modelUnavailable => refused,
       TajweedErrorCode.checksumMismatch ||
       TajweedErrorCode.modelInvalid ||
-      TajweedErrorCode.signatureInvalid ||
-      TajweedErrorCode.modelMissing => damagedModel,
+      TajweedErrorCode.signatureInvalid => damagedModel,
       TajweedErrorCode.engineFailed => glitch,
       _ => unavailable,
     };

@@ -18,6 +18,9 @@ class SettingTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final int titleLines;
+
+  /// A small line under a [title] of several lines.
+  final String? note;
   final ThemeColors c;
   final Widget? trailing;
   final Widget? bottom;
@@ -28,6 +31,7 @@ class SettingTile extends StatelessWidget {
     required this.icon,
     required this.title,
     this.titleLines = 1,
+    this.note,
     required this.c,
     this.trailing,
     this.bottom,
@@ -56,7 +60,20 @@ class SettingTile extends StatelessWidget {
                   const SizedBox(width: 14),
                   Expanded(
                     child: titleLines > 1
-                        ? Text(title, maxLines: titleLines, style: style)
+                        ? Text.rich(
+                            TextSpan(
+                              text: title,
+                              children: [
+                                if (note != null)
+                                  TextSpan(
+                                    text: '\n$note',
+                                    style: UiType.body(c.muted, size: 13),
+                                  ),
+                              ],
+                            ),
+                            maxLines: titleLines,
+                            style: style,
+                          )
                         : FittedBox(
                             // One word cannot wrap, so it shrinks instead.
                             fit: BoxFit.scaleDown,
@@ -259,7 +276,9 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildTelegramTile(ThemeColors c, AppLocalizations l10n) => SettingTile(
     icon: Icons.telegram,
     title: l10n.settingsTelegram,
-    titleLines: 2,
+    note: l10n.settingsTelegramNote,
+    // Small phones with large letters need them all.
+    titleLines: 5,
     c: c,
     onTap: () async {
       final uri = Uri.parse('https://t.me/AlQuranElMageed');

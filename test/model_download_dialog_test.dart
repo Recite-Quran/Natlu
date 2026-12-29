@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/core/app_state.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/app_alert_dialogs.dart';
+import 'package:the_great_quran/ui/widgets/dialogs/dialog_service.dart';
 import 'package:the_great_quran/ui/widgets/engine_loading_bar.dart';
 import 'package:the_great_quran/ui/widgets/mic_bar.dart';
 import 'package:the_great_quran/ui/widgets/slow_steps.dart';
@@ -55,6 +56,55 @@ void main() {
 
     expect(find.text('Download'), findsOneWidget);
     expect(find.text('Later'), findsOneWidget);
+  });
+
+  testWidgets('only a second no goes on without the model', (tester) async {
+    bool? answer;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async =>
+                answer = await DialogService.showModelDownload(context),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    for (final download in [false, true]) {
+      answer = null;
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.widgetWithText(TextButton, 'Later')).height,
+        lessThan(tester.getSize(find.byType(AppButton)).height),
+      );
+
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Later'), findsOneWidget, reason: 'a tap beside it');
+
+      await tester.tap(find.text('Later'));
+      await tester.pumpAndSettle();
+      expect(answer, isNull);
+      expect(find.text('Better recognition'), findsOneWidget);
+      expect(find.text('Better tajweed correction'), findsOneWidget);
+
+      await tester.tap(find.text(download ? 'Download' : 'Continue without it'));
+      await tester.pumpAndSettle();
+      expect(answer, download);
+    }
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    answer = null;
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(answer, isNull);
+    expect(find.text('Better recognition'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(answer, isFalse, reason: 'back twice');
   });
 
   testWidgets('Web mode hides Later button and keeps only Download action', (
