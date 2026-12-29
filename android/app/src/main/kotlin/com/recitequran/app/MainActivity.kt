@@ -18,6 +18,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.WindowManager
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -99,6 +101,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onDestroy() {
         voiceHandler.removeCallbacksAndMessages(null)
+        bgExecutor.shutdownNow()
         if (awake.isHeld) awake.release()
         try {
             unregisterReceiver(screenReceiver)
@@ -139,12 +142,16 @@ class MainActivity : AudioServiceActivity() {
         playstoreChannel = playstore
         playstore.setMethodCallHandler { call, result ->
             if (call.method == "isPlayStoreInstalled") {
-                Thread {
-                    val isInstalled = isPackageInstalled("com.android.vending")
-                    runOnUiThread {
-                        result.success(isInstalled)
+                try {
+                    bgExecutor.execute {
+                        val isInstalled = isPackageInstalled("com.android.vending")
+                        mainHandler.post {
+                            result.success(isInstalled)
+                        }
                     }
-                }.start()
+                } catch (_: RejectedExecutionException) {
+                    result.success(false)
+                }
             } else {
                 result.notImplemented()
             }
@@ -216,7 +223,8 @@ class MainActivity : AudioServiceActivity() {
                     }
                     // AudioSwitchManager.stop() posts deactivate() to the main looper queue;
                     // posting our hardware reset immediately after ensures sequential execution.
-                    Handler(Looper.getMainLooper()).post {
+                    // Use mainHandler (never cleared by voiceHandler.removeCallbacksAndMessages).
+                    mainHandler.post {
                         try {
                             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                             if (am != null) {
@@ -269,7 +277,9 @@ class MainActivity : AudioServiceActivity() {
         private val channelOwners = java.util.WeakHashMap<FlutterEngine, MainActivity>()
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val voiceHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor()
 
     /**
      * The voices of a meeting play as media, for full volume and quality, and Android
@@ -318,7 +328,8 @@ class MainActivity : AudioServiceActivity() {
             silence.write(ByteArray(9600), 0, 9600)
             silence.setPreferredDevice(on)
             silence.play()
-            Handler(Looper.getMainLooper()).postDelayed({ silence.release() }, 300)
+            // Use mainHandler so sendVoiceToEarpiece/onDestroy never skip release().
+            mainHandler.postDelayed({ silence.release() }, 300)
         } catch (e: Exception) {
             Log.w("Maglis", "Earpiece: $e")
         }

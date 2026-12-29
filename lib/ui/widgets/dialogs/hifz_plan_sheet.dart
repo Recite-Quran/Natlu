@@ -114,7 +114,7 @@ class HifzTask {
   /// Start coordinate for the next day's portion, or null if the plan ended.
   (int surah, int ayah)? nextStart(HifzTaskKind kind) {
     final portion = resolvePortion();
-    if (byPage && MushafProvider.instance.isReady && portion.endPage != null) {
+    if (byPage && MushafProvider.instance.hasAtlas && portion.endPage != null) {
       if (portion.endPage! < QuranMetadata.maxPage) {
         final next = MushafProvider.instance.getFirstAyahOnPage(
           portion.endPage! + 1,
@@ -172,7 +172,7 @@ HifzPortion resolveHifzPortion({
   final a = startAyah.clamp(1, QuranMetadata.getAyahCount(s));
   final mushaf = MushafProvider.instance;
 
-  if (byPage && mushaf.isReady) {
+  if (byPage && mushaf.hasAtlas) {
     final startPage = mushaf.getPageForAyah(s, a);
     if (startPage != null) {
       final endPage = (startPage + count - 1).clamp(
@@ -206,8 +206,8 @@ HifzPortion resolveHifzPortion({
     startAyah: a,
     endSurah: endS,
     endAyah: endA,
-    startPage: mushaf.isReady ? mushaf.getPageForAyah(s, a) : null,
-    endPage: mushaf.isReady ? mushaf.getPageForAyah(endS, endA) : null,
+    startPage: mushaf.hasAtlas ? mushaf.getPageForAyah(s, a) : null,
+    endPage: mushaf.hasAtlas ? mushaf.getPageForAyah(endS, endA) : null,
   );
 }
 
@@ -305,11 +305,46 @@ class HifzPlanController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static bool _isPendingByPageRollover(HifzTask t, String today) =>
+      t.enabled &&
+      !t.finished &&
+      t.byPage &&
+      t.doneDate != null &&
+      t.doneDate != today;
+
+  bool get _needsAtlasForRollover {
+    if (MushafProvider.instance.hasAtlas) return false;
+    final today = todayKey;
+    return _isPendingByPageRollover(_newHifz, today) ||
+        _isPendingByPageRollover(_revision, today);
+  }
+
+  void _warmAtlasIfNeeded() {
+    if (MushafProvider.instance.hasAtlas) return;
+    if ((_newHifz.enabled && _newHifz.byPage) ||
+        (_revision.enabled && _revision.byPage)) {
+      // Only load an already-extracted atlas so List mode on a fresh install
+      // never unpacks pages.tar.xz speculatively.
+      unawaited(
+        MushafProvider.instance.ensureAtlas(allowExtract: false).then((ok) {
+          if (ok) notifyListeners();
+        }),
+      );
+    }
+  }
+
   Future<void> ensureLoaded() async {
     if (_loaded) {
+      final versionAtStart = _mutationVersion;
+      if (_needsAtlasForRollover) {
+        await MushafProvider.instance.ensureAtlas();
+        if (_mutationVersion != versionAtStart) return;
+      }
       if (rollOverIfNeeded()) {
         notifyListeners();
         unawaited(_save());
+      } else {
+        _warmAtlasIfNeeded();
       }
       return;
     }
@@ -324,28 +359,49 @@ class HifzPlanController extends ChangeNotifier {
         _loaded = true;
         return;
       }
+      HifzTask loadedNew = _newHifz;
+      HifzTask loadedRev = _revision;
+      Set<String>? loadedDays;
       final raw = prefs.getString(_prefsKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
-        _newHifz = HifzTask.fromJson(
+        loadedNew = HifzTask.fromJson(
           decoded['new'] as Map<String, dynamic>?,
           _newHifz,
         );
-        _revision = HifzTask.fromJson(
+        loadedRev = HifzTask.fromJson(
           decoded['rev'] as Map<String, dynamic>?,
           _revision,
         );
         final days = decoded['days'] as List<dynamic>?;
         if (days != null) {
-          _activeDays
-            ..clear()
-            ..addAll(days.whereType<String>());
+          loadedDays = days.whereType<String>().toSet();
         }
+      }
+      final today = todayKey;
+      final needsAtlas =
+          !MushafProvider.instance.hasAtlas &&
+          (_isPendingByPageRollover(loadedNew, today) ||
+              _isPendingByPageRollover(loadedRev, today));
+      if (needsAtlas) {
+        await MushafProvider.instance.ensureAtlas();
+      }
+      if (_mutationVersion != versionAtStart) {
+        _loaded = true;
+        return;
+      }
+      _newHifz = loadedNew;
+      _revision = loadedRev;
+      if (loadedDays != null) {
+        _activeDays
+          ..clear()
+          ..addAll(loadedDays);
       }
       final rolled = rollOverIfNeeded();
       _loaded = true;
       notifyListeners();
       if (rolled) unawaited(_save());
+      _warmAtlasIfNeeded();
     } catch (_) {
       _loaded = true;
     }
@@ -353,6 +409,9 @@ class HifzPlanController extends ChangeNotifier {
 
   /// Advances any task completed on a previous local day by exactly one
   /// portion so missed days never skip unrecited verses.
+  ///
+  /// For `byPage` tasks, waits until the Mushaf atlas is loaded rather than
+  /// shifting the saved pointer with the approximate `count * 10` preview.
   bool rollOverIfNeeded() {
     final today = todayKey;
     var changed = false;
@@ -361,6 +420,9 @@ class HifzPlanController extends ChangeNotifier {
           task.finished ||
           task.doneDate == null ||
           task.doneDate == today) {
+        return task;
+      }
+      if (task.byPage && !MushafProvider.instance.hasAtlas) {
         return task;
       }
       changed = true;
@@ -396,6 +458,7 @@ class HifzPlanController extends ChangeNotifier {
     _setTask(kind, updated);
     _syncTodayActiveFlag();
     notifyListeners();
+    _warmAtlasIfNeeded();
     await _save();
   }
 
@@ -415,11 +478,23 @@ class HifzPlanController extends ChangeNotifier {
   }
 
   Future<void> toggleDoneToday(HifzTaskKind kind) async {
-    _mutationVersion++;
-    rollOverIfNeeded();
+    final myVersion = ++_mutationVersion;
+    if (_needsAtlasForRollover) {
+      await MushafProvider.instance.ensureAtlas();
+      if (_mutationVersion != myVersion) return;
+    }
+    final rolled = rollOverIfNeeded();
     final today = todayKey;
     final current = taskOf(kind);
-    if (!current.enabled) return;
+    if (!current.enabled ||
+        (!MushafProvider.instance.hasAtlas &&
+            _isPendingByPageRollover(current, today))) {
+      if (rolled) {
+        notifyListeners();
+        await _save();
+      }
+      return;
+    }
     final wasDone = current.finished || current.isDoneOn(today);
     _setTask(
       kind,

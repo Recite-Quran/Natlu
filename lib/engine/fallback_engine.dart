@@ -502,7 +502,9 @@ class FallbackRecitationEngine extends RecitationEngine {
       _takeBroke = true;
       _errorCtrl.add(error);
     }
-    unawaited(warmUp(recitesOffline: true));
+    if (kind != PrimaryFailure.microphone) {
+      unawaited(warmUp(recitesOffline: true));
+    }
   }
 
   // ── Fallback ──

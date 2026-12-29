@@ -182,14 +182,28 @@ void main() {
     });
 
     test('a microphone error is reported and does not blame Primary', () async {
+      for (final code in [
+        TajweedErrorCode.microphoneUnavailable,
+        TajweedErrorCode.microphoneDenied,
+      ]) {
+        final app = _App(primary: (_) => FakeEngine());
+        await app.press();
+        app.primaries.single.fail(TajweedError(code, ''));
+        await _settle();
+        expect(app.engine.isUsingFallback, isFalse, reason: '$code');
+        expect(app.fallbacks, isEmpty, reason: '$code');
+        expect(app.errors, hasLength(1), reason: '$code');
+      }
+    });
+
+    test('a non-microphone failure still warms up offline fallback', () async {
       final app = _App(primary: (_) => FakeEngine());
       await app.press();
       app.primaries.single.fail(
-        const TajweedError(TajweedErrorCode.microphoneUnavailable, ''),
+        const TajweedError(TajweedErrorCode.connectionLost, 'dropped'),
       );
       await _settle();
-      expect(app.engine.isUsingFallback, isFalse);
-      expect(app.errors, hasLength(1));
+      expect(app.fallbacks, isNotEmpty);
     });
   });
 

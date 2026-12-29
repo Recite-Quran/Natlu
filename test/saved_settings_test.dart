@@ -106,4 +106,48 @@ void main() {
       expect(app.tajweedConfig.checkMadd, isTrue);
     });
   });
+
+  test('weaker listening banner alternates via its own pref key and migrates legacy seen id', () async {
+    await openWith({
+      'seen_banner_ids': ['other_banner', 'weaker_listening'],
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(prefs.getBool('weaker_listening_skip_next'), isTrue);
+    expect(prefs.getStringList('seen_banner_ids'), ['other_banner']);
+
+    // Migrated skip flag suppresses the first call and flips to false.
+    app.showWeakerListeningBanner();
+    await Future<void>.delayed(Duration.zero);
+    expect(app.currentBanner, isNull);
+    expect(prefs.getBool('weaker_listening_skip_next'), isFalse);
+
+    // Next call shows the banner and flips the dedicated flag back to true.
+    app.showWeakerListeningBanner();
+    await Future<void>.delayed(Duration.zero);
+    expect(app.currentBanner?.id, 'weaker_listening');
+    expect(prefs.getBool('weaker_listening_skip_next'), isTrue);
+    expect(prefs.getStringList('seen_banner_ids'), ['other_banner']);
+
+    // Calling while another banner is visible must NOT flip the flag.
+    app.showWeakerListeningBanner();
+    await Future<void>.delayed(Duration.zero);
+    expect(prefs.getBool('weaker_listening_skip_next'), isTrue);
+    app.dismissBanner();
+  });
+
+  test('existing weaker_listening_skip_next wins over stale legacy seen id and cleans it up', () async {
+    await openWith({
+      'weaker_listening_skip_next': false,
+      'seen_banner_ids': ['keep_me', 'weaker_listening'],
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(prefs.getBool('weaker_listening_skip_next'), isFalse);
+    expect(prefs.getStringList('seen_banner_ids'), ['keep_me']);
+
+    app.showWeakerListeningBanner();
+    await Future<void>.delayed(Duration.zero);
+    expect(app.currentBanner?.id, 'weaker_listening');
+    expect(prefs.getBool('weaker_listening_skip_next'), isTrue);
+    app.dismissBanner();
+  });
 }

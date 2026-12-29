@@ -25,6 +25,12 @@ const IP_REPORT_LIMIT = { max: 10, windowMs: 3_600_000 };
 const IP_DELETE_LIMIT = { max: 20, windowMs: 60_000 };
 const DEV_DELETE_LIMIT = { max: 20, windowMs: 60_000 };
 const IP_READ_LIMIT = { max: 120, windowMs: 60_000 };
+const DEV_READ_LIMIT = { max: 120, windowMs: 60_000 };
+const PRESENCE_LIMIT = { max: 30, windowMs: 60_000 };
+// A user counts as online for this long after their last heartbeat.
+const ONLINE_WINDOW_MS = 5 * 60_000;
+// Presence rows older than this are pruned on write.
+const PRESENCE_TTL_MS = 24 * 60 * 60_000;
 const ADMIN_FAIL_LIMIT = { max: 10, windowMs: 600_000 };
 
 const GLOBAL_DAILY_POSTS = 500;
@@ -459,6 +465,12 @@ export class CommunityBoard extends DurableObject {
         device_id TEXT PRIMARY KEY,
         tag TEXT NOT NULL UNIQUE
       );
+      CREATE TABLE IF NOT EXISTS presence (
+        device_id TEXT PRIMARY KEY,
+        author_tag TEXT NOT NULL DEFAULT '',
+        last_seen INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS presence_last_seen_idx ON presence (last_seen);
       CREATE TABLE IF NOT EXISTS posts (
         id TEXT PRIMARY KEY,
         author_name TEXT NOT NULL,
@@ -825,11 +837,10 @@ export class CommunityBoard extends DurableObject {
     return 0;
   }
 
-  #requestDeviceId(request, url = null) {
-    const raw = (
-      request.headers.get("X-Device-Id") ||
-      (url ? url.searchParams.get("deviceId") || "" : "")
-    ).trim();
+  // Device IDs travel in the X-Device-Id header only: URLs are logged by
+  // proxies and CDNs, so a query parameter would leak them into access logs.
+  #requestDeviceId(request) {
+    const raw = (request.headers.get("X-Device-Id") || "").trim();
     return DEVICE_ID_RE.test(raw) ? raw : "";
   }
 
@@ -920,6 +931,13 @@ export class CommunityBoard extends DurableObject {
         return await this.#report(request);
       }
 
+      if (path === "/community/presence" && method === "POST") {
+        return await this.#heartbeat(request);
+      }
+      if (path === "/community/presence" && method === "GET") {
+        return await this.#listPresence(request, url);
+      }
+
       if (path === "/community/admin/reports" && method === "GET") {
         const denied = await this.#requireAdmin(request);
         if (denied) return denied;
@@ -972,21 +990,90 @@ export class CommunityBoard extends DurableObject {
     }
   }
 
-  async #checkReadLimit(request) {
+  async #checkReadLimit(request, deviceId = "") {
     const ipHash = await this.#clientIpHash(request);
-    if (!ipHash) return null;
-    const wait = this.#consumeWindow(`read:ip:${ipHash}`, IP_READ_LIMIT.max, IP_READ_LIMIT.windowMs);
-    if (wait > 0) return rateLimited(wait);
+    if (ipHash) {
+      const wait = this.#consumeWindow(`read:ip:${ipHash}`, IP_READ_LIMIT.max, IP_READ_LIMIT.windowMs);
+      if (wait > 0) return rateLimited(wait);
+    }
+    // Clients whose IP is hidden (some proxies strip CF-Connecting-IP) still
+    // get a device-keyed cap, so reads can never be unlimited.
+    if (deviceId) {
+      const wait = this.#consumeWindow(`read:dev:${deviceId}`, DEV_READ_LIMIT.max, DEV_READ_LIMIT.windowMs);
+      if (wait > 0) return rateLimited(wait);
+    }
     return null;
   }
 
+  // Presence: a lightweight heartbeat so the app can show who is online.
+  // Only the online COUNT and the status of tags the caller already knows
+  // (post authors) are returned, never the full list of connected devices.
+  async #heartbeat(request) {
+    const deviceId = this.#requestDeviceId(request);
+    if (!deviceId) return json({ error: "invalid_device_id" }, 400);
+
+    const ipHash = await this.#clientIpHash(request);
+    const ipWait = ipHash
+      ? this.#consumeWindow(`presence:ip:${ipHash}`, PRESENCE_LIMIT.max, PRESENCE_LIMIT.windowMs)
+      : 0;
+    if (ipWait > 0) return rateLimited(ipWait);
+    const devWait = this.#consumeWindow(`presence:dev:${deviceId}`, PRESENCE_LIMIT.max, PRESENCE_LIMIT.windowMs);
+    if (devWait > 0) return rateLimited(devWait);
+
+    const now = Date.now();
+    let tag = "";
+    try {
+      tag = await this.#authorTag(deviceId);
+    } catch {
+      // A device with no tag yet is still present; it just shows no badge.
+    }
+    this.sql.exec(
+      `INSERT INTO presence (device_id, author_tag, last_seen) VALUES (?, ?, ?)
+       ON CONFLICT (device_id) DO UPDATE SET author_tag = excluded.author_tag, last_seen = excluded.last_seen`,
+      deviceId,
+      tag,
+      now
+    );
+    this.sql.exec(`DELETE FROM presence WHERE last_seen < ?`, now - PRESENCE_TTL_MS);
+
+    const row = this.sql.exec(`SELECT COUNT(*) AS c FROM presence`).toArray();
+    return json({ ok: true, online: row[0]?.c ?? 0, windowMs: ONLINE_WINDOW_MS });
+  }
+
+  async #listPresence(request, url) {
+    const deviceId = this.#requestDeviceId(request);
+    const limited = await this.#checkReadLimit(request, deviceId);
+    if (limited) return limited;
+
+    const cutoff = Date.now() - ONLINE_WINDOW_MS;
+    const rawTags = (url.searchParams.get("tags") || "").split(",");
+    const wanted = [...new Set(rawTags.map((t) => t.trim().toLowerCase()))]
+      .filter((t) => AUTHOR_TAG_RE.test(t))
+      .slice(0, 50);
+
+    const onlineTags = new Set();
+    if (wanted.length > 0) {
+      for (const row of this.sql
+        .exec(`SELECT DISTINCT author_tag FROM presence WHERE last_seen >= ?`, cutoff)
+        .toArray()) {
+        if (row.author_tag) onlineTags.add(row.author_tag);
+      }
+    }
+    const countRows = this.sql.exec(`SELECT COUNT(*) AS c FROM presence`).toArray();
+    return json({
+      online: wanted.filter((t) => onlineTags.has(t)),
+      count: countRows[0]?.c ?? 0,
+      windowMs: ONLINE_WINDOW_MS,
+    });
+  }
+
   async #listPosts(request, url) {
-    const limited = await this.#checkReadLimit(request);
+    const deviceId = this.#requestDeviceId(request, url);
+    const limited = await this.#checkReadLimit(request, deviceId);
     if (limited) return limited;
     const mine = url.searchParams.get("mine") === "1";
     const limit = clampLimit(url.searchParams.get("limit"), DEFAULT_POST_LIMIT);
     const cursor = url.searchParams.get("cursor") || "";
-    const deviceId = this.#requestDeviceId(request, url);
     if (mine && !deviceId) return json({ error: "invalid_device_id" }, 400);
     const fetchCount = limit + 1;
     const m = cursor.match(CURSOR_TIME_ID_RE);
@@ -1145,7 +1232,8 @@ export class CommunityBoard extends DurableObject {
   }
 
   async #listComments(request, postId, url) {
-    const limited = await this.#checkReadLimit(request);
+    const deviceId = this.#requestDeviceId(request, url);
+    const limited = await this.#checkReadLimit(request, deviceId);
     if (limited) return limited;
     const post = this.sql
       .exec(`SELECT id FROM posts WHERE id = ? AND hidden = 0`, postId)
@@ -1154,7 +1242,6 @@ export class CommunityBoard extends DurableObject {
 
     const limit = clampLimit(url.searchParams.get("limit"), DEFAULT_COMMENT_LIMIT);
     const cursor = url.searchParams.get("cursor") || "";
-    const deviceId = this.#requestDeviceId(request, url);
     const fetchCount = limit + 1;
     const m = cursor.match(CURSOR_TIME_ID_RE);
 

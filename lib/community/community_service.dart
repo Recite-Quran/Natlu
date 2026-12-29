@@ -27,6 +27,7 @@ class CommunityService {
   static const String _hiddenCommentsKey = 'community_hidden_comments';
   static const String _feedCachePrefix = 'community_feed_cache_';
 
+  static const int maxCommentsCacheEntries = 40;
   static const Duration _timeout = Duration(seconds: 12);
   static const Duration feedCacheTtl = Duration(minutes: 5);
   static const Duration commentsCacheTtl = Duration(minutes: 2);
@@ -46,6 +47,23 @@ class CommunityService {
   final Map<String, _PagedCacheEntry<CommunityCommentPage>> _commentsCache = {};
   bool _loaded = false;
   Future<void>? _loading;
+
+  _PagedCacheEntry<CommunityCommentPage>? _getCachedComments(String postId) {
+    final entry = _commentsCache.remove(postId);
+    if (entry != null) _commentsCache[postId] = entry;
+    return entry;
+  }
+
+  void _putCachedComments(
+    String postId,
+    _PagedCacheEntry<CommunityCommentPage> entry,
+  ) {
+    _commentsCache.remove(postId);
+    _commentsCache[postId] = entry;
+    while (_commentsCache.length > maxCommentsCacheEntries) {
+      _commentsCache.remove(_commentsCache.keys.first);
+    }
+  }
 
   Future<void> clearCache() async {
     _feedCache.clear();
@@ -270,7 +288,7 @@ class CommunityService {
     await loadLocal();
     final isFirstPage = cursor == null || cursor.isEmpty;
     if (!forceRefresh && isFirstPage) {
-      final cached = _commentsCache[postId];
+      final cached = _getCachedComments(postId);
       if (cached != null &&
           cached.limit == limit &&
           _isFresh(cached.at, commentsCacheTtl)) {
@@ -300,7 +318,10 @@ class CommunityService {
       nextCursor: data['nextCursor'] as String?,
     );
     if (isFirstPage) {
-      _commentsCache[postId] = _PagedCacheEntry(page, DateTime.now(), limit);
+      _putCachedComments(
+        postId,
+        _PagedCacheEntry(page, DateTime.now(), limit),
+      );
     }
     return page;
   }
@@ -328,17 +349,20 @@ class CommunityService {
     }
     final comment = CommunityComment.fromJson(commentMap);
     final commentCount = (data['commentCount'] as num?)?.toInt() ?? 0;
-    final cachedComments = _commentsCache[postId];
+    final cachedComments = _getCachedComments(postId);
     if (cachedComments != null && cachedComments.value.nextCursor == null) {
       final seen = cachedComments.value.comments.any((c) => c.id == comment.id);
       if (!seen) {
-        _commentsCache[postId] = _PagedCacheEntry(
-          CommunityCommentPage(
-            comments: [...cachedComments.value.comments, comment],
-            nextCursor: null,
+        _putCachedComments(
+          postId,
+          _PagedCacheEntry(
+            CommunityCommentPage(
+              comments: [...cachedComments.value.comments, comment],
+              nextCursor: null,
+            ),
+            cachedComments.at,
+            cachedComments.limit,
           ),
-          cachedComments.at,
-          cachedComments.limit,
         );
       }
     }
@@ -391,17 +415,20 @@ class CommunityService {
     final postId = data['postId'] as String?;
     final commentCount = (data['commentCount'] as num?)?.toInt();
     if (postId != null) {
-      final cachedComments = _commentsCache[postId];
+      final cachedComments = _getCachedComments(postId);
       if (cachedComments != null) {
-        _commentsCache[postId] = _PagedCacheEntry(
-          CommunityCommentPage(
-            comments: cachedComments.value.comments
-                .where((c) => c.id != commentId)
-                .toList(),
-            nextCursor: cachedComments.value.nextCursor,
+        _putCachedComments(
+          postId,
+          _PagedCacheEntry(
+            CommunityCommentPage(
+              comments: cachedComments.value.comments
+                  .where((c) => c.id != commentId)
+                  .toList(),
+              nextCursor: cachedComments.value.nextCursor,
+            ),
+            cachedComments.at,
+            cachedComments.limit,
           ),
-          cachedComments.at,
-          cachedComments.limit,
         );
       }
       if (commentCount != null) {

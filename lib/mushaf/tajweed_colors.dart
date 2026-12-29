@@ -30,7 +30,7 @@ class TajweedColors {
 
   QvpTajweed? _scheme;
   Future<void>? _loading;
-  final Set<int> _pending = {};
+  final Expando<bool> _pending = Expando();
   static final Expando<bool> _attached = Expando();
   static final Expando<(bool, bool)> _state = Expando();
 
@@ -97,7 +97,8 @@ class TajweedColors {
     required Future<Uint8List?> Function(String name) read,
   }) async {
     final pageNumber = page.page;
-    if (!_pending.add(pageNumber)) return;
+    if (_pending[page] == true) return;
+    _pending[page] = true;
     try {
       final bool needScheme = !isLoaded;
       final bool needLetters = _attached[page] == null;
@@ -126,7 +127,7 @@ class TajweedColors {
         _attached[page] = false;
       }
     } finally {
-      _pending.remove(pageNumber);
+      _pending[page] = null;
     }
   }
 

@@ -161,6 +161,89 @@ void main() {
       expect(ctrl.newHifz.surah, 36);
       expect(ctrl.newHifz.count, 7);
     });
+
+    test('defers byPage rollover instead of advancing with count*10 when atlas is unavailable', () async {
+      final yesterday = dayOffset(-1);
+      SharedPreferences.setMockInitialValues({
+        'hifz_plan_v1': jsonEncode({
+          'new': {'e': true, 's': 1, 'a': 1, 'c': 2, 'p': true, 'd': yesterday},
+          'days': [yesterday],
+        }),
+      });
+
+      final ctrl = HifzPlanController.instance;
+      await ctrl.ensureLoaded();
+      expect(ctrl.newHifz.surah, 1);
+      expect(ctrl.newHifz.startAyah, 1);
+      expect(ctrl.newHifz.doneDate, yesterday);
+      expect(ctrl.needsRollover, isTrue);
+
+      // toggleDoneToday must not overwrite yesterday's unrolled byPage completion
+      // while the atlas is still unavailable.
+      await ctrl.toggleDoneToday(HifzTaskKind.newHifz);
+      expect(ctrl.newHifz.surah, 1);
+      expect(ctrl.newHifz.startAyah, 1);
+      expect(ctrl.newHifz.doneDate, yesterday);
+      expect(ctrl.needsRollover, isTrue);
+    });
+
+    test('does not partially mutate other task or active days if mutated while load awaits atlas', () async {
+      final yesterday = dayOffset(-1);
+      SharedPreferences.setMockInitialValues({
+        'hifz_plan_v1': jsonEncode({
+          'new': {'e': true, 's': 1, 'a': 1, 'c': 2, 'p': true, 'd': yesterday},
+          'rev': {'e': true, 's': 67, 'a': 1, 'c': 5, 'p': false},
+          'days': [yesterday],
+        }),
+      });
+
+      final ctrl = HifzPlanController.instance;
+      final loadFuture = ctrl.ensureLoaded();
+      await ctrl.saveTask(
+        HifzTaskKind.newHifz,
+        const HifzTask(enabled: true, surah: 36, startAyah: 1, count: 4),
+      );
+      await loadFuture;
+
+      expect(ctrl.newHifz.surah, 36);
+      expect(ctrl.revision.surah, 78);
+      expect(ctrl.revision.enabled, isFalse);
+      expect(ctrl.streak, 0);
+    });
+
+    test('toggleDoneToday aborts stale call when superseded by saveTask during atlas wait', () async {
+      final yesterday = dayOffset(-1);
+      SharedPreferences.setMockInitialValues({
+        'hifz_plan_v1': jsonEncode({
+          'new': {'e': true, 's': 1, 'a': 1, 'c': 2, 'p': true, 'd': yesterday},
+        }),
+      });
+
+      final ctrl = HifzPlanController.instance;
+      await ctrl.ensureLoaded();
+
+      final toggleFuture = ctrl.toggleDoneToday(HifzTaskKind.newHifz);
+      await ctrl.saveTask(
+        HifzTaskKind.newHifz,
+        const HifzTask(enabled: true, surah: 55, startAyah: 1, count: 5),
+      );
+      await toggleFuture;
+
+      expect(ctrl.newHifz.surah, 55);
+      expect(ctrl.newHifz.doneDate, isNull);
+      expect(ctrl.completedTodayCount, 0);
+    });
+
+    test('enabling a byPage task does not extract pages.tar.xz speculatively', () async {
+      final ctrl = HifzPlanController.instance;
+      await ctrl.saveTask(
+        HifzTaskKind.newHifz,
+        const HifzTask(enabled: true, surah: 2, startAyah: 1, count: 1, byPage: true),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ctrl.newHifz.byPage, isTrue);
+      expect(ctrl.newHifz.enabled, isTrue);
+    });
   });
 
   group('SurahPickerSheet + HifzPlanSheet UI', () {

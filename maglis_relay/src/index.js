@@ -147,6 +147,15 @@ export class MaglisRelay extends DurableObject {
           return;
         }
 
+        // Drop stale or far-future events: the fleet already ignores old
+        // events client-side, so relaying them only wastes bandwidth and
+        // lets a spammer replay captured traffic into the room. The 15 min
+        // future allowance matches the blinded-tag rotation window.
+        const eventAgeSec = Math.floor(Date.now() / 1000) - event.created_at;
+        if (eventAgeSec > 600 || eventAgeSec < -900) {
+          return;
+        }
+
         // Extract #t tags
         const eventTags = new Set(
           event.tags

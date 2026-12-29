@@ -255,15 +255,17 @@ class AppState extends ChangeNotifier {
   }
 
   static const String _weakerListeningId = 'weaker_listening';
+  static const String _weakerListeningSkipKey = 'weaker_listening_skip_next';
+  bool _skipNextWeakerBanner = false;
 
   /// The recitation is followed by the weaker engine. Says nothing of engines:
   /// the reader only needs to know what to expect and whom to ask. Comes every
   /// second time, so as not to disturb, and never over another message.
   void showWeakerListeningBanner() {
     if (currentBanner != null) return;
-    final isShown = !_seenBannerIds.remove(_weakerListeningId);
-    if (isShown) _seenBannerIds.add(_weakerListeningId);
-    unawaited(_saveSeenBanners());
+    final isShown = !_skipNextWeakerBanner;
+    _skipNextWeakerBanner = isShown;
+    unawaited(_saveWeakerBannerSkip(isShown));
     if (!isShown) return;
     showBanner(
       AppBannerInfo(
@@ -273,6 +275,13 @@ class AppState extends ChangeNotifier {
         customDuration: const Duration(seconds: 6),
       ),
     );
+  }
+
+  Future<void> _saveWeakerBannerSkip(bool value) async {
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setBool(_weakerListeningSkipKey, value);
+    } catch (_) {}
   }
 
   void showAppFilesErrorBanner() {
@@ -984,6 +993,19 @@ class AppState extends ChangeNotifier {
       _seenBannerIds
         ..clear()
         ..addAll(prefs.getStringList('seen_banner_ids') ?? const []);
+      if (prefs.containsKey(_weakerListeningSkipKey)) {
+        _skipNextWeakerBanner = prefs.getBool(_weakerListeningSkipKey) ?? false;
+        if (_seenBannerIds.remove(_weakerListeningId)) {
+          unawaited(_saveSeenBanners());
+        }
+      } else {
+        // One-time migration from overloaded _seenBannerIds entry.
+        _skipNextWeakerBanner = _seenBannerIds.remove(_weakerListeningId);
+        if (_skipNextWeakerBanner) {
+          unawaited(_saveWeakerBannerSkip(true));
+          unawaited(_saveSeenBanners());
+        }
+      }
 
       lastSurah = QuranMetadata.clampSurah(prefs.getInt('last_surah') ?? 1);
       lastAyah = (prefs.getInt('last_ayah') ?? 1).clamp(

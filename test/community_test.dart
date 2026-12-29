@@ -521,4 +521,59 @@ void main() {
     expect(prefs.getString('community_feed_cache_recent'), isNotNull);
     expect(prefs.getString('community_feed_cache_mine'), isNotNull);
   });
+
+  test('comments cache evicts least recently used beyond cap and refreshes on hits and mutations', () async {
+    final hits = <String, int>{};
+    final service = CommunityService(
+      baseUrl: 'https://example.test/community',
+      client: MockClient((req) async {
+        if (req.method == 'POST' && req.url.path.endsWith('/comments')) {
+          final id = req.url.pathSegments[req.url.pathSegments.length - 2];
+          return http.Response(
+            jsonEncode({
+              'comment': {
+                'id': 'c_$id',
+                'postId': id,
+                'body': 'Nice',
+                'authorName': 'Ali',
+                'createdAt': 1700000000000,
+                'isMine': true,
+              },
+              'commentCount': 1,
+            }),
+            200,
+          );
+        }
+        final id = req.url.pathSegments[req.url.pathSegments.length - 2];
+        hits[id] = (hits[id] ?? 0) + 1;
+        return http.Response(
+          jsonEncode({'comments': [], 'nextCursor': null}),
+          200,
+        );
+      }),
+    );
+
+    const total = CommunityService.maxCommentsCacheEntries;
+    for (var i = 0; i < total; i++) {
+      await service.fetchComments('post_$i');
+    }
+    // Promote post_0 via cache hit so post_1 becomes least recently used.
+    await service.fetchComments('post_0');
+    expect(hits['post_0'], 1);
+
+    // Adding one more entry evicts post_1, keeping post_0 cached.
+    await service.fetchComments('post_overflow');
+    await service.fetchComments('post_0');
+    await service.fetchComments('post_1');
+    expect(hits['post_0'], 1);
+    expect(hits['post_1'], 2);
+
+    // Mutating post_2 via addComment promotes it ahead of post_3.
+    await service.addComment('post_2', 'Salam');
+    await service.fetchComments('post_overflow_2');
+    await service.fetchComments('post_2');
+    await service.fetchComments('post_3');
+    expect(hits['post_2'], 1);
+    expect(hits['post_3'], 2);
+  });
 }

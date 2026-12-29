@@ -487,11 +487,15 @@ class QuranAudioService extends ChangeNotifier {
   }
 
   /// The timings of a surah may have made room for those of the ones after it.
-  void _showWordsOf(int surah) => unawaited(
-    QuranTimingService.instance
-        .ensureSurahLoaded(surah)
-        .then((_) => _onProgress(_player!)),
-  );
+  void _showWordsOf(int surah) {
+    final player = _player;
+    if (player == null) return;
+    unawaited(
+      QuranTimingService.instance.ensureSurahLoaded(surah).then((_) {
+        if (identical(_player, player)) _onProgress(player);
+      }),
+    );
+  }
 
   /// Shows the word that is heard, and comes back when the next one begins.
   void _onProgress(AudioPlayer player) {
