@@ -472,6 +472,17 @@ class QuranAudioService extends ChangeNotifier {
     _troubles = 0;
     _position = _loadedAt = Duration.zero;
     _update(surah: surah, ayah: ayah, word: 0);
+    if (!_isSingleWordMode && _player != null) {
+      final p = _player!;
+      final isBuffering =
+          p.processingState == ProcessingState.loading ||
+          p.processingState == ProcessingState.buffering;
+      QuranAudioHandler.instance.syncPlaybackState(
+        player: p,
+        isPlaying: p.playing,
+        isBuffering: isBuffering,
+      );
+    }
     unawaited(_feed());
   }
 

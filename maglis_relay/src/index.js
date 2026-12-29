@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+export { CommunityBoard } from "./community.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const MAX_PAYLOAD_BYTES = 65536;
@@ -238,6 +239,41 @@ export default {
       const id = env.RELAY.idFromName(`maglis_room_${cleanRoom}`);
       const stub = env.RELAY.get(id);
       return stub.fetch(request);
+    }
+
+    if (url.pathname.startsWith("/community/")) {
+      const m = request.method;
+      if (m !== "GET" && m !== "POST" && m !== "DELETE" && m !== "OPTIONS") {
+        return new Response(JSON.stringify({ error: "method_not_allowed" }), {
+          status: 405,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+            "Allow": "GET, POST, DELETE, OPTIONS",
+          },
+        });
+      }
+      const p = url.pathname;
+      const validCommunityPath =
+        p === "/community/posts" ||
+        p === "/community/report" ||
+        p === "/community/admin/reports" ||
+        p === "/community/admin/bans" ||
+        p === "/community/admin/ban" ||
+        /^\/community\/admin\/bans\/[a-zA-Z0-9_-]{6,64}$/.test(p) ||
+        /^\/community\/admin\/(posts|comments)\/[a-zA-Z0-9_-]{6,64}\/unhide$/.test(p) ||
+        /^\/community\/posts\/[a-zA-Z0-9_-]{6,64}(\/comments)?$/.test(p) ||
+        /^\/community\/comments\/[a-zA-Z0-9_-]{6,64}$/.test(p);
+      if (!validCommunityPath) {
+        return new Response(JSON.stringify({ error: "not_found" }), {
+          status: 404,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
+      return env.COMMUNITY.get(env.COMMUNITY.idFromName("global")).fetch(request);
     }
 
     return new Response(

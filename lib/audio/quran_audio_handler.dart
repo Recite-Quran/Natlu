@@ -10,13 +10,18 @@ import '../core/app_state.dart' show AppState;
 import '../l10n/l10n.dart';
 import 'quran_audio_service.dart';
 
-/// Central AudioHandler connecting `just_audio` to `audio_service` and Android MediaSession.
+/// Central AudioHandler connecting `just_audio` to `audio_service` and native
+/// media sessions (Android MediaStyle & iOS MPNowPlayingInfoCenter).
 ///
 /// Implements a unified, single-instance background and lockscreen media notification:
-/// - Exact 3 controls: Previous, Play/Pause, Next
-/// - App logo cached and passed as [MediaItem.artUri]
-/// - Tagged and labeled in the app language
-/// - Swipe-to-dismiss support: `androidStopForegroundOnPause: true` + [onNotificationDeleted] -> stops audio.
+/// - Transport controls: Previous, Play/Pause, Next (3 standard media buttons)
+/// - Android monochrome white status bar icon (`drawable/ic_notification`)
+/// - Artwork: copies the existing `assets/icon/app_icon.png` once to app support
+///   storage so both Android and iOS load it natively via `Uri.file(...)`
+///   without adding any new asset files or runtime image rendering.
+/// - Title = Surah & Ayah, Subtitle/Artist = app title (`l10n.quranTitle`)
+/// - Swipe-to-dismiss support on Android: `androidStopForegroundOnPause: true` +
+///   [onNotificationDeleted] -> stops audio.
 class QuranAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
   static QuranAudioHandler? _instance;
@@ -53,8 +58,9 @@ class QuranAudioHandler extends BaseAudioHandler
           androidNotificationChannelName: appL10n.quranTitle,
           androidNotificationOngoing: false,
           androidStopForegroundOnPause: true,
-          androidNotificationIcon: 'mipmap/ic_launcher',
-          androidShowNotificationBadge: true,
+          androidNotificationIcon: 'drawable/ic_notification',
+          notificationColor: const Color(0xFF123640),
+          androidShowNotificationBadge: false,
         ),
       );
 
@@ -66,26 +72,28 @@ class QuranAudioHandler extends BaseAudioHandler
     }
   }
 
-  /// Caches the app logo asset from `assets/icon/app_icon.png` to disk so Android
-  /// MediaStyle notification and lockscreen artwork can load it instantly via file URI.
+  /// Copies the existing `assets/icon/app_icon.png` bytes once into app support
+  /// storage so both Android MediaStyle and iOS MPNowPlayingInfoCenter load it
+  /// natively via `file://` URI (zero new assets, zero runtime rendering).
   static Future<void> _cacheAppIconUri() async {
     if (_cachedArtUri != null) return;
     try {
-      final byteData = await rootBundle.load('assets/icon/app_icon.png');
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/quran_app_logo.png');
-      final exists = await file.exists();
-      if (!exists || await file.length() != byteData.lengthInBytes) {
-        final bytes = byteData.buffer.asUint8List(
-          byteData.offsetInBytes,
-          byteData.lengthInBytes,
+      final dir = await getApplicationSupportDirectory();
+      final file = File('${dir.path}/app_icon.png');
+      if (!await file.exists() || await file.length() == 0) {
+        final byteData = await rootBundle.load('assets/icon/app_icon.png');
+        await file.writeAsBytes(
+          byteData.buffer.asUint8List(
+            byteData.offsetInBytes,
+            byteData.lengthInBytes,
+          ),
+          flush: true,
         );
-        await file.writeAsBytes(bytes, flush: true);
       }
       _cachedArtUri = Uri.file(file.path);
     } catch (e) {
       if (kDebugMode) {
-        debugPrint('[QuranAudioHandler] Failed to cache app logo: $e');
+        debugPrint('[QuranAudioHandler] Failed to cache app icon: $e');
       }
     }
   }
@@ -105,8 +113,9 @@ class QuranAudioHandler extends BaseAudioHandler
       id: itemId,
       album: l10n.quranTitle,
       title: verseLabel,
-      displayTitle: l10n.quranTitle,
-      displaySubtitle: verseLabel,
+      artist: l10n.quranTitle,
+      displayTitle: verseLabel,
+      displaySubtitle: l10n.quranTitle,
       artUri: _cachedArtUri,
     );
 
@@ -150,11 +159,7 @@ class QuranAudioHandler extends BaseAudioHandler
           if (isPlaying) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
         ],
-        systemActions: const {
-          MediaAction.seek,
-          MediaAction.seekForward,
-          MediaAction.seekBackward,
-        },
+        systemActions: const {MediaAction.seek},
         androidCompactActionIndices: const [0, 1, 2],
         processingState: processing,
         playing: isPlaying,

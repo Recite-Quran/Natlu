@@ -14,6 +14,10 @@
       {
         "name": "RELAY",
         "class_name": "MaglisRelay"
+      },
+      {
+        "name": "COMMUNITY",
+        "class_name": "CommunityBoard"
       }
     ]
   },
@@ -21,6 +25,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["MaglisRelay"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["CommunityBoard"]
     }
   ]
 }

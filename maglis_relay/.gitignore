@@ -1,2 +1,7 @@
 # Copied from maglis_config.json on every deploy.
 public/config
+
+# Local Node / Wrangler artifacts (never commit)
+node_modules/
+.wrangler/
+.dev.vars

@@ -24,7 +24,16 @@
   "versesCount": "{count, plural, one{{count} verse} other{{count} verses}}",
   "verseNumber": "Ayah {ayah}",
   "surahAndVerse": "Surah {surah} - Ayah {ayah}",
-  "@surahAndVerse": {"placeholders": {"surah": {"type": "String"}, "ayah": {"type": "int"}}},
+  "@surahAndVerse": {
+    "placeholders": {
+      "surah": {
+        "type": "String"
+      },
+      "ayah": {
+        "type": "int"
+      }
+    }
+  },
   "pageNumber": "Page {page}",
   "splashError": "Error: {error}",
   "dockSettings": "Settings",
@@ -122,17 +131,47 @@
   "downloadMinimize": "Minimize",
   "downloadPill": "Downloading audio {percent}%",
   "downloadVerses": "{total, plural, one{{done} / {total} ayah} other{{done} / {total} ayahs}}",
-  "@downloadVerses": {"placeholders": {"total": {"type": "int"}, "done": {"type": "int"}}},
+  "@downloadVerses": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      },
+      "done": {
+        "type": "int"
+      }
+    }
+  },
   "downloadPaused": "Download paused",
   "downloadStarting": "Downloading...",
   "downloadSurah": "Downloading {surah} (ayah {ayah} of {total})...",
-  "@downloadSurah": {"placeholders": {"surah": {"type": "String"}, "ayah": {"type": "int"}, "total": {"type": "int"}}},
+  "@downloadSurah": {
+    "placeholders": {
+      "surah": {
+        "type": "String"
+      },
+      "ayah": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "downloadCompleteBanner": "{count, plural, one{Downloaded audio for {count} surah for offline use} other{Downloaded audio for {count} surahs for offline use}}",
   "downloadPartialBanner": "{count, plural, one{{count} verse did not download. Retry to finish remaining files} other{{count} verses did not download. Retry to finish remaining files}}",
   "downloadOffline": "No internet, waiting for the network...",
   "downloadBackOnline": "Back online, resuming...",
   "downloadRetrying": "Weak connection, retrying ({attempt}/{total})...",
-  "@downloadRetrying": {"placeholders": {"attempt": {"type": "int"}, "total": {"type": "int"}}},
+  "@downloadRetrying": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "meetingTitle": "Meeting",
   "meetingOngoing": "You are in a meeting",
   "meetingHowItWorks": "How it works",
@@ -171,7 +210,16 @@
   "meetingMicEarpiece": "Mic is silenced in earpiece mode. Switch to loudspeaker for tracking",
   "meetingMicSilent": "No microphone audio detected. Check headset mute or switch to loudspeaker",
   "meetingInviteMessage": "> Indeed, those who recite the Book of Allah and establish prayer and spend out of what We have provided them, secretly and publicly, expect a trade that will never perish.\n\nWaiting for you in our recitation circle on \"Recite Quran\" ❤️\n\n🔗 Direct Link:\n{link}\n\nMeeting Code: {code}",
-  "@meetingInviteMessage": {"placeholders": {"link": {"type": "String"}, "code": {"type": "String"}}},
+  "@meetingInviteMessage": {
+    "placeholders": {
+      "link": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "meetingGuideStartBody": "Tap New meeting, or enter the 5-digit code you received.",
   "meetingGuideShareBody": "Tap Invite to send the link and the code. Up to 4 people, including you.",
   "meetingGuideHideTitle": "Go back to the Mushaf",
@@ -284,5 +332,90 @@
   "hintInRoomBody": "Tap Invite to send the link, then Hide to go back to the Mushaf.",
   "settingsTajweedColors": "Tajweed colors",
   "hintTajweedColorsTitle": "Color the tajweed",
-  "hintTajweedColorsBody": "Color the Mushaf letters by tajweed rules (Madd, Ghunnah, Qalqalah and more) to help your reading."
+  "hintTajweedColorsBody": "Color the Mushaf letters by tajweed rules (Madd, Ghunnah, Qalqalah and more) to help your reading.",
+  "communityTitle": "Community",
+  "communityNamePromptTitle": "Choose your name",
+  "communityNameHint": "Your display name",
+  "communityNameContinue": "Continue",
+  "communityEditName": "Edit name",
+  "communitySortNew": "Recent",
+  "communityMyPosts": "My Posts",
+  "communityPostHint": "Write a post...",
+  "communityReplyHint": "Write a reply...",
+  "communitySend": "Send",
+  "communityReplies": "Replies",
+  "communityEmpty": "No posts yet. Start the conversation.",
+  "communityNoReplies": "No replies yet.",
+  "communityLoadMore": "Load more",
+  "communityRefresh": "Refresh",
+  "communityError": "Could not load. Please try again.",
+  "communityRateLimited": "Please wait a moment before posting again.",
+  "communityReservedName": "That name is reserved. Please choose another.",
+  "communityReport": "Report",
+  "communityReported": "Report sent",
+  "communityHidden": "Hidden",
+  "communityBack": "Back",
+  "communityJustNow": "Just now",
+  "communityMinutesAgo": "{count}m",
+  "communityHoursAgo": "{count}h",
+  "communityReportTitle": "Report content",
+  "communityReportHint": "Reason (optional)",
+  "communityYesterdayAt": "Yesterday at {time}",
+  "communityDateAt": "{date} at {time}",
+  "communityDuplicateContent": "You already posted this recently.",
+  "communityTooManyLinks": "Too many links in one message.",
+  "hifzTitle": "Today's Hifz",
+  "hifzNew": "New Hifz",
+  "hifzRevision": "Revision",
+  "hifzStreak": "{count, plural, one{{count} day streak} other{{count} days streak}}",
+  "@hifzStreak": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzAllDone": "All done for today",
+  "hifzEdit": "Edit",
+  "hifzFromAyah": "From ayah",
+  "hifzPerDay": "Daily amount",
+  "hifzUnitAyahs": "Ayahs",
+  "hifzUnitPages": "Pages",
+  "hifzRange": "Ayah {from}–{to}",
+  "@hifzRange": {
+    "placeholders": {
+      "from": {
+        "type": "int"
+      },
+      "to": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzPagesRange": "Pages {from}–{to}",
+  "@hifzPagesRange": {
+    "placeholders": {
+      "from": {
+        "type": "int"
+      },
+      "to": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzCompletedPlan": "Plan completed",
+  "hifzRemove": "Remove",
+  "hifzTodayLabel": "Today: {range}",
+  "@hifzTodayLabel": {
+    "placeholders": {
+      "range": {
+        "type": "String"
+      }
+    }
+  },
+  "communityDelete": "Delete",
+  "communityDeleteTitle": "Delete this?",
+  "communityDeleted": "Deleted",
+  "communityMyPostsEmpty": "You haven't posted yet.",
+  "communityBanned": "You are blocked from posting in the community."
 }

@@ -470,6 +470,7 @@ class _Actions extends StatelessWidget {
     final main = AppButton(
       label: primary.label,
       icon: primary.icon,
+      isDestructive: primary.isDestructive,
       onPressed: primary.onPressed,
     );
     if (secondary == null) return SizedBox(width: double.infinity, child: main);
@@ -499,27 +500,44 @@ class AppButton extends StatelessWidget {
   final String label;
   final IconData? icon;
   final VoidCallback? onPressed;
+  final bool isDestructive;
 
   const AppButton({
     super.key,
     required this.label,
     this.icon,
     required this.onPressed,
+    this.isDestructive = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = AppState.instance.colors;
-    final Color ink = onPressed == null ? c.muted : c.onPrimary;
+    final Color fill = isDestructive ? UiFill.stop : c.primary;
+    final Color ink = onPressed == null
+        ? c.muted
+        : (isDestructive ? Colors.white : c.onPrimary);
     return FilledButton(
       onPressed: onPressed,
       style: FilledButton.styleFrom(
-        backgroundColor: c.primary,
+        backgroundColor: fill,
         disabledBackgroundColor: c.muted.withValues(alpha: 0.18),
         elevation: 0,
         minimumSize: const Size(0, 52),
         padding: const EdgeInsets.symmetric(horizontal: 26),
         shape: UiRadius.buttonShape,
+        backgroundBuilder: isDestructive
+            ? (context, states, child) =>
+                  states.contains(WidgetState.disabled)
+                  ? child ?? const SizedBox.shrink()
+                  : Ink(
+                      decoration: ShapeDecoration(
+                        shape: UiRadius.buttonShape,
+                        gradient: UiFill.accent(UiFill.stop),
+                      ),
+                      child: child,
+                    )
+            : null,
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
@@ -580,29 +598,43 @@ typedef AppBottomSheetContentBuilder =
       bool isDark,
     );
 
-/// Sheet title with its close button.
+/// Sheet title with optional leading button, action, and close button.
 class AppSheetHeader extends StatelessWidget {
   final String title;
+
+  /// Optional button before the title (e.g. a back arrow).
+  final Widget? leading;
 
   /// A second button before the close button.
   final Widget? action;
 
-  const AppSheetHeader({super.key, required this.title, this.action});
+  const AppSheetHeader({
+    super.key,
+    required this.title,
+    this.leading,
+    this.action,
+  });
 
   @override
   Widget build(BuildContext context) {
     final app = AppState.instance;
     final c = app.colors;
     return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(22, 2, 14, 10),
+      padding: EdgeInsetsDirectional.fromSTEB(
+        leading != null ? 14 : 22,
+        2,
+        14,
+        10,
+      ),
       child: Row(
         children: [
+          if (leading != null) ...[leading!, const SizedBox(width: 10)],
           Expanded(
             child: Text(
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: UiType.title(c.text, size: 21),
+              style: UiType.title(c.text, size: leading != null ? 20 : 21),
             ),
           ),
           ?action,
@@ -612,6 +644,60 @@ class AppSheetHeader extends StatelessWidget {
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Transient pill toast overlaid near the top of a bottom sheet.
+class ToastPillOverlay extends StatelessWidget {
+  final String? toast;
+  final ThemeColors c;
+  final double topOffset;
+
+  const ToastPillOverlay({
+    super.key,
+    required this.toast,
+    required this.c,
+    this.topOffset = 4,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 16,
+      right: 16,
+      top: topOffset,
+      child: IgnorePointer(
+        child: AnimatedSwitcher(
+          duration: UiMotion.fast,
+          child: toast == null
+              ? const SizedBox.shrink(key: ValueKey('no_toast'))
+              : Align(
+                  key: const ValueKey('toast'),
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.text,
+                      borderRadius: BorderRadius.circular(UiRadius.pill),
+                    ),
+                    child: Text(
+                      toast!,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      style: UiType.display(
+                        c.surface,
+                        size: 12,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
       ),
     );
   }

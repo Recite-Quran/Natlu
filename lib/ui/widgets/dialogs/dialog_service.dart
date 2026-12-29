@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
     show ReciterError, VoiceSearchResult;
 import '../../../audio/quran_audio_service.dart';
+import '../../../community/community_sheet.dart';
 import '../../../core/app_state.dart';
 import '../../../core/highlighting_controller.dart';
 import 'app_alert_dialogs.dart';
@@ -137,6 +138,10 @@ abstract final class DialogService {
     String? initialCode,
   }) {
     return MeetingScreen.open(context, initialCode: initialCode);
+  }
+
+  static Future<void> showCommunity(BuildContext context) {
+    return CommunitySheet.open(context);
   }
 
   static Future<void> showSurahPicker(

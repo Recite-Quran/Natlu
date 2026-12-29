@@ -237,7 +237,7 @@ class _MeetingScreenState extends State<MeetingScreen> {
                       onHelp: _showHelp,
                     ),
             ),
-            _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
+            ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
           ],
         );
       },
@@ -894,7 +894,7 @@ class _MeetingSessionSheetState extends State<MeetingSessionSheet> {
                   ),
                 ],
               ),
-              _ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
+              ToastPillOverlay(toast: _toast, c: c, topOffset: 4),
             ],
           );
         },
@@ -1051,58 +1051,6 @@ class _ReconnectBar extends StatelessWidget {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ToastPillOverlay extends StatelessWidget {
-  final String? toast;
-  final ThemeColors c;
-  final double topOffset;
-
-  const _ToastPillOverlay({
-    required this.toast,
-    required this.c,
-    required this.topOffset,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned(
-      left: 16,
-      right: 16,
-      top: topOffset,
-      child: IgnorePointer(
-        child: AnimatedSwitcher(
-          duration: UiMotion.fast,
-          child: toast == null
-              ? const SizedBox.shrink(key: ValueKey('no_toast'))
-              : Align(
-                  key: const ValueKey('toast'),
-                  alignment: Alignment.center,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: c.text,
-                      borderRadius: BorderRadius.circular(UiRadius.pill),
-                    ),
-                    child: Text(
-                      toast!,
-                      maxLines: 2,
-                      textAlign: TextAlign.center,
-                      style: UiType.display(
-                        c.surface,
-                        size: 12,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
         ),
       ),
     );

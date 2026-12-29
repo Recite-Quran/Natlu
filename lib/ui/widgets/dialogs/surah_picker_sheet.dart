@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../community/community_sheet.dart';
 import '../../../core/app_state.dart';
 import '../../../core/surah_names.dart';
 import '../../../l10n/l10n.dart';
@@ -8,6 +9,7 @@ import '../../../mushaf/mushaf_provider.dart';
 import '../../design/ui_style.dart';
 import '../../feature_hints.dart';
 import 'dialog_base.dart';
+import 'hifz_plan_sheet.dart';
 
 class SurahListTile extends StatelessWidget {
   final int surahNumber;
@@ -119,7 +121,7 @@ class SurahBrowser extends StatefulWidget {
   final int current;
   final void Function(int surah) onPick;
   final bool showLayoutToggle;
-  final VoidCallback onVoiceSearchToggle;
+  final VoidCallback? onVoiceSearchToggle;
   final int initialScrollIndex;
 
   const SurahBrowser({
@@ -127,7 +129,7 @@ class SurahBrowser extends StatefulWidget {
     required this.current,
     required this.onPick,
     this.showLayoutToggle = true,
-    required this.onVoiceSearchToggle,
+    this.onVoiceSearchToggle,
     this.initialScrollIndex = 0,
   });
 
@@ -264,7 +266,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
       children: [
         if (widget.showLayoutToggle)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
             child: AppSegmentedPillSelector(
               icons: const [
                 Icons.format_list_bulleted_rounded,
@@ -273,6 +275,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
               labels: [l10n.surahListView, l10n.surahMushafView],
               selected: app.isMushafMode ? 1 : 0,
               c: c,
+              height: 30,
               onSelected: (i) {
                 final enableMushaf = (i == 1);
                 if (app.isMushafMode != enableMushaf) {
@@ -286,13 +289,13 @@ class _SurahBrowserState extends State<SurahBrowser> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: Row(
             children: [
               Expanded(
                 child: Container(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
                     color: UiFill.card(c, isDark),
                     borderRadius: BorderRadius.circular(UiRadius.button),
@@ -300,7 +303,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.search_rounded, color: c.muted, size: 20),
+                      Icon(Icons.search_rounded, color: c.muted, size: 18),
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
@@ -308,20 +311,20 @@ class _SurahBrowserState extends State<SurahBrowser> {
                           onChanged: _onQueryChanged,
                           style: UiType.body(
                             c.text,
-                            size: 13.5,
+                            size: 13,
                             weight: FontWeight.w500,
                           ),
                           cursorColor: c.primary,
                           decoration: InputDecoration(
                             hintText: l10n.surahSearchHint,
-                            hintStyle: UiType.body(c.textSecondary, size: 13.5),
+                            hintStyle: UiType.body(c.textSecondary, size: 13),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
                             filled: false,
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(
-                              vertical: 12,
+                              vertical: 8,
                             ),
                           ),
                         ),
@@ -331,7 +334,12 @@ class _SurahBrowserState extends State<SurahBrowser> {
                         builder: (_, q, _) => q.isNotEmpty
                             ? IconButton(
                                 visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.close_rounded, size: 18),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 30,
+                                  minHeight: 30,
+                                ),
+                                icon: const Icon(Icons.close_rounded, size: 17),
                                 color: c.textSecondary,
                                 onPressed: () {
                                   _searchCtrl.clear();
@@ -344,52 +352,55 @@ class _SurahBrowserState extends State<SurahBrowser> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              AppScaleButton(
-                onTap: () {
-                  unawaited(
-                    FeatureHints.instance.used(FeatureHint.voiceSearch),
-                  );
-                  unawaited(
-                    FeatureHints.instance.used(FeatureHint.searchBySpeaking),
-                  );
-                  widget.onVoiceSearchToggle();
-                },
-                child: HintGlow(
-                  hints: const {FeatureHint.searchBySpeaking},
-                  radius: UiRadius.button,
-                  child: Container(
-                    height: 48,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(
-                      gradient: UiFill.accent(c.primary),
-                      borderRadius: BorderRadius.circular(UiRadius.button),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.mic_rounded, color: c.onPrimary, size: 19),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            isTight ? l10n.voiceSearchShort : l10n.voiceSearch,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: UiType.button(c.onPrimary, size: 12.5),
+              if (widget.onVoiceSearchToggle != null) ...[
+                const SizedBox(width: 8),
+                AppScaleButton(
+                  onTap: () {
+                    unawaited(
+                      FeatureHints.instance.used(FeatureHint.voiceSearch),
+                    );
+                    unawaited(
+                      FeatureHints.instance.used(FeatureHint.searchBySpeaking),
+                    );
+                    widget.onVoiceSearchToggle!();
+                  },
+                  child: HintGlow(
+                    hints: const {FeatureHint.searchBySpeaking},
+                    radius: UiRadius.button,
+                    child: Container(
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        gradient: UiFill.accent(c.primary),
+                        borderRadius: BorderRadius.circular(UiRadius.button),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.mic_rounded, color: c.onPrimary, size: 17),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              isTight ? l10n.voiceSearchShort : l10n.voiceSearch,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: UiType.button(c.onPrimary, size: 12),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
-        const InlineHint(
-          FeatureHint.searchBySpeaking,
-          padding: EdgeInsets.fromLTRB(16, 6, 16, 8),
-        ),
+        if (widget.onVoiceSearchToggle != null)
+          const InlineHint(
+            FeatureHint.searchBySpeaking,
+            padding: EdgeInsets.fromLTRB(16, 6, 16, 8),
+          ),
         Flexible(
           child: ValueListenableBuilder<String>(
             valueListenable: _queryNotifier,
@@ -464,7 +475,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
   }
 }
 
-class SurahPickerSheet extends StatelessWidget {
+class SurahPickerSheet extends StatefulWidget {
   final int current;
   final void Function(int surah, {int? ayah}) onPick;
   final bool isRecording;
@@ -485,21 +496,149 @@ class SurahPickerSheet extends StatelessWidget {
   });
 
   @override
+  State<SurahPickerSheet> createState() => _SurahPickerSheetState();
+}
+
+class _SurahPickerSheetState extends State<SurahPickerSheet> {
+  final HifzPlanController _hifz = HifzPlanController.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_hifz.ensureLoaded());
+  }
+
+  void _openAfterPop(
+    BuildContext context,
+    void Function(BuildContext navContext) open,
+  ) {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) nav.pop();
+    if (nav.context.mounted) open(nav.context);
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AppBottomSheet(
       maxHeightFactor: 0.65,
       isFixed: true,
-      child: SurahBrowser(
-        current: current,
-        showLayoutToggle: showLayoutToggle,
-        initialScrollIndex: (current - 1).clamp(0, 113),
-        onPick: onPick,
-        onVoiceSearchToggle: () {
-          if (Navigator.of(context).canPop()) {
-            Navigator.pop(context);
-          }
-          onVoiceSearchToggle();
-        },
+      builder: (context, c, isDark) => Column(
+        children: [
+          Expanded(
+            child: SurahBrowser(
+              current: widget.current,
+              showLayoutToggle: widget.showLayoutToggle,
+              initialScrollIndex: (widget.current - 1).clamp(0, 113),
+              onPick: widget.onPick,
+              onVoiceSearchToggle: () {
+                if (Navigator.of(context).canPop()) Navigator.pop(context);
+                widget.onVoiceSearchToggle();
+              },
+            ),
+          ),
+          const UiDivider(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: ListenableBuilder(
+                    listenable: _hifz,
+                    builder: (context, _) {
+                      final allDone = _hifz.isAllDoneToday;
+                      return _BottomActionButton(
+                        icon: allDone
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.bookmark_added_outlined,
+                        label: context.l10n.hifzTitle,
+                        c: c,
+                        isDark: isDark,
+                        trailing: _hifz.hasPlan
+                            ? Text(
+                                context.l10n.digits(
+                                  '${_hifz.completedTodayCount}/${_hifz.configuredCount}',
+                                ),
+                                style: UiType.caption(
+                                  c.textSecondary,
+                                  size: 12.5,
+                                ),
+                              )
+                            : null,
+                        onTap: () => _openAfterPop(
+                          context,
+                          (ctx) => HifzPlanSheet.show(ctx, onPick: widget.onPick),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _BottomActionButton(
+                    icon: Icons.forum_outlined,
+                    label: context.l10n.communityTitle,
+                    c: c,
+                    isDark: isDark,
+                    onTap: () => _openAfterPop(context, CommunitySheet.open),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BottomActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Widget? trailing;
+  final ThemeColors c;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _BottomActionButton({
+    required this.icon,
+    required this.label,
+    required this.c,
+    required this.isDark,
+    required this.onTap,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AppScaleButton(
+      onTap: onTap,
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: UiFill.card(c, isDark),
+          borderRadius: BorderRadius.circular(UiRadius.button),
+          border: Border.all(color: UiFill.line(c, isDark)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 18, color: c.primary),
+            const SizedBox(width: 6),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: UiType.rowTitle(c.text).copyWith(fontSize: 13),
+                ),
+              ),
+            ),
+            if (trailing != null) ...[const SizedBox(width: 6), trailing!],
+          ],
+        ),
       ),
     );
   }
