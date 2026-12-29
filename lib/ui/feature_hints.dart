@@ -30,6 +30,7 @@ enum HintPlace {
   yellowWord,
   surahSheet,
   meetingSheet,
+  settingsSheet,
 
   /// Only explained on the "How to use" page.
   guide,
@@ -56,7 +57,8 @@ enum FeatureHint {
   takeTurn(Icons.groups_rounded, HintPlace.meeting),
   searchBySpeaking(Icons.mic_rounded, HintPlace.surahSheet),
   startOrJoin(Icons.videocam_rounded, HintPlace.meetingSheet),
-  inRoom(Icons.ios_share_rounded, HintPlace.meetingSheet);
+  inRoom(Icons.ios_share_rounded, HintPlace.meetingSheet),
+  tajweedColors(Icons.format_color_text_rounded, HintPlace.settingsSheet);
 
   final IconData icon;
   final HintPlace place;
@@ -82,6 +84,7 @@ enum FeatureHint {
     searchBySpeaking => l10n.voiceSearch,
     startOrJoin => l10n.hintStartOrJoinTitle,
     inRoom => l10n.hintInRoomTitle,
+    tajweedColors => l10n.hintTajweedColorsTitle,
   };
 
   String body(AppLocalizations l10n) => switch (this) {
@@ -104,6 +107,7 @@ enum FeatureHint {
     // What a meeting is; the buttons below it already say how to begin.
     startOrJoin => l10n.introMeetingBody,
     inRoom => l10n.hintInRoomBody,
+    tajweedColors => l10n.hintTajweedColorsBody,
   };
 }
 

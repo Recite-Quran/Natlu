@@ -51,6 +51,7 @@ const PRECACHE = [
   'assets/fonts/MaterialIcons-Regular.otf',
   'assets/assets/icon/app_icon.png',
   'assets/assets/quran_words.json',
+  'assets/assets/tajweed/dar-al-maarifa.qtd',
   'assets/packages/recite_quran/assets/model/tokens.txt',
   'assets/packages/qvp_flutter/assets/wasm/qvp_ffi.wasm',
   'assets/packages/quran_tarteel/assets/words_phonemes.json',

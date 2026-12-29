@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Recite qualquer versículo para ir direto à sua surata.",
   "hintStartOrJoinTitle": "Inicie ou entre",
   "hintInRoomTitle": "Compartilhe o código",
-  "hintInRoomBody": "Toque em \"Convidar\" para enviar o link e depois em \"Ocultar\" para voltar ao Mushaf."
+  "hintInRoomBody": "Toque em \"Convidar\" para enviar o link e depois em \"Ocultar\" para voltar ao Mushaf.",
+  "settingsTajweedColors": "Cores de tajwid",
+  "hintTajweedColorsTitle": "Colorir o tajwid",
+  "hintTajweedColorsBody": "Colora as letras do Mushaf conforme as regras de tajwid (madd, ghunnah, qalqalah e mais) para facilitar a leitura."
 }

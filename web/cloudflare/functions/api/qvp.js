@@ -24,7 +24,7 @@ export async function onRequest(context) {
   }
 
   // Strictly sanitize filename: prevent path traversal or unexpected characters
-  if (!file || !/^[a-zA-Z0-9_\-\.]+\.(qvp|qva|json|wasm|bin)$/.test(file) || file.includes('..')) {
+  if (!file || !/^[a-zA-Z0-9_\-\.]+\.(qvp|qvl|qva|json|wasm|bin)$/.test(file) || file.includes('..')) {
     return new Response('Invalid or missing file parameter', {
       status: 400,
       headers: {
@@ -34,7 +34,7 @@ export async function onRequest(context) {
     });
   }
 
-  const upstreamUrl = `https://cdn.quran.ws/qvp/v0.4.0/${file}`;
+  const upstreamUrl = `https://cdn.quran.ws/qvp/v0.9.0/${file}`;
 
   try {
     const upstreamRes = await fetch(upstreamUrl, {

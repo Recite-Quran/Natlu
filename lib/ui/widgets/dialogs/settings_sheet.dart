@@ -174,6 +174,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final Listenable _listenable = Listenable.merge([
     AppState.instance.themeAndLanguageListenable,
     AppState.instance.mushafModeNotifier,
+    AppState.instance.tajweedColorsNotifier,
     AppState.instance.forceFallbackNotifier,
   ]);
 
@@ -193,7 +194,23 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final group in groups) _SettingsCard(group, c, isDark),
+              _SettingsCard(groups.first, c, isDark),
+              if (app.isMushafMode) ...[
+                const InlineHint(
+                  FeatureHint.tajweedColors,
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
+                ),
+                HintGlow(
+                  hints: const {FeatureHint.tajweedColors},
+                  radius: UiRadius.card,
+                  child: _SettingsCard(
+                    [_buildTajweedColorsTile(c, l10n, app)],
+                    c,
+                    isDark,
+                  ),
+                ),
+              ],
+              for (final group in groups.skip(1)) _SettingsCard(group, c, isDark),
               _SettingsCard([_buildTelegramTile(c, l10n)], c, isDark),
               _buildBottomLabels(context, c, l10n),
             ],
@@ -271,6 +288,29 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
     ];
+  }
+
+  Widget _buildTajweedColorsTile(
+    ThemeColors c,
+    AppLocalizations l10n,
+    AppState app,
+  ) {
+    void toggle(bool on) {
+      unawaited(FeatureHints.instance.used(FeatureHint.tajweedColors));
+      unawaited(app.setTajweedColors(on));
+    }
+
+    return SettingTile(
+      icon: Icons.format_color_text_rounded,
+      title: l10n.settingsTajweedColors,
+      c: c,
+      onTap: () => toggle(!app.isTajweedColorsOn),
+      trailing: Switch(
+        value: app.isTajweedColorsOn,
+        activeTrackColor: c.primary,
+        onChanged: toggle,
+      ),
+    );
   }
 
   Widget _buildTelegramTile(ThemeColors c, AppLocalizations l10n) => SettingTile(
@@ -381,6 +421,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   'tajweed_check_plain_letters',
                   AppState.strictMatchingKey,
                   AppState.teacherKey,
+                  AppState.tajweedColorsKey,
                   'seen_banner_ids',
                   OnboardingScreen.doneKey,
                 ];
@@ -444,7 +485,7 @@ class SettingsSheet extends StatelessWidget {
       maxHeightFactor: 0.65,
       headerBuilder: (context, c, isDark) =>
           AppSheetHeader(title: context.l10n.dockSettings),
-      child: const SettingsPage(),
+      child: const HintPointerHost(child: SettingsPage()),
     );
   }
 }

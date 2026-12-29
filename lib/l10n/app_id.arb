@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Bacakan ayat apa saja untuk langsung menuju surahnya.",
   "hintStartOrJoinTitle": "Mulai atau gabung",
   "hintInRoomTitle": "Bagikan kode",
-  "hintInRoomBody": "Ketuk \"Undang\" untuk mengirim tautan, lalu \"Sembunyikan\" untuk kembali ke mushaf."
+  "hintInRoomBody": "Ketuk \"Undang\" untuk mengirim tautan, lalu \"Sembunyikan\" untuk kembali ke mushaf.",
+  "settingsTajweedColors": "Warna tajwid",
+  "hintTajweedColorsTitle": "Warnai hukum tajwid",
+  "hintTajweedColorsBody": "Warnai huruf Mushaf sesuai hukum tajwid (mad, ghunnah, qalqalah, dan lainnya) untuk memudahkan membaca."
 }

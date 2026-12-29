@@ -408,6 +408,24 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('blurMode', isBlurMode);
   }
 
+  // ── Tajweed Colors ─────────────────────────────────────────────────────────
+
+  static const String tajweedColorsKey = 'tajweed_colors';
+
+  /// Whether the Mushaf paints the printed Dar al-Maarifa tajweed colours.
+  /// Purely visual and separate from recitation checking.
+  final ValueNotifier<bool> tajweedColorsNotifier = ValueNotifier<bool>(false);
+  bool get isTajweedColorsOn => tajweedColorsNotifier.value;
+
+  Future<void> setTajweedColors(bool on) async {
+    if (tajweedColorsNotifier.value == on) return;
+    tajweedColorsNotifier.value = on;
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setBool(tajweedColorsKey, on);
+    } catch (_) {}
+  }
+
   // ── Teacher ────────────────────────────────────────────────────────────────
 
   static const String teacherKey = 'teacher_on';
@@ -1009,6 +1027,7 @@ class AppState extends ChangeNotifier {
           : AppMode.wordChecker;
       teacherNotifier.value =
           prefs.getBool(teacherKey) ?? (currentMode == AppMode.tajweed);
+      tajweedColorsNotifier.value = prefs.getBool(tajweedColorsKey) ?? false;
       tajweedConfigNotifier.value = _tajweedConfig;
       matchingStrictnessNotifier.value =
           prefs.getBool(strictMatchingKey) ?? false

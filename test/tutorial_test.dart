@@ -222,7 +222,8 @@ void main() {
     expect(listed, {
       for (final hint in FeatureHint.values)
         if (hint.place != HintPlace.surahSheet &&
-            hint.place != HintPlace.meetingSheet)
+            hint.place != HintPlace.meetingSheet &&
+            hint.place != HintPlace.settingsSheet)
           hint,
     });
   });

@@ -281,5 +281,8 @@
   "hintSearchBySpeakingBody": "Recite any verse to jump straight to its surah.",
   "hintStartOrJoinTitle": "Start or join",
   "hintInRoomTitle": "Share the code",
-  "hintInRoomBody": "Tap Invite to send the link, then Hide to go back to the Mushaf."
+  "hintInRoomBody": "Tap Invite to send the link, then Hide to go back to the Mushaf.",
+  "settingsTajweedColors": "Tajweed colors",
+  "hintTajweedColorsTitle": "Color the tajweed",
+  "hintTajweedColorsBody": "Color the Mushaf letters by tajweed rules (Madd, Ghunnah, Qalqalah and more) to help your reading."
 }

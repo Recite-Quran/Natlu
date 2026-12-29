@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Recita cualquier aleya para ir directamente a su sura.",
   "hintStartOrJoinTitle": "Inicia o únete",
   "hintInRoomTitle": "Comparte el código",
-  "hintInRoomBody": "Toca «Invitar» para enviar el enlace y luego «Ocultar» para volver al Mushaf."
+  "hintInRoomBody": "Toca «Invitar» para enviar el enlace y luego «Ocultar» para volver al Mushaf.",
+  "settingsTajweedColors": "Colores de taywid",
+  "hintTajweedColorsTitle": "Colorea el taywid",
+  "hintTajweedColorsBody": "Colorea las letras del Mushaf según las reglas de taywid (madd, ghunnah, qalqalah y más) para facilitar la lectura."
 }

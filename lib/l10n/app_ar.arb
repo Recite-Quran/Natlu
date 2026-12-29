@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "ابحث بصوتك بأي آية للانتقال إلى سورتها فوراً.",
   "hintStartOrJoinTitle": "ابدأ أو انضم",
   "hintInRoomTitle": "شارك الرمز",
-  "hintInRoomBody": "اضغط «دعوة» لإرسال الرابط، ثم «إخفاء» للعودة إلى المصحف."
+  "hintInRoomBody": "اضغط «دعوة» لإرسال الرابط، ثم «إخفاء» للعودة إلى المصحف.",
+  "settingsTajweedColors": "تلوين التجويد",
+  "hintTajweedColorsTitle": "لوّن أحكام التجويد",
+  "hintTajweedColorsBody": "لوّن حروف المصحف بأحكام التجويد (المد والغنة والقلقلة وغيرها) لتسهيل القراءة."
 }

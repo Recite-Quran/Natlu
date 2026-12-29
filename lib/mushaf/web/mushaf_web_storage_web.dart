@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import '../../core/app_state.dart';
 
-const String qvpCdnBase = 'https://cdn.quran.ws/qvp/v0.4.0';
+const String qvpCdnBase = 'https://cdn.quran.ws/qvp/v0.9.0';
 const Duration _idbTimeout = Duration(seconds: 3);
 const Duration _cdnTimeout = Duration(seconds: 12);
 

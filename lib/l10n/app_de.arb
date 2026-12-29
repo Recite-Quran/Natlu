@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Rezitiere einen Vers, um direkt zu seiner Sure zu springen.",
   "hintStartOrJoinTitle": "Starten oder beitreten",
   "hintInRoomTitle": "Code teilen",
-  "hintInRoomBody": "Tippe auf „Einladen“, um den Link zu senden, dann auf „Ausblenden“, um zum Mushaf zurückzukehren."
+  "hintInRoomBody": "Tippe auf „Einladen“, um den Link zu senden, dann auf „Ausblenden“, um zum Mushaf zurückzukehren.",
+  "settingsTajweedColors": "Tadschwid-Farben",
+  "hintTajweedColorsTitle": "Tadschwid einfärben",
+  "hintTajweedColorsBody": "Färbe die Buchstaben im Mushaf nach den Tadschwid-Regeln (Madd, Ghunnah, Qalqalah und mehr), um das Lesen zu erleichtern."
 }

@@ -43,6 +43,7 @@ void main() {
       ..setHasChosenAutoScrollSpeed(true)
       ..setFontSize(36, persistImmediately: true)
       ..toggleBlurMode();
+    await app.setTajweedColors(true);
     await app.setMatchingStrictness(MatchingStrictness.strict);
     await app.saveMushafPage(300);
     await app.saveLastPosition(18, 40);
@@ -64,6 +65,7 @@ void main() {
     expect(app.hasChosenAutoScrollSpeed, isTrue);
     expect(app.fontSize, 36);
     expect(app.isBlurMode, isTrue);
+    expect(app.isTajweedColorsOn, isTrue);
     expect(app.matchingStrictness, MatchingStrictness.strict);
     expect(app.currentMushafPage.value, 300);
     expect((app.lastSurah, app.lastAyah), (18, 40));

@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Bacalah mana-mana ayat untuk terus ke surahnya.",
   "hintStartOrJoinTitle": "Mula atau sertai",
   "hintInRoomTitle": "Kongsi kod",
-  "hintInRoomBody": "Ketik \"Jemput\" untuk menghantar pautan, kemudian \"Sembunyi\" untuk kembali ke mushaf."
+  "hintInRoomBody": "Ketik \"Jemput\" untuk menghantar pautan, kemudian \"Sembunyi\" untuk kembali ke mushaf.",
+  "settingsTajweedColors": "Warna tajwid",
+  "hintTajweedColorsTitle": "Warnakan hukum tajwid",
+  "hintTajweedColorsBody": "Warnakan huruf Mushaf mengikut hukum tajwid (mad, ghunnah, qalqalah dan lain-lain) bagi memudahkan bacaan."
 }

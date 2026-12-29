@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "کوئی بھی آیت پڑھیں اور سیدھے اس کی سورت پر پہنچیں۔",
   "hintStartOrJoinTitle": "شروع کریں یا شامل ہوں",
   "hintInRoomTitle": "کوڈ بھیجیں",
-  "hintInRoomBody": "لنک بھیجنے کے لیے «دعوت»، پھر مصحف پر واپسی کے لیے «چھپائیں» دبائیں۔"
+  "hintInRoomBody": "لنک بھیجنے کے لیے «دعوت»، پھر مصحف پر واپسی کے لیے «چھپائیں» دبائیں۔",
+  "settingsTajweedColors": "تجوید کے رنگ",
+  "hintTajweedColorsTitle": "تجوید کو رنگین کریں",
+  "hintTajweedColorsBody": "تلاوت میں آسانی کے لیے تجوید کے اصولوں (مد، غنہ، قلقلہ اور مزید) کے مطابق مصحف کے حروف رنگین کریں۔"
 }

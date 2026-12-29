@@ -276,5 +276,8 @@
   "hintSearchBySpeakingBody": "Herhangi bir ayeti okuyarak doğrudan suresine gidin.",
   "hintStartOrJoinTitle": "Başlat veya katıl",
   "hintInRoomTitle": "Kodu paylaş",
-  "hintInRoomBody": "Bağlantıyı göndermek için \"Davet et\", sonra mushafa dönmek için \"Gizle\" düğmesine dokunun."
+  "hintInRoomBody": "Bağlantıyı göndermek için \"Davet et\", sonra mushafa dönmek için \"Gizle\" düğmesine dokunun.",
+  "settingsTajweedColors": "Tecvit renkleri",
+  "hintTajweedColorsTitle": "Tecvidi renklendir",
+  "hintTajweedColorsBody": "Okumayı kolaylaştırmak için Mushaf harflerini tecvit kurallarına göre (med, gunne, kalkale ve diğerleri) renklendirin."
 }

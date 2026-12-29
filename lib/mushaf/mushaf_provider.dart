@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:qvp_flutter/qvp_flutter.dart';
 
 import '../core/app_state.dart';
+import 'tajweed_colors.dart';
 import 'web/mushaf_web_storage.dart'
     if (dart.library.js_interop) 'web/mushaf_web_storage_web.dart'
     as web_storage;
@@ -34,8 +35,11 @@ class MushafProvider {
   /// How many outlines one slice of [_warmPage] builds before it lets a frame run.
   static const int _warmSlice = 64;
 
+  static const String _extractedMarker = '.extracted_v090';
+
   late final QvpEngine _engine;
   QvpAtlas? _atlas;
+  final TajweedColors tajweed = TajweedColors();
   bool _isReady = false;
   String? _pagesPath;
   Future<void>? _loading, _extracting;
@@ -109,11 +113,18 @@ class MushafProvider {
 
   Future<QvpPage?> _decodePage(int pageNumber) async {
     try {
-      final bytes = await _read(QuranMetadata.formatPageKey(pageNumber));
+      final bool withTajweed =
+          AppState.instance.isTajweedColorsOn && tajweed.isLoaded;
+      final results = await Future.wait([
+        _read(QuranMetadata.formatPageKey(pageNumber)),
+        if (withTajweed) _read(TajweedColors.formatLetterKey(pageNumber)),
+      ]);
+      final bytes = results[0];
       if (bytes == null || bytes.isEmpty) return null;
       final page = _engine.loadPage(bytes)
         ..hide(Sel.kind(QvpKind.ayahMarkOrnament))
         ..setDefaultColor(AppState.instance.colors.text);
+      if (withTajweed) tajweed.attachOnDecode(page, results[1]);
       _makeRoom();
       return _pages[pageNumber] = page;
     } catch (e) {
@@ -121,6 +132,9 @@ class MushafProvider {
       return null;
     }
   }
+
+  void syncTajweed(QvpPage page) =>
+      tajweed.sync(page, engine: _engine, read: _read);
 
   /// Drops the pages furthest from the reader, but never one within reach.
   void _makeRoom() {
@@ -192,12 +206,15 @@ class MushafProvider {
     try {
       final path =
           '${(await getApplicationSupportDirectory()).path}/mushaf_pages';
-      final marker = File('$path/.extracted');
+      final marker = File('$path/$_extractedMarker');
       final atlas = File('$path/atlas.qva');
+      final letters = File('$path/001.qvl');
       Future<bool> isComplete() async =>
           await marker.exists() &&
           await atlas.exists() &&
-          await atlas.length() > 0;
+          await atlas.length() > 0 &&
+          await letters.exists() &&
+          await letters.length() > 0;
 
       if (force || !await isComplete()) {
         // Without the marker, a crash half way unpacks again on the next launch.
@@ -227,7 +244,9 @@ class MushafProvider {
       if (!file.isFile || name.isEmpty) continue;
       File('$path/$name').writeAsBytesSync(file.content as List<int>);
     }
-    File('$path/.extracted').writeAsStringSync('ok');
+    final oldMarker = File('$path/.extracted');
+    if (oldMarker.existsSync()) oldMarker.deleteSync();
+    File('$path/$_extractedMarker').writeAsStringSync('ok');
   }
 
   // ── Where an ayah is ──

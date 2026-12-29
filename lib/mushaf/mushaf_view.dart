@@ -83,6 +83,7 @@ class _MushafViewState extends State<MushafView>
   late final Listenable _settings = Listenable.merge([
     _app.blurModeNotifier,
     _app.modeNotifier,
+    _app.tajweedColorsNotifier,
     _app.hasClickedTajweedNotifier,
     MaglisController.instance.sessionListenable,
   ]);
@@ -300,11 +301,20 @@ class _MushafViewState extends State<MushafView>
   /// Gives every word of [page] its ink: green, yellow or red once it is recited,
   /// and none at all while hifz mode hides it.
   void _dress(QvpPage page) {
+    if (page.isDisposed) return;
+    _provider.syncTajweed(page);
     final ctrl = widget.controller;
     final colors = _app.colors;
     final bool hides = _app.isBlurEffective(isRecording: _isRecording);
-    final look = (ctrl, ctrl.verdictRevision, hides, colors);
-    if (page.isDisposed || _looks[page] == look) return;
+    final bool tajweedColors = _app.isTajweedColorsOn;
+    final look = (
+      ctrl,
+      ctrl.verdictRevision,
+      hides,
+      kIsWeb && tajweedColors,
+      colors,
+    );
+    if (_looks[page] == look) return;
     _looks[page] = look;
 
     final inks = [
@@ -318,8 +328,9 @@ class _MushafViewState extends State<MushafView>
     // In a browser qvp_flutter (0.14 too) forgets to take a new word out of the
     // plain text once about 30 words have an ink, and draws it a second time over
     // the first, which looks thicker. So there every word gets an ink, or none.
-    // The plain one is a shade off, or it would not count as an ink.
-    if (kIsWeb && inks.any((ink) => ink != null)) {
+    // The plain one is a shade off, or it would not count as an ink. Skip this
+    // when tajweed colours are on, or QvpLayer.theme would cover QvpLayer.base.
+    if (kIsWeb && !tajweedColors && inks.any((ink) => ink != null)) {
       final plain = Color(colors.text.toARGB32() ^ 1);
       for (int i = 0; i < inks.length; i++) {
         inks[i] ??= plain;

@@ -58,6 +58,7 @@ flutter:
     - assets/quran_words.json
     - assets/icon/app_icon.png
     - assets/pages.tar.xz
+    - assets/tajweed/dar-al-maarifa.qtd
     - assets/audio_timings/husary/
     - assets/model/zipformer_p_arabic_v3.int8.onnx
 

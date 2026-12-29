@@ -632,12 +632,13 @@ void main() {
     await tester.pumpWidget(page(DialogService.showSettings));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    // 4, and the temporary switch for the offline engine.
-    expect(find.byType(SettingTile), findsNWidgets(5));
+    // 5, and the temporary switch for the offline engine.
+    expect(find.byType(SettingTile), findsNWidgets(6));
     for (final label in [
       'Theme',
       'Language',
       'Download recitations',
+      'Tajweed colors',
       'How to use',
       'Reset settings',
     ]) {

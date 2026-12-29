@@ -546,4 +546,61 @@ void main() {
     expect(controller.recitationCoordinate, (113, null));
     await close(tester);
   });
+
+  testWidgets('tajweed colours apply on base layer, yield to verdicts and hifz', (
+    tester,
+  ) async {
+    await open(tester);
+    final page = provider.getCachedPage(50)!;
+    expect(provider.tajweed.isLoaded, isFalse);
+
+    Map<int, int> visibleStyled() => {
+      for (final s in page.styledPaths())
+        if (s.color != 0) s.path: s.color,
+    };
+    final hiddenCount = page.styledPaths().where((s) => s.color == 0).length;
+    expect(hiddenCount, greaterThan(0));
+
+    // Off by default: no visible base-layer styled paths (only hidden ornaments).
+    await app.setTajweedColors(false);
+    await settle(tester);
+    expect(visibleStyled(), isEmpty);
+    expect(provider.tajweed.isLoaded, isFalse);
+
+    // Turning on lazy-loads the scheme, attaches letters and paints Dar al-Maarifa classes.
+    await app.setTajweedColors(true);
+    await settle(tester);
+    expect(provider.tajweed.isLoaded, isTrue);
+    final lightStyled = visibleStyled();
+    expect(lightStyled, isNotEmpty);
+
+    // Switching to dark theme swaps to calibrated dark overrides.
+    app.setTheme(AppTheme.black);
+    await tester.pump();
+    final darkStyled = visibleStyled();
+    expect(darkStyled, isNotEmpty);
+    expect(darkStyled, isNot(equals(lightStyled)));
+
+    // Verdicts on QvpLayer.theme override QvpLayer.base.
+    judge(page.words[0], WordEvaluationVerdict.correct);
+    judge(page.words[1], WordEvaluationVerdict.skipped);
+    await tester.pump();
+    expect(inkOf(page, page.words[0]).toARGB32(), app.colors.green.toARGB32());
+    expect(inkOf(page, page.words[1]).toARGB32(), app.colors.red.toARGB32());
+
+    // Hifz still hides unrecited words even with tajweed colours on.
+    setHifz(true);
+    await tester.pump();
+    expect(inkOf(page, page.words[2]).a, 0);
+    expect(inkOf(page, page.words[0]).a, 1);
+
+    // Turning off clears tajweed without touching verdicts or hidden ornaments.
+    setHifz(false);
+    await app.setTajweedColors(false);
+    await tester.pump();
+    expect(inkOf(page, page.words[0]).toARGB32(), app.colors.green.toARGB32());
+    expect(inkOf(page, page.words[2]).toARGB32(), app.colors.text.toARGB32());
+    expect(page.styledPaths().where((s) => s.color == 0).length, hiddenCount);
+    await close(tester);
+  });
 }

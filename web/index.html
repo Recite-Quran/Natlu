@@ -306,10 +306,14 @@
       function openPagesDB() {
         if (_pagesDbPromise) return _pagesDbPromise;
         _pagesDbPromise = new Promise((resolve, reject) => {
-          const req = indexedDB.open(PAGES_DB_NAME, 1);
+          const req = indexedDB.open(PAGES_DB_NAME, 2);
           req.onupgradeneeded = (e) => {
             const db = e.target.result;
-            if (!db.objectStoreNames.contains(PAGES_STORE_NAME)) db.createObjectStore(PAGES_STORE_NAME);
+            if (!db.objectStoreNames.contains(PAGES_STORE_NAME)) {
+              db.createObjectStore(PAGES_STORE_NAME);
+            } else if (e.oldVersion < 2) {
+              e.target.transaction.objectStore(PAGES_STORE_NAME).clear();
+            }
           };
           req.onsuccess = (e) => {
             const db = e.target.result;
