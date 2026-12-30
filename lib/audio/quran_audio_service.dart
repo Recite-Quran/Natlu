@@ -318,15 +318,16 @@ class QuranAudioService extends ChangeNotifier {
         if (!await _obtain(surah, ayah, session, isPatient: true)) return;
         final source = await AyahAudioFiles.sourceOf(surah, ayah);
         if (session != _session) return;
-        _enqueue(surah, ayah);
         await _player!.addAudioSource(source);
         if (session != _session) return;
+        _enqueue(surah, ayah);
       }
-      _feedingSession = 0;
     } catch (e) {
       // Nothing more is added after a gap. The queue plays to its end, and
       // [_onCompleted] goes on from there.
       log('Cannot add an ayah: $e', name: 'QuranAudioService');
+    } finally {
+      if (_feedingSession == session) _feedingSession = 0;
     }
   }
 
@@ -626,6 +627,17 @@ class QuranAudioService extends ChangeNotifier {
     final bool isBusy = _isPlaying || _isBuffering;
     if (isBusy != (before.$4 || before.$5) || (isBusy && before.$2 != _ayah)) {
       _keepAndroidAwake(isBusy);
+    }
+    if (!_isSingleWordMode &&
+        _player != null &&
+        (before.$4 != _isPlaying ||
+            before.$5 != _isBuffering ||
+            before.$6 != _isPaused)) {
+      QuranAudioHandler.instance.syncPlaybackState(
+        player: _player!,
+        isPlaying: _isPlaying,
+        isBuffering: _isBuffering,
+      );
     }
     notifyListeners();
   }

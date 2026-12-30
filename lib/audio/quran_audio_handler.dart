@@ -33,6 +33,13 @@ class QuranAudioHandler extends BaseAudioHandler
   static Uri? _cachedArtUri;
   String? _lastMediaItemId;
 
+  // Buffers updates that arrive while AudioService.init() is still completing
+  // so Android always receives the initial MediaItem and PlaybackState (which
+  // promotes the service to foreground and prevents background suspension).
+  static ({int surah, int ayah})? _pendingVerse;
+  static ({AudioPlayer player, bool isPlaying, bool isBuffering})?
+      _pendingState;
+
   QuranAudioHandler._internal();
 
   /// Initializes the system AudioService singleton on mobile platforms (Android & iOS).
@@ -65,6 +72,25 @@ class QuranAudioHandler extends BaseAudioHandler
       );
 
       _isServiceInitialized = true;
+
+      // Flush any metadata/state emitted while AudioService.init() was running.
+      final pendingVerse = _pendingVerse;
+      _pendingVerse = null;
+      if (pendingVerse != null) {
+        instance.updateVerse(
+          surah: pendingVerse.surah,
+          ayah: pendingVerse.ayah,
+        );
+      }
+      final pendingState = _pendingState;
+      _pendingState = null;
+      if (pendingState != null) {
+        instance.syncPlaybackState(
+          player: pendingState.player,
+          isPlaying: pendingState.isPlaying,
+          isBuffering: pendingState.isBuffering,
+        );
+      }
     } catch (e, stack) {
       if (kDebugMode) {
         debugPrint('[QuranAudioHandler] Initialization error: $e\n$stack');
@@ -100,7 +126,10 @@ class QuranAudioHandler extends BaseAudioHandler
 
   /// Updates the current verse metadata in the system notification.
   void updateVerse({required int surah, required int ayah}) {
-    if (!_isServiceInitialized) return;
+    if (!_isServiceInitialized) {
+      _pendingVerse = (surah: surah, ayah: ayah);
+      return;
+    }
 
     final String itemId = '$surah:$ayah';
     if (_lastMediaItemId == itemId) return;
@@ -128,7 +157,14 @@ class QuranAudioHandler extends BaseAudioHandler
     required bool isPlaying,
     required bool isBuffering,
   }) {
-    if (!_isServiceInitialized) return;
+    if (!_isServiceInitialized) {
+      _pendingState = (
+        player: player,
+        isPlaying: isPlaying,
+        isBuffering: isBuffering,
+      );
+      return;
+    }
 
     AudioProcessingState processing;
     if (isBuffering ||
@@ -159,7 +195,15 @@ class QuranAudioHandler extends BaseAudioHandler
           if (isPlaying) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
         ],
-        systemActions: const {MediaAction.seek},
+        systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.skipToPrevious,
+          MediaAction.skipToNext,
+          MediaAction.stop,
+          MediaAction.seek,
+        },
         androidCompactActionIndices: const [0, 1, 2],
         processingState: processing,
         playing: isPlaying,
@@ -173,6 +217,8 @@ class QuranAudioHandler extends BaseAudioHandler
   /// Resets the notification state when playback stops.
   void resetState() {
     _lastMediaItemId = null;
+    _pendingVerse = null;
+    _pendingState = null;
     if (!_isServiceInitialized) return;
     playbackState.add(
       PlaybackState(
@@ -228,5 +274,12 @@ class QuranAudioHandler extends BaseAudioHandler
   Future<void> onNotificationDeleted() async {
     await stop();
     return super.onNotificationDeleted();
+  }
+
+  /// Ensures removing the app from Recents stops playback and clears the notification.
+  @override
+  Future<void> onTaskRemoved() async {
+    await stop();
+    return super.onTaskRemoved();
   }
 }
