@@ -6,9 +6,7 @@
     "deploy": "wrangler deploy",
     "dry-run": "wrangler deploy --dry-run",
     "dev": "wrangler dev",
-    "tail": "wrangler tail",
-    "secret:admin": "wrangler secret put COMMUNITY_ADMIN_KEY",
-    "admin": "node scripts/community_admin.mjs"
+    "tail": "wrangler tail"
   },
   "devDependencies": {
     "wrangler": "^3.109.0"

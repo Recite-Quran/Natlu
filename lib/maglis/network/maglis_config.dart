@@ -3,11 +3,12 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Which signaling relays and WebRTC servers to use. Built in, and replaceable
-/// without an app update by editing `maglis_relay/maglis_config.json`.
+/// Dynamic Maglis configuration (relays and WebRTC ICE servers). Built in, and
+/// replaceable without an app update by editing
+/// `maglis_relay/maglis_config.json`.
 abstract final class MaglisConfig {
   static const Map<String, dynamic> _builtIn = {
-    'version': 9,
+    'version': 10,
     'relays': [
       'wss://relay.primal.net',
       'wss://nostr.mom',
@@ -75,8 +76,12 @@ abstract final class MaglisConfig {
   /// Our own relay on Cloudflare.
   static String get reserveRelay =>
       _testReserve ??
-      _relays.firstWhere(_isReserve,
-          orElse: () => (_builtIn['relays'] as List).last as String);
+      _relays.firstWhere(
+        _isReserve,
+        orElse: () => (_builtIn['relays'] as List)
+            .cast<String>()
+            .firstWhere(_isReserve),
+      );
 
   static List<String>? _testPublic;
   static String? _testReserve;
@@ -109,6 +114,13 @@ abstract final class MaglisConfig {
 
   @visibleForTesting
   static void forgetForTesting() => _loading = null;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _current = _builtIn;
+    _loading = null;
+    _refreshing = false;
+  }
 
   /// Reads what the last [refresh] saved.
   static Future<void> load() => _loading ??= () async {
@@ -150,9 +162,12 @@ abstract final class MaglisConfig {
 
   /// False for anything older than we have, or unusable.
   static bool _apply(String json) {
-    final config = jsonDecode(json) as Map<String, dynamic>;
+    final config = jsonDecode(json);
+    if (config is! Map<String, dynamic>) return false;
     final relays = config['relays'], servers = config['iceServers'];
-    if ((config['version'] as int) < (_current['version'] as int) ||
+    final version = config['version'];
+    if (version is! int ||
+        version < (_current['version'] as int) ||
         relays is! List ||
         relays.length < 2 ||
         relays.any((r) => r is! String || !r.startsWith('wss://')) ||

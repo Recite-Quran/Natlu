@@ -2,10 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:quran_tarteel/quran_tarteel.dart'
     show ReciterError, VoiceSearchResult;
 import '../../../audio/quran_audio_service.dart';
-import '../../../community/community_sheet.dart';
 import '../../../core/app_state.dart';
 import '../../../core/highlighting_controller.dart';
 import 'app_alert_dialogs.dart';
@@ -140,8 +140,11 @@ abstract final class DialogService {
     return MeetingScreen.open(context, initialCode: initialCode);
   }
 
-  static Future<void> showCommunity(BuildContext context) {
-    return CommunitySheet.open(context);
+  static Future<void> showCommunity(BuildContext context) async {
+    final uri = Uri.parse('https://t.me/Recite_Quraan1');
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
   }
 
   static Future<void> showSurahPicker(

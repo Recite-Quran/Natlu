@@ -190,18 +190,16 @@ void main() {
         await app.press();
         app.primaries.single.fail(TajweedError(code, ''));
         await _settle();
-        expect(app.engine.isUsingFallback, isFalse, reason: '$code');
-        expect(app.fallbacks, isEmpty, reason: '$code');
-        expect(app.errors, hasLength(1), reason: '$code');
+        expect(app.engine.isUsingFallback, isFalse, reason: code);
+        expect(app.fallbacks, isEmpty, reason: code);
+        expect(app.errors, hasLength(1), reason: code);
       }
     });
 
     test('a non-microphone failure still warms up offline fallback', () async {
       final app = _App(primary: (_) => FakeEngine());
       await app.press();
-      app.primaries.single.fail(
-        const TajweedError(TajweedErrorCode.connectionLost, 'dropped'),
-      );
+      app.primaries.single.fail(_crashed);
       await _settle();
       expect(app.fallbacks, isNotEmpty);
     });

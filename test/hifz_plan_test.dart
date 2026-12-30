@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:the_great_quran/core/app_state.dart';
 import 'package:the_great_quran/l10n/l10n.dart';
+import 'package:the_great_quran/mushaf/mushaf_provider.dart';
 import 'package:the_great_quran/ui/design/app_theme.dart';
 import 'package:the_great_quran/ui/design/ui_style.dart';
 import 'package:the_great_quran/ui/widgets/dialogs/hifz_plan_sheet.dart';
@@ -188,6 +191,24 @@ void main() {
     });
 
     test('does not partially mutate other task or active days if mutated while load awaits atlas', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final gate = Completer<void>();
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async {
+          await gate.future;
+          throw MissingPluginException('test');
+        },
+      );
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+        messenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        MushafProvider.instance.resetForTest();
+      });
+
       final yesterday = dayOffset(-1);
       SharedPreferences.setMockInitialValues({
         'hifz_plan_v1': jsonEncode({
@@ -199,10 +220,12 @@ void main() {
 
       final ctrl = HifzPlanController.instance;
       final loadFuture = ctrl.ensureLoaded();
+      await Future<void>.delayed(Duration.zero);
       await ctrl.saveTask(
         HifzTaskKind.newHifz,
         const HifzTask(enabled: true, surah: 36, startAyah: 1, count: 4),
       );
+      gate.complete();
       await loadFuture;
 
       expect(ctrl.newHifz.surah, 36);
@@ -212,6 +235,24 @@ void main() {
     });
 
     test('toggleDoneToday aborts stale call when superseded by saveTask during atlas wait', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Completer<void>? gate;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async {
+          if (gate != null) await gate.future;
+          throw MissingPluginException('test');
+        },
+      );
+      addTearDown(() {
+        if (gate != null && !gate.isCompleted) gate.complete();
+        messenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        MushafProvider.instance.resetForTest();
+      });
+
       final yesterday = dayOffset(-1);
       SharedPreferences.setMockInitialValues({
         'hifz_plan_v1': jsonEncode({
@@ -222,11 +263,14 @@ void main() {
       final ctrl = HifzPlanController.instance;
       await ctrl.ensureLoaded();
 
+      gate = Completer<void>();
       final toggleFuture = ctrl.toggleDoneToday(HifzTaskKind.newHifz);
+      await Future<void>.delayed(Duration.zero);
       await ctrl.saveTask(
         HifzTaskKind.newHifz,
         const HifzTask(enabled: true, surah: 55, startAyah: 1, count: 5),
       );
+      gate.complete();
       await toggleFuture;
 
       expect(ctrl.newHifz.surah, 55);
@@ -235,12 +279,34 @@ void main() {
     });
 
     test('enabling a byPage task does not extract pages.tar.xz speculatively', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var archiveRequested = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => '${DateTime.now().microsecondsSinceEpoch}_missing',
+      );
+      messenger.setMockMessageHandler('flutter/assets', (message) async {
+        final key = utf8.decode(message!.buffer.asUint8List());
+        if (key == 'assets/pages.tar.xz') archiveRequested = true;
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        messenger.setMockMessageHandler('flutter/assets', null);
+        MushafProvider.instance.resetForTest();
+      });
+
+      MushafProvider.instance.resetForTest();
       final ctrl = HifzPlanController.instance;
       await ctrl.saveTask(
         HifzTaskKind.newHifz,
         const HifzTask(enabled: true, surah: 2, startAyah: 1, count: 1, byPage: true),
       );
-      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(archiveRequested, isFalse);
       expect(ctrl.newHifz.byPage, isTrue);
       expect(ctrl.newHifz.enabled, isTrue);
     });

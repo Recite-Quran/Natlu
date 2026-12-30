@@ -1,6 +1,6 @@
 {
-  "version": 9,
-  "updated_at": "2026-12-23",
+  "version": 10,
+  "updated_at": "2026-12-30",
   "relays": [
     "wss://relay.primal.net",
     "wss://nostr.mom",

@@ -176,6 +176,7 @@ The code is the only key to a room, so share it only with people you want inside
 | Teacher | [`lib/teacher/teacher.dart`](lib/teacher/teacher.dart) |
 | Al-Husary's audio and downloads | [`lib/audio/`](lib/audio) |
 | Meetings | [`lib/maglis/`](lib/maglis), and the relay in [`maglis_relay/`](maglis_relay) |
+| Community | Opens the Telegram group (`https://t.me/Recite_Quraan1`); archived code stored outside this repo in `../Quran Community/` |
 | Texts and languages | [`lib/l10n/`](lib/l10n), one `.arb` file for each language |
 | Colours and themes | [`lib/ui/design/`](lib/ui/design) |
 

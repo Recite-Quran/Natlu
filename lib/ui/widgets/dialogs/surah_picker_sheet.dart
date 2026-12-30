@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import '../../../community/community_sheet.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../core/app_state.dart';
 import '../../../core/surah_names.dart';
 import '../../../l10n/l10n.dart';
@@ -576,11 +576,26 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _BottomActionButton(
-                    icon: Icons.forum_outlined,
+                    icon: Icons.telegram,
                     label: context.l10n.communityTitle,
+                    trailing: UiMirrorInRtl(
+                      child: Icon(
+                        Icons.arrow_outward_rounded,
+                        size: 15,
+                        color: c.muted,
+                      ),
+                    ),
                     c: c,
                     isDark: isDark,
-                    onTap: () => _openAfterPop(context, CommunitySheet.open),
+                    onTap: () => _openAfterPop(context, (_) async {
+                      final uri = Uri.parse('https://t.me/Recite_Quraan1');
+                      try {
+                        await launchUrl(
+                          uri,
+                          mode: LaunchMode.externalApplication,
+                        );
+                      } catch (_) {}
+                    }),
                   ),
                 ),
               ],
