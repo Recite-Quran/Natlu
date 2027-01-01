@@ -355,6 +355,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     DialogService.showSurahPicker(
       context,
       current: _effectiveSurah,
+      currentAyah: widget.controller.activeAyah.value ?? AppState.instance.lastAyah,
       isRecording: widget.isRecording,
       isVoiceSearching: widget.isVoiceSearching,
       showLayoutToggle: !MaglisController.instance.inSession,
@@ -396,7 +397,9 @@ class _TrackingScreenState extends State<TrackingScreen>
     final hints = FeatureHints.instance;
     about ??= hints.value;
     unawaited(hints.used(FeatureHint.tajweed));
-    if (about == FeatureHint.teacher) unawaited(hints.used(about!));
+    if (about == FeatureHint.teacher || about == FeatureHint.wordStrictness) {
+      unawaited(hints.used(about!));
+    }
     unawaited(DialogService.showTajweedSettings(context, about: about));
   }
 
@@ -432,6 +435,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     FeatureHint.hideVerses: AppState.instance.toggleBlurMode,
     FeatureHint.tajweed: _openTajweed,
     FeatureHint.teacher: () => _openTajweed(FeatureHint.teacher),
+    FeatureHint.wordStrictness: () => _openTajweed(FeatureHint.wordStrictness),
     FeatureHint.mistakes: _openMistakes,
   };
 

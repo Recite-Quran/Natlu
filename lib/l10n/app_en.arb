@@ -320,6 +320,8 @@
   "hintTajweedBody": "Choose the rules to check while you recite.",
   "hintTeacherTitle": "A teacher corrects you",
   "hintTeacherBody": "At a mistake you hear the right word, then repeat it. To keep going instead, choose Go on in Tajweed.",
+  "hintStrictnessTitle": "Normal or Strict checking",
+  "hintStrictnessBody": "You're on Normal, which accepts near words. For every letter and vowel mark to be exact, open Tajweed and choose Strict (first option).",
   "hintYellowWordTitle": "Yellow word? Tap it",
   "hintYellowWordBody": "See the tajweed rule and how to correct it.",
   "hintMistakesTitle": "Go over your mistakes",
@@ -383,5 +385,78 @@
         "type": "String"
       }
     }
-  }
+  },
+  "hifzTabToday": "Today",
+  "hifzTabJuz": "30 Juz",
+  "hifzQuickJuz30": "Juz 30 (from An-Nas)",
+  "hifzRecentLink": "Recent link",
+  "hifzRecentCount": "{count, plural, one{Last {count} portion} other{Last {count} portions}}",
+  "@hifzRecentCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzWeakDrill": "Drill mistakes",
+  "hifzDirForward": "Forward",
+  "hifzDirReverse": "Reverse (Juz 30)",
+  "hifzTestHidden": "Test",
+  "hifzShowVerses": "Show",
+  "hifzHideVerses": "Hide",
+  "hifzPortionDone": "Portion complete",
+  "hifzCleanTake": "Clean recitation",
+  "hifzMistakesCount": "{count, plural, one{{count} mistake} other{{count} mistakes}}",
+  "@hifzMistakesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzPagesLoading": "Mushaf pages are still loading. Try again in a moment.",
+  "hifzLoop": "Loop",
+  "hifzLoopPlay": "Play",
+  "hifzLoopRepeatAloud": "Repeat…",
+  "hifzLoopRange": "Range",
+  "hifzLoopAyah": "Ayah",
+  "hifzLoopChain": "Chain",
+  "hifzLoopNoGap": "No gap",
+  "hifzLoopGapSec": "{seconds}s gap",
+  "@hifzLoopGapSec": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzManzilTitle": "Smart Revision",
+  "hifzJuzNumber": "Juz {number}",
+  "@hifzJuzNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzJuzProgress": "{count} / 30 Juz memorized",
+  "@hifzJuzProgress": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hifzJuzHint": "Tap any Juz you already memorized to schedule smart revision.",
+  "hifzJuzAll": "All 30",
+  "hifzJuzClear": "Clear",
+  "hifzManzilAllCaughtUp": "All due Juz reviewed today",
+  "hifzChooseGoal": "What do you want to memorize?",
+  "hifzChooseGoalRev": "What do you want to review?",
+  "hifzGoalFromStart": "From the beginning",
+  "hifzChoosePace": "How much each day?",
+  "hifzPaceLight": "Light",
+  "hifzPaceSteady": "Steady",
+  "hifzPaceFocused": "Focused",
+  "hifzPaceIntense": "Full page"
 }

@@ -477,6 +477,7 @@ class _SurahBrowserState extends State<SurahBrowser> {
 
 class SurahPickerSheet extends StatefulWidget {
   final int current;
+  final int? currentAyah;
   final void Function(int surah, {int? ayah}) onPick;
   final bool isRecording;
   final bool isVoiceSearching;
@@ -487,6 +488,7 @@ class SurahPickerSheet extends StatefulWidget {
   const SurahPickerSheet({
     super.key,
     required this.current,
+    this.currentAyah,
     required this.onPick,
     required this.isRecording,
     required this.isVoiceSearching,
@@ -500,7 +502,7 @@ class SurahPickerSheet extends StatefulWidget {
 }
 
 class _SurahPickerSheetState extends State<SurahPickerSheet> {
-  final HifzPlanController _hifz = HifzPlanController.instance;
+  final HifzStore _hifz = HifzStore.instance;
 
   @override
   void initState() {
@@ -546,19 +548,17 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
                   child: ListenableBuilder(
                     listenable: _hifz,
                     builder: (context, _) {
-                      final allDone = _hifz.isAllDoneToday;
+                      final count = _hifz.surahCount;
                       return _BottomActionButton(
-                        icon: allDone
+                        icon: count >= 114
                             ? Icons.check_circle_outline_rounded
                             : Icons.bookmark_added_outlined,
                         label: context.l10n.hifzTitle,
                         c: c,
                         isDark: isDark,
-                        trailing: _hifz.hasPlan
+                        trailing: count > 0
                             ? Text(
-                                context.l10n.digits(
-                                  '${_hifz.completedTodayCount}/${_hifz.configuredCount}',
-                                ),
+                                context.l10n.digits('$count/114'),
                                 style: UiType.caption(
                                   c.textSecondary,
                                   size: 12.5,
@@ -567,7 +567,12 @@ class _SurahPickerSheetState extends State<SurahPickerSheet> {
                             : null,
                         onTap: () => _openAfterPop(
                           context,
-                          (ctx) => HifzPlanSheet.show(ctx, onPick: widget.onPick),
+                          (ctx) => HifzPlanSheet.show(
+                            ctx,
+                            onPick: widget.onPick,
+                            currentSurah: widget.current,
+                            currentAyah: widget.currentAyah,
+                          ),
                         ),
                       );
                     },

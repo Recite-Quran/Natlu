@@ -150,6 +150,7 @@ abstract final class DialogService {
   static Future<void> showSurahPicker(
     BuildContext context, {
     required int current,
+    int? currentAyah,
     required bool isRecording,
     required bool isVoiceSearching,
     bool showLayoutToggle = true,
@@ -161,6 +162,7 @@ abstract final class DialogService {
       context,
       builder: (_) => SurahPickerSheet(
         current: current,
+        currentAyah: currentAyah,
         isRecording: isRecording,
         isVoiceSearching: isVoiceSearching,
         showLayoutToggle: showLayoutToggle,

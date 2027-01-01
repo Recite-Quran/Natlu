@@ -544,8 +544,12 @@ class BottomActionBar extends StatelessWidget {
       ),
       tooltip: l10n.dockTajweedTooltip,
       label: l10n.dockTajweed,
-      // The teacher is in there too.
-      hints: const {FeatureHint.tajweed, FeatureHint.teacher},
+      // The teacher and word checking are in there too.
+      hints: const {
+        FeatureHint.tajweed,
+        FeatureHint.teacher,
+        FeatureHint.wordStrictness,
+      },
       isActive: isTajweed,
       isDark: isDark,
       width: width,

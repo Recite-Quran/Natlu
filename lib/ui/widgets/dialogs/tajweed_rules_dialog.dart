@@ -244,11 +244,17 @@ class _TajweedRulesDialogState extends State<TajweedRulesDialog> {
                     l10n.strictnessStrictHint,
                   ],
                   selected: _strictness == MatchingStrictness.strict ? 1 : 0,
-                  onSelected: (i) => setState(
-                    () => _strictness = i == 1
-                        ? MatchingStrictness.strict
-                        : MatchingStrictness.general,
-                  ),
+                  onSelected: (i) {
+                    unawaited(
+                      FeatureHints.instance.used(FeatureHint.wordStrictness),
+                    );
+                    setState(
+                      () => _strictness = i == 1
+                          ? MatchingStrictness.strict
+                          : MatchingStrictness.general,
+                    );
+                  },
+                  glow: const {FeatureHint.wordStrictness},
                 ),
                 const SizedBox(height: 10),
               ],

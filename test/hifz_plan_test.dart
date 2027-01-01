@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show WordEvaluationVerdict;
 import 'package:the_great_quran/core/app_state.dart';
+import 'package:the_great_quran/core/mistake_log.dart';
+import 'package:the_great_quran/engine/recitation_engine.dart' show WordJudged;
 import 'package:the_great_quran/l10n/l10n.dart';
 import 'package:the_great_quran/mushaf/mushaf_provider.dart';
 import 'package:the_great_quran/ui/design/app_theme.dart';
@@ -18,6 +21,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AppState.instance.setLanguage(AppLanguage.en);
     AppState.instance.setTheme(AppTheme.white);
+    MistakeLog.instance.clear();
+    HifzLooper.instance.resetForTest();
+    HifzSession.instance.resetForTest();
     await HifzPlanController.instance.resetForTest();
   });
 
@@ -398,6 +404,367 @@ void main() {
       await tester.pumpAndSettle();
       expect(ctrl.completedTodayCount, 1);
       expect(find.text('All done for today · 1 day streak'), findsOneWidget);
+
+      // Advance immediately to next portion while preserving today's streak.
+      await tester.tap(find.byTooltip('Next'));
+      await tester.pumpAndSettle();
+      expect(ctrl.newHifz.surah, 112);
+      expect(ctrl.newHifz.startAyah, 4);
+      expect(ctrl.newHifz.doneDate, isNull);
+      expect(ctrl.streak, 1);
+    });
+
+    testWidgets('supports pace preset chips and use-current shortcut', (
+      tester,
+    ) async {
+      final ctrl = HifzPlanController.instance;
+      await ctrl.saveTask(
+        HifzTaskKind.newHifz,
+        const HifzTask(enabled: true, surah: 2, startAyah: 1, count: 5),
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          HifzPlanSheet(
+            onPick: (_, {ayah}) {},
+            currentSurah: 36,
+            currentAyah: 12,
+          ),
+          AppLanguage.en,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Ya-Sin · 12'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('10'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(ctrl.newHifz.surah, 36);
+      expect(ctrl.newHifz.startAyah, 12);
+      expect(ctrl.newHifz.count, 10);
+    });
+
+    test('advanceNow returns false for byPage when atlas is unavailable', () async {
+      final ctrl = HifzPlanController.instance;
+      await ctrl.saveTask(
+        HifzTaskKind.newHifz,
+        const HifzTask(enabled: true, surah: 1, startAyah: 1, count: 1, byPage: true),
+      );
+      final ok = await ctrl.advanceNow(HifzTaskKind.newHifz);
+      expect(ok, isFalse);
+      expect(ctrl.newHifz.surah, 1);
+      expect(ctrl.newHifz.startAyah, 1);
+    });
+
+    test('reverse-by-surah math advances ayahs forward and surahs backward', () {
+      // An-Nas (114) has 6 ayahs; 8 ayahs in reverse moves into Al-Falaq (113:1..2).
+      final portion = resolveHifzPortion(
+        surah: 114,
+        startAyah: 1,
+        count: 8,
+        byPage: false,
+        reverse: true,
+      );
+      expect(portion.startSurah, 114);
+      expect(portion.startAyah, 1);
+      expect(portion.endSurah, 113);
+      expect(portion.endAyah, 2);
+      expect(portion.ayahs.length, 8);
+      expect(portion.ayahs[5], (114, 6));
+      expect(portion.ayahs[6], (113, 1));
+      expect(portion.ayahs[7], (113, 2));
+    });
+
+    test('startJuz30Reverse and advanceNow automatically populate Recent Link (Sabqi)', () async {
+      final ctrl = HifzPlanController.instance;
+      await ctrl.startJuz30Reverse(count: 6);
+      expect(ctrl.newHifz.surah, 114);
+      expect(ctrl.newHifz.reverse, isTrue);
+      expect(ctrl.hasSabqi, isFalse);
+
+      // Advancing records An-Nas (114:1..6) in Sabqi and moves to Al-Falaq (113:1).
+      final ok = await ctrl.advanceNow(HifzTaskKind.newHifz);
+      expect(ok, isTrue);
+      expect(ctrl.newHifz.surah, 113);
+      expect(ctrl.newHifz.startAyah, 1);
+      expect(ctrl.hasSabqi, isTrue);
+      expect(ctrl.sabqiEntries.length, 1);
+      expect(ctrl.sabqiPortion!.startSurah, 114);
+      expect(ctrl.sabqiPortion!.endAyah, 6);
+
+      await ctrl.toggleSabqiDoneToday(mistakes: 0);
+      expect(ctrl.isSabqiDoneToday, isTrue);
+      expect(ctrl.sabqiEntries.first.cleanCount, 1);
+    });
+
+    test('HifzSession tracks progress, auto-completes, captures MistakeLog, and restores blur', () async {
+      final app = AppState.instance;
+      if (app.isBlurMode) app.toggleBlurMode();
+      expect(app.isBlurMode, isFalse);
+
+      final session = HifzSession.instance;
+      const portion = HifzPortion(
+        startSurah: 112,
+        startAyah: 1,
+        endSurah: 112,
+        endAyah: 2,
+      );
+      session.start(
+        kind: HifzSessionKind.newHifz,
+        portion: portion,
+        testMode: true,
+      );
+      expect(session.isActive, isTrue);
+      expect(app.isBlurMode, isTrue);
+      expect(session.totalAyahs, 2);
+
+      // Log a mistake on ayah 1, then complete ayah 1 & ayah 2.
+      const errWord = WordJudged(
+        surah: 112,
+        ayah: 1,
+        wordInAyah: 1,
+        verdict: WordEvaluationVerdict.skipped,
+      );
+      MistakeLog.instance.add(errWord);
+      session.onWordVerdict(
+        const WordJudged(
+          surah: 112,
+          ayah: 1,
+          wordInAyah: 3,
+          verdict: WordEvaluationVerdict.correct,
+        ),
+        4,
+      );
+      expect(session.coveredCount, 1);
+      expect(session.isCompleted, isFalse);
+
+      session.onWordVerdict(
+        const WordJudged(
+          surah: 112,
+          ayah: 2,
+          wordInAyah: 1,
+          verdict: WordEvaluationVerdict.correct,
+        ),
+        2,
+      );
+      expect(session.isCompleted, isTrue);
+      expect(session.mistakeCount, 1);
+      expect(session.mistakeAyahs, [(112, 1)]);
+
+      // Weak ayah drill narrows to just the mistake ayah.
+      final drillStart = session.startWeakAyahDrill();
+      expect(drillStart, (112, 1));
+      expect(session.kind, HifzSessionKind.weakDrill);
+      expect(session.isCompleted, isFalse);
+
+      // Ending session restores blur back to false.
+      session.end();
+      expect(session.isActive, isFalse);
+      expect(app.isBlurMode, isFalse);
     });
   });
+
+  group('HifzLooper', () {
+    test('buildPlaylist generates range, perAyah, and cumulative chain sequences', () {
+      const ayahs = [(112, 1), (112, 2), (112, 3)];
+
+      final range = HifzLooper.buildPlaylist(
+        ayahs,
+        mode: HifzLoopMode.range,
+        repeats: 2,
+      );
+      expect(range, [(112, 1), (112, 2), (112, 3), (112, 1), (112, 2), (112, 3)]);
+
+      final perAyah = HifzLooper.buildPlaylist(
+        ayahs,
+        mode: HifzLoopMode.perAyah,
+        repeats: 2,
+      );
+      expect(perAyah, [(112, 1), (112, 1), (112, 2), (112, 2), (112, 3), (112, 3)]);
+
+      final chain = HifzLooper.buildPlaylist(
+        ayahs,
+        mode: HifzLoopMode.chain,
+        repeats: 2,
+      );
+      expect(chain, [
+        (112, 1), (112, 1),
+        (112, 2), (112, 2),
+        (112, 1), (112, 2),
+        (112, 3), (112, 3),
+        (112, 1), (112, 2), (112, 3),
+      ]);
+    });
+
+    test('advances across steps, yields on external ayah tap, and stops on session end', () async {
+      final fake = _FakeHifzAudioDriver();
+      final looper = HifzLooper.instance;
+      looper.setDriverForTest(fake);
+      // Cycle gap to 0s so test steps advance immediately without waiting.
+      while (looper.gapSeconds != 0) {
+        looper.cycleGap();
+      }
+      // Switch to range mode.
+      while (looper.mode != HifzLoopMode.range) {
+        looper.cycleMode();
+      }
+
+      const portion = HifzPortion(
+        startSurah: 112,
+        startAyah: 1,
+        endSurah: 112,
+        endAyah: 2,
+      );
+      await looper.start(portion);
+      expect(looper.isActive, isTrue);
+      expect(looper.currentStep, 1);
+      expect(fake.played, [(112, 1)]);
+
+      // Simulate first ayah completing naturally -> advances to (112, 2).
+      fake.completeCurrent();
+      await Future<void>.delayed(Duration.zero);
+      expect(looper.currentStep, 2);
+      expect(fake.played, [(112, 1), (112, 2)]);
+
+      // External user tap on another ayah stops the looper without calling stop().
+      fake.simulateExternalTap(1, 1);
+      await Future<void>.delayed(Duration.zero);
+      expect(looper.isActive, isFalse);
+      expect(fake.stopCalls, 0);
+
+      // Starting inside a HifzSession and ending the session stops the looper.
+      HifzSession.instance.start(
+        kind: HifzSessionKind.newHifz,
+        portion: portion,
+      );
+      await looper.start(portion);
+      expect(looper.isActive, isTrue);
+      HifzSession.instance.end();
+      await Future<void>.delayed(Duration.zero);
+      expect(looper.isActive, isFalse);
+    });
+  });
+
+  group('Phase 3 Adaptive Manzil & 30-Juz', () {
+    test('JuzReviewState enforces 30-day interval cap and mistake grading', () {
+      var state = const JuzReviewState(juz: 30, intervalDays: 20);
+      state = state.recordReview(todayKey: '2026-12-31', mistakes: 0);
+      expect(state.intervalDays, 30); // Capped at 30 days.
+
+      state = state.recordReview(todayKey: '2027-01-05', mistakes: 2);
+      expect(state.intervalDays, 30);
+
+      state = state.recordReview(todayKey: '2027-01-10', mistakes: 4);
+      expect(state.intervalDays, 1); // Needs Work resets to 1 day.
+    });
+
+    test('HifzManzilScheduler applies 70/30 anti-starvation split and 30-day ceiling', () {
+      final today = DateTime(2026, 12, 31);
+      final states = [
+        // Two weak Juzs reviewed 2 days ago (high mistake urgency).
+        const JuzReviewState(juz: 1, lastReviewedDate: '2026-12-29', intervalDays: 1, lastMistakes: 4),
+        const JuzReviewState(juz: 2, lastReviewedDate: '2026-12-29', intervalDays: 1, lastMistakes: 3),
+        // One older Juz not reviewed for 32 days (must never starve!).
+        const JuzReviewState(juz: 30, lastReviewedDate: '2026-11-29', intervalDays: 30, lastMistakes: 0),
+        // One recently reviewed strong Juz.
+        const JuzReviewState(juz: 29, lastReviewedDate: '2026-12-30', intervalDays: 10, lastMistakes: 0),
+      ];
+
+      // Batch of 3: 70% weak (2 slots) + 30% oldest (1 slot) includes Juz 30.
+      final batch = HifzManzilScheduler.pickDue(states, now: today, limit: 3);
+      expect(batch.length, 3);
+      expect(batch.map((e) => e.juz), contains(30));
+
+      // Single daily pick: Juz 30 crossed the 30-day ceiling so it gets top priority.
+      final single = HifzManzilScheduler.pickDue(states, now: today, limit: 1);
+      expect(single.single.juz, 30);
+    });
+
+    test('HifzPlanController persists memorized Juzs and records Manzil completion', () async {
+      final ctrl = HifzPlanController.instance;
+      await ctrl.toggleMemorizedJuz(30);
+      await ctrl.toggleMemorizedJuz(29);
+      expect(ctrl.memorizedJuzCount, 2);
+      expect(ctrl.nextManzilJuz, isNotNull);
+
+      final dueJuz = ctrl.nextManzilJuz!.juz;
+      await ctrl.completeManzilJuz(dueJuz, mistakes: 0);
+      expect(ctrl.isManzilDoneToday, isTrue);
+      expect(ctrl.juzState(dueJuz)!.reviews, 1);
+      expect(ctrl.streak, 1);
+    });
+  });
+}
+
+class _FakeHifzAudioDriver extends ChangeNotifier implements HifzAudioDriver {
+  final List<(int, int)> played = <(int, int)>[];
+  int stopCalls = 0;
+
+  @override
+  bool isPlaying = false;
+  @override
+  bool isBuffering = false;
+  @override
+  bool isPaused = false;
+  @override
+  int? activeSurah;
+  @override
+  int? activeAyah;
+
+  @override
+  Future<void> playSingleAyah(int surah, int ayah) async {
+    played.add((surah, ayah));
+    activeSurah = surah;
+    activeAyah = ayah;
+    isPlaying = true;
+    isBuffering = false;
+    isPaused = false;
+    notifyListeners();
+  }
+
+  void completeCurrent() {
+    activeSurah = null;
+    activeAyah = null;
+    isPlaying = false;
+    isBuffering = false;
+    isPaused = false;
+    notifyListeners();
+  }
+
+  void simulateExternalTap(int surah, int ayah) {
+    activeSurah = surah;
+    activeAyah = ayah;
+    isPlaying = true;
+    isBuffering = false;
+    isPaused = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pause() async {
+    isPlaying = false;
+    isPaused = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resume() async {
+    isPlaying = true;
+    isPaused = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+    completeCurrent();
+  }
 }

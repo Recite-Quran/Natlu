@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:quran_tarteel/quran_tarteel.dart' show MatchingStrictness;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/quran_audio_service.dart';
@@ -51,6 +52,7 @@ enum FeatureHint {
   hideVerses(Icons.visibility_off_rounded, HintPlace.reciting),
   tajweed(Icons.record_voice_over_rounded, HintPlace.reciting),
   teacher(Icons.school_rounded, HintPlace.reciting),
+  wordStrictness(Icons.spellcheck_rounded, HintPlace.reciting),
   yellowWord(Icons.lightbulb_outline_rounded, HintPlace.yellowWord),
   mistakes(Icons.rule_rounded, HintPlace.reciting),
   invite(Icons.ios_share_rounded, HintPlace.meetingAlone),
@@ -77,6 +79,7 @@ enum FeatureHint {
     hideVerses => l10n.hintHideVersesTitle,
     tajweed => l10n.hintTajweedTitle,
     teacher => l10n.hintTeacherTitle,
+    wordStrictness => l10n.hintStrictnessTitle,
     yellowWord => l10n.hintYellowWordTitle,
     mistakes => l10n.hintMistakesTitle,
     invite => l10n.hintInviteTitle,
@@ -99,6 +102,7 @@ enum FeatureHint {
     hideVerses => l10n.hintHideVersesBody,
     tajweed => l10n.hintTajweedBody,
     teacher => l10n.hintTeacherBody,
+    wordStrictness => l10n.hintStrictnessBody,
     yellowWord => l10n.hintYellowWordBody,
     mistakes => l10n.hintMistakesBody,
     invite => l10n.hintInviteBody,
@@ -174,6 +178,13 @@ class FeatureHints extends HintPointer {
       if (kIsWeb && hint == FeatureHint.download) continue;
       // There is nothing to see before something went wrong.
       if (hint == FeatureHint.mistakes && MistakeLog.instance.isEmpty) continue;
+      // Strict checking only exists on the primary engine, and needs no hint once on.
+      if (hint == FeatureHint.wordStrictness &&
+          (AppState.instance.isUsingFallback ||
+              AppState.instance.matchingStrictness ==
+                  MatchingStrictness.strict)) {
+        continue;
+      }
       if (isNeeded(hint)) return show(hint);
     }
     return false;
@@ -581,6 +592,7 @@ class FeatureGuideSheet extends StatefulWidget {
         FeatureHint.hideVerses,
         FeatureHint.tajweed,
         FeatureHint.teacher,
+        FeatureHint.wordStrictness,
         FeatureHint.yellowWord,
         FeatureHint.mistakes,
       ],
